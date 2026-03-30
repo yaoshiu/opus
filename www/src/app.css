@@ -8,7 +8,7 @@ html, body {
 }
 
 @theme {
-  --font-mono: "Source Code Pro";
+  --font-mono: "Source Code Pro", ui-monospace, "Cascadia Code", "Fira Mono", monospace;
 }
 
 #root {
