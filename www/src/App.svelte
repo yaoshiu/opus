@@ -172,7 +172,9 @@
   <div
     class="h-12 shrink-0 px-4 w-full flex justify-between items-center bg-zinc-900 border border-white/5"
   >
-    <div class="font-[Orbitron] font-bold text-lg">Opus</div>
+    <div class="font-[Orbitron] font-bold text-lg">
+      <a href="https://github.com/yaoshiu/opus">Opus</a>
+    </div>
     <div class="flex gap-4">
       <svelte:boundary>
         {@const common = {

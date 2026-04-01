@@ -28,14 +28,13 @@
       console.error("WebGL failed", e);
     }
 
-    fitAddon.fit();
     term = instance;
 
-    const handleResize = () => fitAddon.fit();
-    globalThis.addEventListener("resize", handleResize);
+    const ro = new ResizeObserver(() => fitAddon.fit());
+    ro.observe(el);
 
     return () => {
-      globalThis.removeEventListener("resize", handleResize);
+      ro.disconnect();
       instance.dispose();
       term = undefined;
     };
