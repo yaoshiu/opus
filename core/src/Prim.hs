@@ -35,7 +35,7 @@ ternary op (SPair a1 (SPair a2 (SPair a3 SNil))) = op a1 a2 a3
 ternary _ args = throwError . ArityError 3 =<< len args
 
 define :: SExpr -> SExpr -> Eval SExpr
-define (SSym "_") val = pure val
+define (SSym "_") _ = pure SNil
 define (SSym sym) val = do
   Env {frame} <- ask
   cell <- liftIO $ newIORef val
