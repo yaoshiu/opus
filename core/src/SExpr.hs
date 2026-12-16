@@ -40,13 +40,17 @@ module SExpr
     EvalResult,
     renderVal,
     displayError,
+    asString,
+    strToSExpr,
   )
 where
 
+import Control.Concurrent.Chan (Chan)
+import Control.Concurrent.MVar (MVar)
 import Control.Monad.Cont (MonadCont (..))
 import Control.Monad.Except (MonadError (..))
 import Control.Monad.Reader (MonadIO (..), MonadReader (..))
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
@@ -114,12 +118,13 @@ defVersionsRef = unsafePerformIO $ newIORef IntMap.empty
 {-# INLINE bumpDefVersion #-}
 bumpDefVersion :: Int -> IO ()
 bumpDefVersion !sid = do
-  modifyIORef' symVersionsRef $ IntMap.insertWith (+) sid 1
-  modifyIORef' defVersionsRef $ IntMap.insertWith (+) sid 1
+  atomicModifyIORef' symVersionsRef $ \m -> (IntMap.insertWith (+) sid 1 m, ())
+  atomicModifyIORef' defVersionsRef $ \m -> (IntMap.insertWith (+) sid 1 m, ())
 
 {-# INLINE bumpSetVersion #-}
 bumpSetVersion :: Int -> IO ()
-bumpSetVersion !sid = modifyIORef' symVersionsRef $ IntMap.insertWith (+) sid 1
+bumpSetVersion !sid =
+  atomicModifyIORef' symVersionsRef $ \m -> (IntMap.insertWith (+) sid 1 m, ())
 
 {-# INLINE getSymVersion #-}
 getSymVersion :: Int -> IO Int
@@ -138,6 +143,10 @@ data SExpr
   | SPair !SExpr !SExpr
   | SOp !Op
   | SChar !Char
+  | SThread !(MVar EvalResult)
+  | SChan !(Chan SExpr)
+  | SMVar !(MVar SExpr)
+  | SRef !(IORef SExpr)
 
 instance Eq SExpr where
   SNil == SNil = True
@@ -149,6 +158,7 @@ instance Eq SExpr where
   SNum a == SNum b = a == b
   SPair a1 a2 == SPair b1 b2 = a1 == b1 && a2 == b2
   SChar a == SChar b = a == b
+  SRef a == SRef b = a == b
   _ == _ = False
 
 instance Ord SExpr where
@@ -176,6 +186,9 @@ instance Ord SExpr where
   compare (SOp _) _ = LT
   compare _ (SOp _) = GT
   compare (SChar a) (SChar b) = compare a b
+  compare (SChar _) _ = LT
+  compare _ (SChar _) = GT
+  compare _ _ = GT
 
 data ParamSpec
   = PExact ![Maybe Int] !Int
@@ -472,6 +485,9 @@ asString (SPair (SChar c) rest) =
     Nothing -> Nothing
 asString _ = Nothing
 
+strToSExpr :: String -> SExpr
+strToSExpr = foldr (SPair . SChar) SNil
+
 renderVal :: Bool -> SExpr -> Text
 renderVal _ (SInt n) = T.show n
 renderVal _ (SNum n) = T.show n
@@ -480,6 +496,10 @@ renderVal _ (SBool True) = "true"
 renderVal _ (SBool False) = "false"
 renderVal render (SSym (Sym _ s)) = (if render then "'" else "") <> s
 renderVal _ (SOp {}) = "#<operative>"
+renderVal _ (SThread _) = "#<thread>"
+renderVal _ (SChan _) = "#<chan>"
+renderVal _ (SMVar _) = "#<mvar>"
+renderVal _ (SRef _) = "#<ref>"
 renderVal render lst@(SPair l r) =
   case asString lst of
     Just s -> if render then T.show s else T.pack s

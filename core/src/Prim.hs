@@ -1,16 +1,23 @@
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 module Prim (primEnv) where
 
+import Control.Concurrent (forkIO, getNumCapabilities, threadDelay)
+import Control.Concurrent.Chan (newChan, readChan, writeChan)
+import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, readMVar, takeMVar, tryTakeMVar)
+import Control.Exception (SomeException, catch)
 import Control.Monad.Except (MonadError (..))
 import Control.Monad.Reader (MonadIO (..), MonadReader (..))
-import Data.IORef (newIORef)
+import Data.Char (chr, ord)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Eval (apply, countLen, eval, evalFast)
+import Eval (apply, countLen, eval, evalFast, runEval)
+import GHC.Clock (getMonotonicTimeNSec)
 import Parser (single)
 import SExpr
   ( BinOp (..),
@@ -21,12 +28,16 @@ import SExpr
     ParamSpec (..),
     SExpr (..),
     Sym (..),
+    asString,
     intern,
     mkTable,
     renderVal,
+    strToSExpr,
     underscoreId,
   )
+import System.IO (hFlush, stdout)
 import Text.Megaparsec (errorBundlePretty, parse)
+import Text.Read (readMaybe)
 
 len :: SExpr -> Eval Int
 len args = case countLen 0 args of
@@ -43,6 +54,14 @@ ternary :: (SExpr -> SExpr -> SExpr -> Eval SExpr) -> SExpr -> Eval SExpr
 ternary op (SPair a1 (SPair a2 (SPair a3 SNil))) = op a1 a2 a3
 ternary _ args = throwError . ArityError 3 =<< len args
 
+{-# INLINE nullaryApp #-}
+nullaryApp :: Eval SExpr -> SExpr
+nullaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+  SNil -> unEval op env k
+  _ -> case countLen 0 args of
+    Right n -> pure $ Left $ ArityError 0 n
+    Left err -> pure $ Left err
+
 {-# INLINE unaryApp #-}
 unaryApp :: (SExpr -> Eval SExpr) -> SExpr
 unaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
@@ -50,6 +69,28 @@ unaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
   _ -> case countLen 0 args of
     Right n -> pure $ Left $ ArityError 1 n
     Left err -> pure $ Left err
+
+{-# INLINE binaryApp #-}
+binaryApp :: (SExpr -> SExpr -> Eval SExpr) -> SExpr
+binaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+  SPair a (SPair b SNil) ->
+    evalFast a env $ \a' ->
+      evalFast b env $ \b' ->
+        unEval (op a' b') env k
+  _ -> case countLen 0 args of
+    Right n -> pure $ Left $ ArityError 2 n
+    Left err -> pure $ Left err
+
+{-# INLINE variadicApp #-}
+variadicApp :: ([SExpr] -> Eval SExpr) -> SExpr
+variadicApp op = SOp $ Op $ \args -> evalList args >>= op
+  where
+    evalList SNil = pure []
+    evalList (SPair x rest) = do
+      x' <- eval x
+      xs' <- evalList rest
+      pure (x' : xs')
+    evalList _ = throwError $ TypeError "improper list"
 
 parseParamName :: SExpr -> Eval (Maybe Int)
 parseParamName (SSym (Sym sid _))
@@ -110,11 +151,11 @@ vau params envParam expr = do
 
 display :: SExpr -> Eval SExpr
 display arg = do
-  liftIO $ TIO.putStr $ renderVal False arg
+  liftIO $ TIO.putStr (renderVal False arg) >> hFlush stdout
   pure SNil
 
 show' :: SExpr -> Eval SExpr
-show' arg = pure $ foldr (SPair . SChar) SNil $ T.unpack $ renderVal False arg
+show' arg = pure $ strToSExpr $ T.unpack $ renderVal False arg
 
 rawImport :: SExpr -> Eval SExpr
 rawImport (SSym (Sym _ filename)) = do
@@ -123,6 +164,162 @@ rawImport (SSym (Sym _ filename)) = do
     Left err -> throwError $ RuntimeError (T.pack $ errorBundlePretty err)
     Right ast -> eval ast
 rawImport arg = throwError $ TypeError $ "import expects a filename, got " <> renderVal True arg
+
+-- Concurrency primitives
+
+spawnPrim :: SExpr -> Eval SExpr
+spawnPrim fn = do
+  env <- ask
+  mv <- liftIO newEmptyMVar
+  _ <- liftIO $ forkIO $ do
+    res <-
+      runEval env (apply fn SNil)
+        `catch` (\(e :: SomeException) -> pure $ Left $ RuntimeError $ T.pack (show e))
+    putMVar mv res
+  pure $ SThread mv
+
+joinPrim :: SExpr -> Eval SExpr
+joinPrim (SThread mv) = do
+  res <- liftIO $ readMVar mv
+  case res of
+    Left err -> throwError err
+    Right v -> pure v
+joinPrim x = throwError $ TypeError $ "join! expects a thread, got " <> renderVal True x
+
+sleepPrim :: SExpr -> Eval SExpr
+sleepPrim (SInt ms) = do
+  liftIO $ threadDelay (max 0 ms * 1000)
+  pure SNil
+sleepPrim (SNum ms) = do
+  liftIO $ threadDelay (fromIntegral (max 0 ms) * 1000)
+  pure SNil
+sleepPrim x = throwError $ TypeError $ "sleep! expects milliseconds, got " <> renderVal True x
+
+numCpusPrim :: Eval SExpr
+numCpusPrim = SInt <$> liftIO getNumCapabilities
+
+chanPrim :: Eval SExpr
+chanPrim = SChan <$> liftIO newChan
+
+sendPrim :: SExpr -> SExpr -> Eval SExpr
+sendPrim (SChan ch) val = do
+  liftIO $ writeChan ch val
+  pure SNil
+sendPrim x _ = throwError $ TypeError $ "send! expects a chan, got " <> renderVal True x
+
+recvPrim :: SExpr -> Eval SExpr
+recvPrim (SChan ch) = liftIO $ readChan ch
+recvPrim x = throwError $ TypeError $ "recv! expects a chan, got " <> renderVal True x
+
+mvarPrim :: SExpr -> Eval SExpr
+mvarPrim val = SMVar <$> liftIO (newMVar val)
+
+mvarEmptyPrim :: Eval SExpr
+mvarEmptyPrim = SMVar <$> liftIO newEmptyMVar
+
+takePrim :: SExpr -> Eval SExpr
+takePrim (SMVar mv) = liftIO $ takeMVar mv
+takePrim x = throwError $ TypeError $ "take! expects an mvar, got " <> renderVal True x
+
+tryTakePrim :: SExpr -> Eval SExpr
+tryTakePrim (SMVar mv) = do
+  res <- liftIO $ tryTakeMVar mv
+  pure $ case res of
+    Just v -> v
+    Nothing -> SBool False
+tryTakePrim x = throwError $ TypeError $ "try-take! expects an mvar, got " <> renderVal True x
+
+putPrim :: SExpr -> SExpr -> Eval SExpr
+putPrim (SMVar mv) val = do
+  liftIO $ putMVar mv val
+  pure SNil
+putPrim x _ = throwError $ TypeError $ "put! expects an mvar, got " <> renderVal True x
+
+refPrim :: SExpr -> Eval SExpr
+refPrim val = SRef <$> liftIO (newIORef val)
+
+derefPrim :: SExpr -> Eval SExpr
+derefPrim (SRef r) = liftIO $ readIORef r
+derefPrim x = throwError $ TypeError $ "deref expects a ref, got " <> renderVal True x
+
+refSetPrim :: SExpr -> SExpr -> Eval SExpr
+refSetPrim (SRef r) val = liftIO $ atomicModifyIORef' r (\_ -> (val, val))
+refSetPrim x _ = throwError $ TypeError $ "ref-set! expects a ref, got " <> renderVal True x
+
+atomicAddPrim :: SExpr -> SExpr -> Eval SExpr
+atomicAddPrim (SRef r) delta = case delta of
+  SInt d -> liftIO $ atomicModifyIORef' r (step (toInteger d))
+  SNum d -> liftIO $ atomicModifyIORef' r (step d)
+  _ -> throwError $ TypeError $ "atomic-add! expects a number, got " <> renderVal True delta
+  where
+    step d (SInt cur) =
+      let !n = toInteger cur + d
+          !v = if n >= toInteger (minBound :: Int) && n <= toInteger (maxBound :: Int)
+                 then SInt (fromInteger n)
+                 else SNum n
+       in (v, v)
+    step d (SNum cur) =
+      let !v = SNum (cur + d)
+       in (v, v)
+    step _ cur = (cur, cur)
+atomicAddPrim x _ = throwError $ TypeError $ "atomic-add! expects a ref, got " <> renderVal True x
+
+-- Time & String primitives
+
+nowMsPrim :: Eval SExpr
+nowMsPrim = do
+  ns <- liftIO getMonotonicTimeNSec
+  pure $ SInt (fromIntegral (ns `div` 1000000))
+
+expectStr :: Text -> SExpr -> Eval String
+expectStr fnName v = case asString v of
+  Just s -> pure s
+  Nothing -> throwError $ TypeError $ fnName <> " expects a string, got " <> renderVal True v
+
+stringAppendPrim :: [SExpr] -> Eval SExpr
+stringAppendPrim xs = do
+  ss <- mapM (expectStr "string-append") xs
+  pure $ strToSExpr (concat ss)
+
+stringSplitPrim :: SExpr -> SExpr -> Eval SExpr
+stringSplitPrim sepExpr strExpr = do
+  sep <- expectStr "string-split" sepExpr
+  str <- expectStr "string-split" strExpr
+  let parts =
+        if null sep
+          then map (: []) str
+          else map T.unpack $ T.splitOn (T.pack sep) (T.pack str)
+  pure $ foldr (SPair . strToSExpr) SNil parts
+
+stringStartsWithPrim :: SExpr -> SExpr -> Eval SExpr
+stringStartsWithPrim prefExpr strExpr = do
+  pref <- expectStr "string-starts-with?" prefExpr
+  str <- expectStr "string-starts-with?" strExpr
+  pure $ SBool (T.pack pref `T.isPrefixOf` T.pack str)
+
+stringLengthPrim :: SExpr -> Eval SExpr
+stringLengthPrim strExpr = do
+  str <- expectStr "string-length" strExpr
+  pure $ SInt (length str)
+
+stringToIntPrim :: SExpr -> Eval SExpr
+stringToIntPrim strExpr = do
+  str <- expectStr "string->int" strExpr
+  case readMaybe (T.unpack (T.strip (T.pack str))) :: Maybe Integer of
+    Just n
+      | n >= toInteger (minBound :: Int) && n <= toInteger (maxBound :: Int) ->
+          pure $ SInt (fromInteger n)
+      | otherwise -> pure $ SNum n
+    Nothing -> pure $ SBool False
+
+charToIntPrim :: SExpr -> Eval SExpr
+charToIntPrim (SChar c) = pure $ SInt (ord c)
+charToIntPrim x = throwError $ TypeError $ "char->int expects a char, got " <> renderVal True x
+
+intToCharPrim :: SExpr -> Eval SExpr
+intToCharPrim (SInt n) = pure $ SChar (chr n)
+intToCharPrim (SNum n) = pure $ SChar (chr (fromInteger n))
+intToCharPrim x = throwError $ TypeError $ "int->char expects an int, got " <> renderVal True x
 
 primitives :: [(Text, SExpr)]
 primitives =
@@ -142,7 +339,33 @@ primitives =
     ("<", SOp $ OpBin BLt),
     ("call/cc", SOp OpCallCC),
     ("$raw-import!", SOp $ Op $ unary rawImport),
-    ("$begin", SOp OpBegin)
+    ("$begin", SOp OpBegin),
+    -- Concurrency
+    ("spawn!", unaryApp spawnPrim),
+    ("join!", unaryApp joinPrim),
+    ("sleep!", unaryApp sleepPrim),
+    ("num-cpus", nullaryApp numCpusPrim),
+    ("chan", nullaryApp chanPrim),
+    ("send!", binaryApp sendPrim),
+    ("recv!", unaryApp recvPrim),
+    ("mvar", unaryApp mvarPrim),
+    ("mvar-empty", nullaryApp mvarEmptyPrim),
+    ("take!", unaryApp takePrim),
+    ("try-take!", unaryApp tryTakePrim),
+    ("put!", binaryApp putPrim),
+    ("ref", unaryApp refPrim),
+    ("deref", unaryApp derefPrim),
+    ("ref-set!", binaryApp refSetPrim),
+    ("atomic-add!", binaryApp atomicAddPrim),
+    -- Time & Strings
+    ("now-ms!", nullaryApp nowMsPrim),
+    ("string-append", variadicApp stringAppendPrim),
+    ("string-split", binaryApp stringSplitPrim),
+    ("string-starts-with?", binaryApp stringStartsWithPrim),
+    ("string-length", unaryApp stringLengthPrim),
+    ("string->int", unaryApp stringToIntPrim),
+    ("char->int", unaryApp charToIntPrim),
+    ("int->char", unaryApp intToCharPrim)
   ]
 
 primEnv :: IO Env

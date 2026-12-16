@@ -1,0 +1,33 @@
+;; Multi-core parallel pmap vs sequential map benchmark in pure Opus
+
+($begin
+  ($define! ack
+    ($lambda (m n)
+      ($if (= m 0)
+           (+ n 1)
+           ($if (= n 0)
+                (ack (- m 1) 1)
+                (ack (- m 1) (ack m (- n 1)))))))
+
+  ($define! tasks (list 8 8 8 8 8 8 8 8))
+
+  (displayln! (string-append "CPUs available: " (show (num-cpus))))
+  (displayln! "Workload: 8 x ack(3, 8)")
+
+  ;; Sequential map
+  ($define! t0 (now-ms!))
+  ($define! seq-res (map ($lambda (n) (ack 3 n)) tasks))
+  ($define! t1 (now-ms!))
+  ($define! seq-ms (- t1 t0))
+  (displayln! (string-append "Sequential map : " (show seq-ms) "ms"))
+
+  ;; Multi-core parallel pmap
+  ($define! t2 (now-ms!))
+  ($define! par-res (pmap ($lambda (n) (ack 3 n)) tasks))
+  ($define! t3 (now-ms!))
+  ($define! par-ms (- t3 t2))
+  (displayln! (string-append "Parallel pmap  : " (show par-ms) "ms"))
+
+  ;; Verify identical results
+  (displayln! (string-append "Results match? : " (show (= seq-res par-res))))
+  (displayln! (string-append "Result sample  : " (show (car par-res)))))

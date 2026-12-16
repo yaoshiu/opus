@@ -16,7 +16,7 @@ module Eval
   )
 where
 
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.IntMap.Strict as IntMap
 import GHC.Exts
   ( Int (..),
@@ -530,13 +530,15 @@ evalCIO0 = go
       case rv of
         Left err -> pure (Left err)
         Right v -> do
-          fd <- readIORef frameRef
-          case frameUpdate sid v fd of
-            Just fd' -> do
-              writeIORef frameRef fd'
+          ok <- atomicModifyIORef' frameRef $ \fd ->
+            case frameUpdate sid v fd of
+              Just fd' -> (fd', True)
+              Nothing -> (fd, False)
+          if ok
+            then do
               bumpSetVersion sid
               pure (Right v)
-            Nothing -> pure $ Left $ RuntimeError "unbound lexical slot"
+            else pure $ Left $ RuntimeError "unbound lexical slot"
     go (CIOBegin a b) = do
       ra <- go a
       case ra of
@@ -574,13 +576,15 @@ evalCIO1 !root = go root
       case rv of
         Left err -> pure (Left err)
         Right v -> do
-          fd <- readIORef frameRef
-          case frameUpdate sid v fd of
-            Just fd' -> do
-              writeIORef frameRef fd'
+          ok <- atomicModifyIORef' frameRef $ \fd ->
+            case frameUpdate sid v fd of
+              Just fd' -> (fd', True)
+              Nothing -> (fd, False)
+          if ok
+            then do
               bumpSetVersion sid
               pure (Right v)
-            Nothing -> pure $ Left $ RuntimeError "unbound lexical slot"
+            else pure $ Left $ RuntimeError "unbound lexical slot"
     go (CIOBegin a b) !v0 = do
       ra <- go a v0
       case ra of
@@ -1662,7 +1666,7 @@ apply' (SOp OpDef) args env k = case args of
       if sid == underscoreId
         then k SNil
         else do
-          modifyIORef' (envFrame env) $ frameInsert sid val
+          atomicModifyIORef' (envFrame env) (\fd -> (frameInsert sid val fd, ()))
           bumpDefVersion sid
           k SNil
   SPair sym (SPair _ SNil) ->
@@ -1778,21 +1782,25 @@ updateEnv :: Sym -> SExpr -> Eval SExpr
 updateEnv (Sym sid txt) val = Eval $ \env k -> go env k
   where
     go (EnvRoot frameRef) k = do
-      fd <- readIORef frameRef
-      case frameUpdate sid val fd of
-        Just fd' -> do
-          writeIORef frameRef fd'
+      ok <- atomicModifyIORef' frameRef $ \fd ->
+        case frameUpdate sid val fd of
+          Just fd' -> (fd', True)
+          Nothing -> (fd, False)
+      if ok
+        then do
           bumpSetVersion sid
           k val
-        Nothing -> pure $ Left $ RuntimeError $ "'" <> txt <> "' not found"
+        else pure $ Left $ RuntimeError $ "'" <> txt <> "' not found"
     go (EnvChild p frameRef) k = do
-      fd <- readIORef frameRef
-      case frameUpdate sid val fd of
-        Just fd' -> do
-          writeIORef frameRef fd'
+      ok <- atomicModifyIORef' frameRef $ \fd ->
+        case frameUpdate sid val fd of
+          Just fd' -> (fd', True)
+          Nothing -> (fd, False)
+      if ok
+        then do
           bumpSetVersion sid
           k val
-        Nothing -> go p k
+        else go p k
 
 eval' :: SExpr -> Env -> (SExpr -> IO EvalResult) -> IO EvalResult
 eval' (SSym (Sym sid txt)) env k = IO $ \s ->

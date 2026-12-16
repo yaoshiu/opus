@@ -7,11 +7,13 @@ import Control.Monad.IO.Class (MonadIO (..))
 import Data.List (isPrefixOf, nub)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Opus (OpusResult (..), initialEnv, runLine)
+import Opus (OpusResult (..), initialEnvWith, runLine)
+import OsPrim (osPrimitives)
 import SExpr (Env, envSymbols, renderVal)
 import System.Console.Haskeline (CompletionFunc, completeWord, defaultSettings, getInputLine, runInputT, setComplete, simpleCompletion)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
+import System.Posix.Signals (Handler (Ignore), installHandler, sigPIPE)
 
 allSymbols :: Env -> IO [String]
 allSymbols env = map T.unpack <$> envSymbols env
@@ -46,23 +48,22 @@ repl env = runInputT settings (loop "")
 
 main :: IO ()
 main = do
+  _ <- installHandler sigPIPE Ignore Nothing
   args <- getArgs
-  env <- initialEnv
   case args of
     [] -> do
+      env <- initialEnvWith (osPrimitives [])
       putStrLn "Welcome to Opus!"
       repl env
-    [filename] -> do
+    (filename : scriptArgs) -> do
+      env <- initialEnvWith (osPrimitives scriptArgs)
       content <- TIO.readFile filename
       output <- runLine env filename content
       case output of
         Incomplete -> do
-          TIO.putStrLn $ "unexpected eof in" <> T.pack filename
+          TIO.putStrLn $ "unexpected eof in " <> T.pack filename
           exitFailure
         Error err -> do
           TIO.putStrLn err
           exitFailure
         Success {} -> pure ()
-    _ -> do
-      putStrLn "Usage: opus [filename]"
-      exitFailure
