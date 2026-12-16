@@ -4,9 +4,7 @@
 
 module Main where
 
-import Data.Foldable (for_, traverse_)
-import Data.IORef (readIORef)
-import qualified Data.Map as Map
+import Data.Foldable (for_)
 import qualified Data.Text as T
 import Foreign.StablePtr
   ( StablePtr,
@@ -15,7 +13,7 @@ import Foreign.StablePtr
     newStablePtr,
   )
 import Opus (OpusResult (..), initialEnv, runLine)
-import SExpr (Env (..), SExpr, renderVal)
+import SExpr (Env, SExpr, envSymbols, renderVal)
 
 #ifdef wasm32_HOST_ARCH
 import GHC.Wasm.Prim (JSString (..), fromJSString, toJSString, JSVal)
@@ -119,19 +117,12 @@ render ptr quote = do
 hsFree :: StablePtr a -> IO ()
 hsFree = freeStablePtr
 
-pushSyms :: Env -> JSArray JSString -> IO ()
-pushSyms Env {parent, frame} array = do
-  bindings <- readIORef frame
-  for_
-    (Map.keys bindings)
-    (\sym -> js_push_str array $ toJSString $ T.unpack sym)
-  traverse_ (`pushSyms` array) parent
-
 symbols :: EnvPtr -> IO (JSArray JSString)
 symbols envPtr = do
   env <- deRefStablePtr envPtr
   array <- create_js_array
-  env `pushSyms` array
+  syms <- envSymbols env
+  for_ syms (\sym -> js_push_str array $ toJSString $ T.unpack sym)
   pure array
 
 main :: IO ()

@@ -5,12 +5,16 @@ module Parser (expr, single) where
 import Data.Char (isAlphaNum, isSpace)
 import Data.Text (Text)
 import Data.Void (Void)
-import SExpr (SExpr (..))
+import SExpr (SExpr (..), mkSym)
 import Text.Megaparsec (MonadParsec (..), Parsec, between, eof, manyTill, takeWhile1P, try, (<|>))
 import Text.Megaparsec.Char (char, space1, string)
 import qualified Text.Megaparsec.Char.Lexer as L
 
 type Parser = Parsec Void Text
+
+symQuote :: SExpr
+symQuote = mkSym "$quote"
+{-# NOINLINE symQuote #-}
 
 sc :: Parser ()
 sc =
@@ -26,14 +30,17 @@ symbol :: Text -> Parser Text
 symbol = L.symbol sc
 
 number :: Parser SExpr
-number = SNum <$> lexeme (L.signed (pure ()) L.decimal)
+number = lexeme (L.signed (pure ()) L.decimal) >>= \n ->
+  if n >= toInteger (minBound :: Int) && n <= toInteger (maxBound :: Int)
+    then pure $ SInt (fromInteger n)
+    else pure $ SNum n
 
 symbolP :: Parser SExpr
 symbolP = lexeme . try $ do
   s <- symbolName
   if s == "."
     then fail "`.` cannot be a symbol"
-    else pure (SSym s)
+    else pure (mkSym s)
 
 symbolName :: Parser Text
 symbolName = takeWhile1P (Just "symbol") isSymbolChar
@@ -47,7 +54,7 @@ quoted :: Parser SExpr
 quoted = do
   _ <- lexeme (char '\'')
   e <- expr
-  pure $ SPair (SSym "$quote") $ SPair e SNil
+  pure $ SPair symQuote $ SPair e SNil
 
 characterP :: Parser SExpr
 characterP = lexeme $ do
@@ -64,7 +71,7 @@ stringP = lexeme $ do
   _ <- char '"'
   chars <- manyTill L.charLiteral (char '"')
   let str = foldr (SPair . SChar) SNil chars
-  pure $ SPair (SSym "$quote") $ SPair str SNil
+  pure $ SPair symQuote $ SPair str SNil
 
 atom :: Parser SExpr
 atom = try number <|> characterP <|> stringP <|> quoted <|> symbolP

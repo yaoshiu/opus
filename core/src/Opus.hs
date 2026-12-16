@@ -9,15 +9,13 @@ module Opus
 where
 
 import Data.FileEmbed (embedStringFile, makeRelativeToProject)
-import Data.IORef (newIORef)
-import qualified Data.Map as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Void (Void)
 import Eval (eval, runEval)
 import Parser (single)
 import Prim (primEnv)
-import SExpr (Env (..), SExpr (..), displayError)
+import SExpr (Env (..), SExpr (..), displayError, emptyFrame)
 import Text.Megaparsec (parse)
 import Text.Megaparsec.Error
   ( ErrorItem (EndOfInput),
@@ -42,16 +40,14 @@ isEOFError bundle = any checkError (bundleErrors bundle)
 
 initialEnv :: IO Env
 initialEnv = do
-  prims <- primEnv
-  preludeFrame <- newIORef Map.empty
-  let stdlibEnv = Env (Just prims) preludeFrame
+  stdlibEnv <- primEnv
   res <- runLine stdlibEnv "<prelude>" prelude
   case res of
     Incomplete -> error "unexpected eof in <prelude>"
     Error err -> error $ T.unpack err
     Success _ -> do
-      globalFrame <- newIORef Map.empty
-      pure $ Env (Just stdlibEnv) globalFrame
+      globalFrame <- emptyFrame
+      pure $ EnvChild stdlibEnv globalFrame
 
 runLine :: Env -> String -> Text -> IO OpusResult
 runLine env sourceName input = do

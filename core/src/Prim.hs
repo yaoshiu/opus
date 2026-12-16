@@ -1,125 +1,112 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TupleSections #-}
 
 module Prim (primEnv) where
 
-import Control.Monad.Cont (MonadCont (..))
 import Control.Monad.Except (MonadError (..))
-import Control.Monad.Reader (MonadIO (..), MonadReader (..), local)
-import Data.IORef (modifyIORef, newIORef)
-import qualified Data.Map as Map
+import Control.Monad.Reader (MonadIO (..), MonadReader (..))
+import Data.IORef (newIORef)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Eval (apply, eval, search)
+import Eval (apply, countLen, eval, evalFast)
 import Parser (single)
-import SExpr (Env (..), Eval, EvalError (..), Op (..), SExpr (..), renderVal)
+import SExpr
+  ( BinOp (..),
+    Env (..),
+    Eval (..),
+    EvalError (..),
+    Op (..),
+    ParamSpec (..),
+    SExpr (..),
+    Sym (..),
+    intern,
+    mkTable,
+    renderVal,
+    underscoreId,
+  )
 import Text.Megaparsec (errorBundlePretty, parse)
 
 len :: SExpr -> Eval Int
-len SNil = pure 0
-len (SPair _ r) = pure . (1 +) =<< len r
-len _ = throwError $ TypeError "improper list"
+len args = case countLen 0 args of
+  Right n -> pure n
+  Left err -> throwError err
 
+{-# INLINE unary #-}
 unary :: (SExpr -> Eval SExpr) -> SExpr -> Eval SExpr
 unary op (SPair arg SNil) = op arg
 unary _ args = throwError . ArityError 1 =<< len args
 
-binary :: (SExpr -> SExpr -> Eval SExpr) -> SExpr -> Eval SExpr
-binary op (SPair l (SPair r SNil)) = op l r
-binary _ args = throwError . ArityError 2 =<< len args
-
+{-# INLINE ternary #-}
 ternary :: (SExpr -> SExpr -> SExpr -> Eval SExpr) -> SExpr -> Eval SExpr
 ternary op (SPair a1 (SPair a2 (SPair a3 SNil))) = op a1 a2 a3
 ternary _ args = throwError . ArityError 3 =<< len args
 
-define :: SExpr -> SExpr -> Eval SExpr
-define (SSym "_") _ = pure SNil
-define (SSym sym) val = do
-  Env {frame} <- ask
-  cell <- liftIO $ newIORef val
-  liftIO $ modifyIORef frame $ Map.insert sym cell
-  pure SNil
-define sym _ = throwError $ TypeError $ renderVal True sym <> " not a symbol"
+{-# INLINE unaryApp #-}
+unaryApp :: (SExpr -> Eval SExpr) -> SExpr
+unaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+  SPair a SNil -> evalFast a env $ \a' -> unEval (op a') env k
+  _ -> case countLen 0 args of
+    Right n -> pure $ Left $ ArityError 1 n
+    Left err -> pure $ Left err
 
-set :: SExpr -> SExpr -> Eval SExpr
-set (SSym sym) val = do
-  cell <- search sym
-  liftIO $ modifyIORef cell $ const val
-  pure val
-set sym _ = throwError $ TypeError $ renderVal True sym <> " not a symbol"
+parseParamName :: SExpr -> Eval (Maybe Int)
+parseParamName (SSym (Sym sid _))
+  | sid == underscoreId = pure Nothing
+  | otherwise = pure (Just sid)
+parseParamName x = throwError $ TypeError $ renderVal True x <> " not a symbol"
 
-if' :: SExpr -> SExpr -> SExpr -> Eval SExpr
-if' cond true false = do
-  cond' <- eval cond
-  case cond' of
-    SBool False -> eval false
-    _ -> eval true
-
-bind :: SExpr -> SExpr -> Eval (Int, Int)
-bind SNil SNil = pure (0, 0)
-bind SNil args = pure . (0,) =<< len args
-bind (SPair pl pr) args = case args of
-  SNil -> len pr >>= pure . (,0) . (+ 1)
-  (SPair al ar) -> do
-    _ <- define pl al
-    (l, r) <- bind pr ar
-    pure (l + 1, r + 1)
-  _ -> throwError $ TypeError "improper list"
-bind params args = define params args >> pure (1, 1)
-
-wrap :: SExpr -> SExpr
-wrap op = SOp $ Op $ \args -> evalArgs args >>= apply op
+parseParams :: SExpr -> Eval ParamSpec
+parseParams = go [] 0
   where
-    evalArgs args = case args of
-      SNil -> pure SNil
-      SPair l r -> do
-        l' <- eval l
-        r' <- evalArgs r
-        pure $ SPair l' r'
-      _ -> throwError $ TypeError "improper list"
+    go acc !n SNil = pure $ PExact (reverse acc) n
+    go acc !n (SPair p rest) = do
+      p' <- parseParamName p
+      go (p' : acc) (n + 1) rest
+    go acc !n rest = do
+      r' <- parseParamName rest
+      pure $ PVar (reverse acc) n r'
+
+wrap :: SExpr -> Eval SExpr
+wrap (SOp (OpVau staticParent spec Nothing expr)) =
+  case spec of
+    PExact [] 0 -> do
+      cache <- liftIO $ newIORef Nothing
+      pure $ SOp $ OpApp0 staticParent expr cache
+    PExact [Just s1] 1 -> do
+      cache <- liftIO $ newIORef Nothing
+      pure $ SOp $ OpApp1 staticParent s1 expr cache
+    PExact [Just s1, Just s2] 2 | s1 /= s2 -> do
+      cache <- liftIO $ newIORef Nothing
+      pure $ SOp $ OpApp2 staticParent s1 s2 expr cache
+    PExact [Just s1, Just s2, Just s3] 3 | s1 /= s2 && s1 /= s3 && s2 /= s3 -> do
+      cache <- liftIO $ newIORef Nothing
+      pure $ SOp $ OpApp3 staticParent s1 s2 s3 expr cache
+    _ -> pure $ wrapGeneral (SOp (OpVau staticParent spec Nothing expr))
+wrap op = pure $ wrapGeneral op
+
+wrapGeneral :: SExpr -> SExpr
+wrapGeneral op = SOp $ Op $ \args -> evalArgs args >>= apply op
+  where
+    evalArgs SNil = pure SNil
+    evalArgs (SPair l r) = do
+      l' <- eval l
+      r' <- evalArgs r
+      pure $ SPair l' r'
+    evalArgs _ = throwError $ TypeError "improper list"
 
 vau :: SExpr -> SExpr -> SExpr -> Eval SExpr
 vau params envParam expr = do
-  staticParent <- ask
-  pure $ SOp $ Op $ \args -> do
-    callerEnv <- ask
-    localFrame <- liftIO $ newIORef Map.empty
-    let localEnv = Env (Just staticParent) localFrame
-    let envOp = wrap $ SOp $ Op $ unary $ \ast -> local (const callerEnv) $ eval ast
-    local (const localEnv) $ do
-      (l, r) <- bind params args
-      if l /= r
-        then
-          throwError $ ArityError l r
-        else
-          pure ()
-      _ <- define envParam envOp
-      eval expr
-
-plus :: SExpr -> SExpr -> Eval SExpr
-plus (SNum l) (SNum r) = pure $ SNum $ l + r
-plus _ _ = throwError $ TypeError $ "expect 2 numbers"
-
-minus :: SExpr -> SExpr -> Eval SExpr
-minus (SNum l) (SNum r) = pure $ SNum $ l - r
-minus _ _ = throwError $ TypeError $ "expect 2 numbers"
-
-times :: SExpr -> SExpr -> Eval SExpr
-times (SNum l) (SNum r) = pure $ SNum $ l * r
-times _ _ = throwError $ TypeError "expect 2 numbers"
-
-divide :: SExpr -> SExpr -> Eval SExpr
-divide (SNum l) (SNum r) =
-  if r == 0
-    then
-      throwError $ RuntimeError "divide by zero"
-    else pure $ SNum $ l `div` r
-divide _ _ = throwError $ TypeError "expect 2 numbers"
-
-cons :: SExpr -> SExpr -> Eval SExpr
-cons a b = pure $ SPair a b
+  spec <- parseParams params
+  mEnvName <- parseParamName envParam
+  case (spec, mEnvName, expr) of
+    (PExact [Just s] 1, Nothing, SSym (Sym s' _)) | s == s' -> pure $ SOp OpProj1
+    (PVar [Just s] 1 Nothing, Nothing, SSym (Sym s' _)) | s == s' -> pure $ SOp OpProjHead
+    (PVar [Nothing] 1 (Just s), Nothing, SSym (Sym s' _)) | s == s' -> pure $ SOp OpProjTail
+    _ -> do
+      staticParent <- ask
+      pure $ SOp $ OpVau staticParent spec mEnvName expr
 
 display :: SExpr -> Eval SExpr
 display arg = do
@@ -129,58 +116,36 @@ display arg = do
 show' :: SExpr -> Eval SExpr
 show' arg = pure $ foldr (SPair . SChar) SNil $ T.unpack $ renderVal False arg
 
-eq :: SExpr -> SExpr -> Eval SExpr
-eq a b = pure $ SBool $ a == b
-
-lt :: SExpr -> SExpr -> Eval SExpr
-lt a b = pure $ SBool $ a < b
-
-callcc :: SExpr -> Eval SExpr
-callcc op = callCC $ \k ->
-  let cc = wrap $ SOp $ Op $ unary k
-   in apply op $ SPair cc SNil
-
 rawImport :: SExpr -> Eval SExpr
-rawImport (SSym filename) = do
+rawImport (SSym (Sym _ filename)) = do
   content <- liftIO $ TIO.readFile (T.unpack filename)
   case parse single (T.unpack filename) content of
     Left err -> throwError $ RuntimeError (T.pack $ errorBundlePretty err)
     Right ast -> eval ast
 rawImport arg = throwError $ TypeError $ "import expects a filename, got " <> renderVal True arg
 
-begin :: SExpr -> Eval SExpr
-begin SNil = pure SNil
-begin (SPair x SNil) = eval x
-begin (SPair x rest) = eval x >> begin rest
-begin _ = throwError $ TypeError "improper list"
-
 primitives :: [(Text, SExpr)]
 primitives =
-  [ ("$define!", SOp $ Op $ binary $ \sym val -> define sym =<< eval val),
-    ("$set!", SOp $ Op $ binary $ \sym val -> set sym =<< eval val),
-    ("$if", SOp $ Op $ ternary if'),
+  [ ("$define!", SOp OpDef),
+    ("$set!", SOp OpSet),
+    ("$if", SOp OpIf),
     ("$vau", SOp $ Op $ ternary vau),
-    ("wrap", wrap $ SOp $ Op $ unary $ pure . wrap),
-    ("+", wrap $ SOp $ Op $ binary plus),
-    ("-", wrap $ SOp $ Op $ binary minus),
-    ("*", wrap $ SOp $ Op $ binary times),
-    ("/", wrap $ SOp $ Op $ binary divide),
-    ("cons", wrap $ SOp $ Op $ binary cons),
-    ("display!", wrap $ SOp $ Op $ unary display),
-    ("show", wrap $ SOp $ Op $ unary show'),
-    ("=", wrap $ SOp $ Op $ binary eq),
-    ("<", wrap $ SOp $ Op $ binary lt),
-    ("call/cc", wrap $ SOp $ Op $ unary callcc),
+    ("wrap", unaryApp wrap),
+    ("+", SOp $ OpBin BAdd),
+    ("-", SOp $ OpBin BSub),
+    ("*", SOp $ OpBin BMul),
+    ("/", SOp $ OpBin BDiv),
+    ("cons", SOp $ OpBin BCons),
+    ("display!", unaryApp display),
+    ("show", unaryApp show'),
+    ("=", SOp $ OpBin BEq),
+    ("<", SOp $ OpBin BLt),
+    ("call/cc", SOp OpCallCC),
     ("$raw-import!", SOp $ Op $ unary rawImport),
-    ("$begin", SOp $ Op $ begin)
+    ("$begin", SOp OpBegin)
   ]
 
 primEnv :: IO Env
 primEnv = do
-  entries <- traverse makeEntry primitives
-  frame <- newIORef $ Map.fromList entries
-  pure $ Env {parent = Nothing, frame}
-  where
-    makeEntry (name, val) = do
-      cell <- newIORef val
-      pure (name, cell)
+  frame <- newIORef $ mkTable [(symId (intern name), val) | (name, val) <- primitives]
+  pure $ EnvRoot frame

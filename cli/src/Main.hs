@@ -4,24 +4,17 @@
 module Main (main) where
 
 import Control.Monad.IO.Class (MonadIO (..))
-import Data.IORef (readIORef)
 import Data.List (isPrefixOf, nub)
-import qualified Data.Map as Map
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import Opus (OpusResult (..), initialEnv, runLine)
-import SExpr (Env (..), renderVal)
+import SExpr (Env, envSymbols, renderVal)
 import System.Console.Haskeline (CompletionFunc, completeWord, defaultSettings, getInputLine, runInputT, setComplete, simpleCompletion)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
 
 allSymbols :: Env -> IO [String]
-allSymbols Env {parent, frame} = do
-  bindings <- readIORef frame
-  let currentKeys = map T.unpack $ Map.keys bindings
-  case parent of
-    Nothing -> pure currentKeys
-    Just p -> (currentKeys ++) <$> allSymbols p
+allSymbols env = map T.unpack <$> envSymbols env
 
 completionFunc :: Env -> CompletionFunc IO
 completionFunc env = completeWord Nothing " \t()\"[]" $ \str -> do
