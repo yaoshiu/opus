@@ -1,0 +1,30 @@
+;; C FFI Demo in pure Opus!
+;; 1) Calls real libc.so.6 functions directly (strlen, labs, strcmp, getpid, strerror)
+;; 2) Compiles a custom C shared library on the fly and calls it via ffi-open! / ffi-sym!
+
+($begin
+  ;; Part 1: Direct libc.so.6 calls
+  ($define! libc (ffi-open! "libc.so.6"))
+  ($define! c-strlen   (ffi-sym! libc "strlen"   '(str -> i64)))
+  ($define! c-labs     (ffi-sym! libc "labs"     '(i64 -> i64)))
+  ($define! c-strcmp   (ffi-sym! libc "strcmp"   '(str str -> i64)))
+  ($define! c-getpid   (ffi-sym! libc "getpid"   '(-> i64)))
+  ($define! c-strerror (ffi-sym! libc "strerror" '(i64 -> str)))
+
+  (displayln! (string-append "libc strlen(\"hello opus ffi\") = " (show (c-strlen "hello opus ffi"))))
+  (displayln! (string-append "libc labs(-123456)             = " (show (c-labs -123456))))
+  (displayln! (string-append "libc strcmp(\"abc\", \"abc\")      = " (show (c-strcmp "abc" "abc"))))
+  (displayln! (string-append "libc getpid()                  = " (show (c-getpid))))
+  (displayln! (string-append "libc strerror(2)               = " (c-strerror 2)))
+
+  ;; Part 2: Compile a brand-new C library on the fly & call it from Opus!
+  (write-file! "/tmp/opus_ffi_demo.c"
+    "#include <stdint.h>\nint64_t c_mix(int64_t a, int64_t b, int64_t c) { return a * b + c; }\n")
+  ($define! (rc _ err) (exec! "gcc -O2 -shared -fPIC /tmp/opus_ffi_demo.c -o /tmp/libopus_ffi_demo.so"))
+  ($if (!= rc 0)
+       (displayln! (string-append "gcc failed: " err))
+       ($begin
+         ($define! mylib (ffi-open! "/tmp/libopus_ffi_demo.so"))
+         ($define! c-mix (ffi-sym! mylib "c_mix" '(i64 i64 i64 -> i64)))
+         (displayln! (string-append "custom C c_mix(6, 7, 100)      = " (show (c-mix 6 7 100))))
+         (ffi-close! mylib))))
