@@ -243,6 +243,13 @@
                                   (gen-tco-assigns arity 0)
                                   "  continue;\n  }\n")
                    (string-append "  _args = " (gen-args args) ";\n  continue;\n")))
+             (($and fast?
+                    ($and (sym? hd)
+                          ($and (not (lookup-assoc hd (deref! cur-locals)))
+                                ($let ((df (lookup-direct-fn hd (deref! direct-fns))))
+                                  ($and df ($and (= (length args) arity) (= (cadr df) arity)))))))
+              ($let ((df (lookup-direct-fn hd (deref! direct-fns))))
+                (string-append "  __attribute__((musttail)) return " (car df) "(_env" (gen-direct-arg-list args) ");\n")))
              ((= hd '$if)
               (string-append "  if (v_truthy(" (gen-expr (car args)) ")) {\n"
                              (gen-tail-stmt self-name (cadr args) fast? arity)
@@ -418,8 +425,233 @@
              (true
               (string-append "  return " (gen-u-expr self-name uname umap e) ";\n"))))))
 
+  ($define! pre-fn-names (ref! ()))
+
+  ($defn! pre-register-stmts! (stmts)
+    ($if (null? stmts)
+         ()
+         ($let ((st (car stmts))
+                (rest (cdr stmts)))
+           ($begin
+             ($when ($and (pair? st) (= (car st) '$define!))
+               ($let ((lhs (cadr st))
+                      (rhs (caddr st)))
+                 ($when ($and (sym? lhs)
+                              ($and (not (sym-in-list? lhs (deref! mutated-syms)))
+                                    ($and (not (lookup-assoc lhs (deref! pre-fn-names)))
+                                          ($and (pair? rhs) (= (car rhs) '$lambda)))))
+                   ($let ((params (cadr rhs))
+                          (body (caddr rhs)))
+                     ($when ($and (simple-params? params ()) (fast-body? body))
+                       ($let* ((fname (fresh-fn-name))
+                               (dname (string-append fname "_d"))
+                               (arity (length params)))
+                         ($begin
+                           (ref-set! pre-fn-names (cons (cons lhs fname) (deref! pre-fn-names)))
+                           (ref-set! direct-fns (cons (list lhs dname arity) (deref! direct-fns))))))))))
+             (pre-register-stmts! rest)))))
+
+  ($defn! pre-register-direct-fns! (ast)
+    ($begin
+      (ref-set! pre-fn-names ())
+      ($when ($and (pair? ast) (= (car ast) '$begin))
+        (pre-register-stmts! (cdr ast)))))
+
+  ;; Unboxed double floating-point specialization (pure native SSE/AVX registers, zero boxing!)
+  ($define! unboxed-flt-fns (ref! ()))
+
+  ($defn! flt-un-op? (s)
+    ($if (sym-in-list? s (deref! redefined-syms))
+         false
+         ($or (= s 'neg)
+              ($or (= s 'abs)
+                   ($or (= s 'sqrt)
+                        ($or (= s 'sin)
+                             ($or (= s 'cos)
+                                  ($or (= s 'tan)
+                                       ($or (= s 'exp)
+                                            ($or (= s 'log)
+                                                 ($or (= s 'floor)
+                                                      ($or (= s 'ceil) (= s 'round)))))))))))))
+
+  ($defn! flt-un-c (s)
+    ($cond
+      ((= s 'neg) "-")
+      ((= s 'abs) "fabs")
+      ((= s 'sqrt) "sqrt")
+      ((= s 'sin) "sin")
+      ((= s 'cos) "cos")
+      ((= s 'tan) "tan")
+      ((= s 'exp) "exp")
+      ((= s 'log) "log")
+      ((= s 'floor) "floor")
+      ((= s 'ceil) "ceil")
+      ((= s 'round) "round")
+      (true "")))
+
+  ($defn! flt-bin-c (s)
+    ($cond
+      ((= s '+) "+")
+      ((= s '-) "-")
+      ((= s '*) "*")
+      ((= s '/) "/")
+      (true "+")))
+
+  ($defn! has-float-hint? (e)
+    ($cond
+      ((float? e) true)
+      ((pair? e)
+       ($let ((hd (car e)))
+         ($cond
+           ((= hd '$quote) false)
+           (($and (sym? hd) ($or (flt-un-op? hd) (= hd '/))) true)
+           (true ($or (has-float-hint? hd) (has-float-hint? (cdr e)))))))
+      (true false)))
+
+  ($defn! flt-cond? (self-name arity params e)
+    ($and (pair? e)
+          ($and (int-cmp-op? (car e))
+                ($and (= (length (cdr e)) 2)
+                      ($and (flt-expr? self-name arity params (cadr e))
+                            (flt-expr? self-name arity params (caddr e)))))))
+
+  ($defn! flt-args-ok? (self-name arity params args)
+    ($if (null? args)
+         true
+         ($and (flt-expr? self-name arity params (car args))
+               (flt-args-ok? self-name arity params (cdr args)))))
+
+  ($defn! flt-expr? (self-name arity params e)
+    ($cond
+      ((float? e) true)
+      ((int? e) ($and (<= e 9000000000000000) (>= e -9000000000000000)))
+      ((sym? e) (sym-in-list? e params))
+      ((pair? e)
+       ($let ((hd (car e))
+              (args (cdr e)))
+         ($cond
+           ((= hd '$if)
+            ($and (= (length args) 3)
+                  ($and (flt-cond? self-name arity params (car args))
+                        ($and (flt-expr? self-name arity params (cadr args))
+                              (flt-expr? self-name arity params (caddr args))))))
+           ((int-bin-op? hd)
+            ($and (= (length args) 2)
+                  ($and (flt-expr? self-name arity params (car args))
+                        (flt-expr? self-name arity params (cadr args)))))
+           ((flt-un-op? hd)
+            ($and (= (length args) 1) (flt-expr? self-name arity params (car args))))
+           (($and (sym? self-name) ($and (= hd self-name) (= (length args) arity)))
+            (flt-args-ok? self-name arity params args))
+           ((sym? hd)
+            ($let ((ff (lookup-direct-fn hd (deref! unboxed-flt-fns))))
+              ($and ff ($and (= (length args) (cadr ff)) (flt-args-ok? self-name arity params args)))))
+           (true false))))
+      (true false)))
+
+  ($defn! make-f-local-map (ps idx)
+    ($if (null? ps)
+         ()
+         (cons (cons (car ps) (string-append "_f_" (show idx)))
+               (make-f-local-map (cdr ps) (+ idx 1)))))
+
+  ($defn! gen-f-params (n idx)
+    ($if (= idx n)
+         ""
+         (string-append ($if (= idx 0) "" ", ")
+                        "double _f_" (show idx)
+                        (gen-f-params n (+ idx 1)))))
+
+  ($defn! gen-f-check (n idx)
+    ($if (= idx n)
+         "1"
+         (string-append "(_l_" (show idx) ".tag == T_FLOAT || _l_" (show idx) ".tag == T_INT)"
+                        ($if (< (+ idx 1) n)
+                             (string-append " && " (gen-f-check n (+ idx 1)))
+                             ""))))
+
+  ($defn! gen-f-call-from-d (n idx)
+    ($if (= idx n)
+         ""
+         (string-append ($if (= idx 0) "" ", ")
+                        "v_to_double(_l_" (show idx) ")"
+                        (gen-f-call-from-d n (+ idx 1)))))
+
+  ($defn! gen-f-args (self-name fname fmap args first?)
+    ($if (null? args)
+         ""
+         (string-append ($if first? "" ", ")
+                        (gen-f-expr self-name fname fmap (car args))
+                        (gen-f-args self-name fname fmap (cdr args) false))))
+
+  ($defn! gen-f-cond (self-name fname fmap e)
+    (string-append "(" (gen-f-expr self-name fname fmap (cadr e))
+                   " " (int-cmp-c (car e)) " "
+                   (gen-f-expr self-name fname fmap (caddr e)) ")"))
+
+  ($defn! gen-f-expr (self-name fname fmap e)
+    ($cond
+      ((float? e) (show e))
+      ((int? e) (string-append "(double)" (show e) "LL"))
+      ((sym? e) (lookup-assoc e fmap))
+      ((pair? e)
+       ($let ((hd (car e))
+              (args (cdr e)))
+         ($cond
+           ((= hd '$if)
+            (string-append "(" (gen-f-cond self-name fname fmap (car args))
+                           " ? (" (gen-f-expr self-name fname fmap (cadr args))
+                           ") : (" (gen-f-expr self-name fname fmap (caddr args)) "))"))
+           ((int-bin-op? hd)
+            (string-append "(" (gen-f-expr self-name fname fmap (car args))
+                           " " (flt-bin-c hd) " "
+                           (gen-f-expr self-name fname fmap (cadr args)) ")"))
+           ((flt-un-op? hd)
+            (string-append (flt-un-c hd) "(" (gen-f-expr self-name fname fmap (car args)) ")"))
+           ((= hd self-name)
+            (string-append fname "(" (gen-f-args self-name fname fmap args true) ")"))
+           (true
+            ($let ((ff (lookup-direct-fn hd (deref! unboxed-flt-fns))))
+              (string-append (car ff) "(" (gen-f-args self-name fname fmap args true) ")"))))))
+      (true "0.0")))
+
+  ($defn! gen-f-tco-temps (self-name fname fmap args idx)
+    ($if (null? args)
+         ""
+         (string-append "  double _ft_" (show idx) " = " (gen-f-expr self-name fname fmap (car args)) ";\n"
+                        (gen-f-tco-temps self-name fname fmap (cdr args) (+ idx 1)))))
+
+  ($defn! gen-f-tco-assigns (n idx)
+    ($if (= idx n)
+         ""
+         (string-append "  _f_" (show idx) " = _ft_" (show idx) ";\n"
+                        (gen-f-tco-assigns n (+ idx 1)))))
+
+  ($defn! gen-f-tail (self-name fname fmap arity e)
+    ($if (not (pair? e))
+         (string-append "  return " (gen-f-expr self-name fname fmap e) ";\n")
+         ($let ((hd (car e))
+                (args (cdr e)))
+           ($cond
+             ((= hd self-name)
+              (string-append "  {\n"
+                             (gen-f-tco-temps self-name fname fmap args 0)
+                             (gen-f-tco-assigns arity 0)
+                             "  continue;\n  }\n"))
+             ((= hd '$if)
+              (string-append "  if (" (gen-f-cond self-name fname fmap (car args)) ") {\n"
+                             (gen-f-tail self-name fname fmap arity (cadr args))
+                             "  } else {\n"
+                             (gen-f-tail self-name fname fmap arity (caddr args))
+                             "  }\n"))
+             (true
+              (string-append "  return " (gen-f-expr self-name fname fmap e) ";\n"))))))
+
   ($defn! gen-lambda-named (self-name params body top-level?)
-    ($let* ((fname (fresh-fn-name))
+    ($let* ((pre-fn ($if ($and top-level? (sym? self-name))
+                         (lookup-assoc self-name (deref! pre-fn-names))
+                         false))
+            (fname ($if pre-fn pre-fn (fresh-fn-name)))
             (fast? ($and (null? (deref! cur-locals))
                          ($and (simple-params? params ()) (fast-body? body))))
             (arity ($if fast? (length params) 0))
@@ -427,13 +659,22 @@
       ($if fast?
            ($let* ((dname (string-append fname "_d"))
                    (uname (string-append fname "_u"))
+                   (flname (string-append fname "_f"))
                    (unboxed? ($and (> arity 0)
                                    ($and (not (sym-in-list? self-name (deref! mutated-syms)))
                                          (int-expr? self-name arity params body))))
+                   (unboxed-flt? ($and (not unboxed?)
+                                       ($and (> arity 0)
+                                             ($and (not (sym-in-list? self-name (deref! mutated-syms)))
+                                                   ($and (has-float-hint? body)
+                                                         (flt-expr? self-name arity params body))))))
                    (cparams (gen-c-params arity 0))
                    (proto (string-append
                             ($if unboxed?
                                  (string-append "static int64_t " uname "(" (gen-u-params arity 0) ");\n")
+                                 "")
+                            ($if unboxed-flt?
+                                 (string-append "static double " flname "(" (gen-f-params arity 0) ");\n")
                                  "")
                             "static Val " dname "(Env *_penv" cparams ");\n"
                             "static Val " fname "(Env *_penv, Val _args);\n")))
@@ -441,9 +682,12 @@
                ;; Register direct-call & unboxed entries BEFORE compiling body so recursive calls use fast paths!
                ($when ($and top-level? ($and (sym? self-name) (not (sym-in-list? self-name (deref! mutated-syms)))))
                  ($begin
-                   (ref-set! direct-fns (cons (list self-name dname arity) (deref! direct-fns)))
+                   ($unless pre-fn
+                     (ref-set! direct-fns (cons (list self-name dname arity) (deref! direct-fns))))
                    ($when unboxed?
-                     (ref-set! unboxed-fns (cons (list self-name uname arity) (deref! unboxed-fns))))))
+                     (ref-set! unboxed-fns (cons (list self-name uname arity) (deref! unboxed-fns))))
+                   ($when unboxed-flt?
+                     (ref-set! unboxed-flt-fns (cons (list self-name flname arity) (deref! unboxed-flt-fns))))))
                (ref-set! cur-locals (make-local-map params 0))
                ($let* ((u-def
                          ($if unboxed?
@@ -455,7 +699,15 @@
                                        (string-append "  for (;;) {\n" (gen-u-tail self-name uname umap arity body) "  }\n")
                                        (string-append "  return " (gen-u-expr self-name uname umap body) ";\n"))
                                   "}\n"))
-                              ""))
+                              ($if unboxed-flt?
+                                   ($let ((fmap (make-f-local-map params 0)))
+                                     (string-append
+                                       "static double " flname "(" (gen-f-params arity 0) ") {\n"
+                                       ($if use-tco
+                                            (string-append "  for (;;) {\n" (gen-f-tail self-name flname fmap arity body) "  }\n")
+                                            (string-append "  return " (gen-f-expr self-name flname fmap body) ";\n"))
+                                       "}\n"))
+                                   "")))
                        (u-guard
                          ($if unboxed?
                               (string-append
@@ -464,11 +716,16 @@
                                 "    int64_t _ures = " uname "(" (gen-u-call-from-d arity 0) ");\n"
                                 "    if (__builtin_expect(!_ovf, 1)) return v_int(_ures);\n"
                                 "  }\n")
-                              ""))
+                              ($if unboxed-flt?
+                                   (string-append
+                                     "  if (__builtin_expect(" (gen-f-check arity 0) ", 1)) {\n"
+                                     "    return v_float(" flname "(" (gen-f-call-from-d arity 0) "));\n"
+                                     "  }\n")
+                                   "")))
                        (body-code
                          ($if use-tco
                               (string-append "  for (;;) {\n" (gen-tail-stmt self-name body true arity) "  }\n")
-                              (string-append "  return " (gen-expr body) ";\n"))))
+                              (gen-tail-stmt self-name body true arity))))
                  ($begin
                    (ref-set! cur-locals ())
                    ($let ((def (string-append

@@ -44,6 +44,7 @@
             (ref-set! mutated-syms ())
             (ref-set! redefined-syms ())
             (collect-mutated! ast)
+            (pre-register-direct-fns! ast)
             ($let* ((main-expr-c (gen-expr-ctx ast true))
                     (c-code
                       (string-append
@@ -58,7 +59,7 @@
                         "}\n")))
               ($begin
                 (write-file! out-c c-code)
-                ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c " -o " out-bin " -lgc -lgmp -lm")))))
+                ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c " -o " out-bin " -lgc -lgmp -lffi -ldl -lm")))))
                   ($begin
                     ($unless keep-temps (remove-file! out-c))
                     ($if (!= rc 0)

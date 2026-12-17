@@ -16,6 +16,9 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <ffi.h>
 #include <gmp.h>
 
 #ifdef OPUS_USE_GC
@@ -1916,6 +1919,214 @@ static Val p_remove_file(Env *e, Val a) {
     return v_nil();
 }
 
+static Val p_append_file(Env *e, Val a) {
+    (void)e;
+    char *path = v_to_cstr(v_car(a));
+    char *content = v_to_cstr(v_car(v_cdr(a)));
+    FILE *f = fopen(path, "ab");
+    if (!f) { fprintf(stderr, "RuntimeError: cannot append %s\n", path); exit(1); }
+    fwrite(content, 1, strlen(content), f);
+    fclose(f); free(path); free(content);
+    return v_nil();
+}
+
+static Val p_file_exists(Env *e, Val a) {
+    (void)e;
+    char *path = v_to_cstr(v_car(a));
+    int ok = (access(path, F_OK) == 0);
+    free(path);
+    return v_bool(ok);
+}
+
+static Val p_list_dir(Env *e, Val a) {
+    (void)e;
+    char *path = v_to_cstr(v_car(a));
+    DIR *d = opendir(path);
+    if (!d) { fprintf(stderr, "RuntimeError: cannot open dir %s\n", path); exit(1); }
+    free(path);
+    Val rev = v_nil();
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        rev = v_cons(v_str(ent->d_name), rev);
+    }
+    closedir(d);
+    Val res = v_nil();
+    while (rev.tag == T_PAIR) { res = v_cons(rev.as.pair->head, res); rev = rev.as.pair->tail; }
+    return res;
+}
+
+static Val p_tcp_connect(Env *e, Val a) {
+    (void)e;
+    char *host = v_to_cstr(v_car(a));
+    int port = (int)v_car(v_cdr(a)).as.i;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) { free(host); rt_die("tcp-connect!: socket failed"); }
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &addr.sin_addr) <= 0) { free(host); close(fd); rt_die("tcp-connect!: bad host"); }
+    free(host);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { close(fd); rt_die("tcp-connect!: connect failed"); }
+    return v_int(fd);
+}
+
+/* Dynamic C FFI via libffi (matches Haskell cli/src/FFIPrim.hs API!) */
+enum { FFI_T_I32 = 0, FFI_T_I64 = 1, FFI_T_F64 = 2, FFI_T_STR = 3, FFI_T_PTR = 4, FFI_T_VOID = 5 };
+
+typedef struct {
+    ffi_cif cif;
+    void *fn_ptr;
+    int nargs;
+    int ret_tag;
+    int *arg_tags;
+    ffi_type **arg_types;
+} FFISymBox;
+
+static int rt_ffi_parse_tag(Val s) {
+    if (s.tag != T_SYM) rt_die("FFI type must be a symbol");
+    if (strcmp(s.as.sym, "i32") == 0) return FFI_T_I32;
+    if (strcmp(s.as.sym, "i64") == 0) return FFI_T_I64;
+    if (strcmp(s.as.sym, "f64") == 0) return FFI_T_F64;
+    if (strcmp(s.as.sym, "str") == 0) return FFI_T_STR;
+    if (strcmp(s.as.sym, "ptr") == 0) return FFI_T_PTR;
+    if (strcmp(s.as.sym, "void") == 0) return FFI_T_VOID;
+    rt_die("unknown FFI type");
+    return FFI_T_VOID;
+}
+
+static ffi_type *rt_ffi_type_of(int tag) {
+    switch (tag) {
+        case FFI_T_I32:  return &ffi_type_sint32;
+        case FFI_T_I64:  return &ffi_type_sint64;
+        case FFI_T_F64:  return &ffi_type_double;
+        case FFI_T_STR:  return &ffi_type_pointer;
+        case FFI_T_PTR:  return &ffi_type_pointer;
+        default:         return &ffi_type_void;
+    }
+}
+
+static Val p_ffi_open(Env *e, Val a) {
+    (void)e;
+    char *path = v_to_cstr(v_car(a));
+    void *dl = dlopen(path, RTLD_NOW);
+    if (!dl) { fprintf(stderr, "RuntimeError: ffi-open! failed for %s: %s\n", path, dlerror()); exit(1); }
+    free(path);
+    return v_cons(v_sym("__ffi_lib"), v_int((int64_t)(uintptr_t)dl));
+}
+
+static Val p_ffi_close(Env *e, Val a) {
+    (void)e;
+    Val h = v_car(a);
+    if (h.tag != T_PAIR || h.as.pair->head.tag != T_SYM || strcmp(h.as.pair->head.as.sym, "__ffi_lib") != 0)
+        rt_die("ffi-close! expects an ffi-lib handle");
+    dlclose((void *)(uintptr_t)h.as.pair->tail.as.i);
+    return v_nil();
+}
+
+static Val p_ffi_invoke(Env *clos_env, Val args) {
+    FFISymBox *box = (FFISymBox *)(uintptr_t)rt_env_get(clos_env, "__ffi_box").as.i;
+    int n = box->nargs;
+    void *avalues[32];
+    int32_t i32s[32];
+    int64_t i64s[32];
+    double f64s[32];
+    char *strs[32];
+    void *ptrs[32];
+    int str_count = 0;
+    if (n > 32) rt_die("ffi-call!: max 32 arguments");
+    Val cur = args;
+    for (int i = 0; i < n; i++) {
+        if (cur.tag != T_PAIR) rt_die("ffi-call!: arity mismatch");
+        Val v = cur.as.pair->head;
+        cur = cur.as.pair->tail;
+        switch (box->arg_tags[i]) {
+            case FFI_T_I32: i32s[i] = (int32_t)v.as.i; avalues[i] = &i32s[i]; break;
+            case FFI_T_I64: i64s[i] = v.as.i; avalues[i] = &i64s[i]; break;
+            case FFI_T_F64: f64s[i] = v_to_double(v); avalues[i] = &f64s[i]; break;
+            case FFI_T_STR: strs[str_count] = v_to_cstr(v); avalues[i] = &strs[str_count]; str_count++; break;
+            case FFI_T_PTR:
+                if (v.tag == T_PAIR && v.as.pair->head.tag == T_SYM && strcmp(v.as.pair->head.as.sym, "__ffi_ptr") == 0)
+                    ptrs[i] = (void *)(uintptr_t)v.as.pair->tail.as.i;
+                else
+                    ptrs[i] = (void *)(uintptr_t)v.as.i;
+                avalues[i] = &ptrs[i];
+                break;
+            default: avalues[i] = NULL; break;
+        }
+    }
+    Val out = v_nil();
+    if (box->ret_tag == FFI_T_I32) {
+        int32_t r = 0;
+        ffi_call(&box->cif, FFI_FN(box->fn_ptr), &r, avalues);
+        out = v_int((int64_t)r);
+    } else if (box->ret_tag == FFI_T_I64) {
+        int64_t r = 0;
+        ffi_call(&box->cif, FFI_FN(box->fn_ptr), &r, avalues);
+        out = v_int(r);
+    } else if (box->ret_tag == FFI_T_F64) {
+        double r = 0.0;
+        ffi_call(&box->cif, FFI_FN(box->fn_ptr), &r, avalues);
+        out = v_float(r);
+    } else if (box->ret_tag == FFI_T_STR) {
+        char *r = NULL;
+        ffi_call(&box->cif, FFI_FN(box->fn_ptr), &r, avalues);
+        out = r ? v_str(r) : v_nil();
+    } else if (box->ret_tag == FFI_T_PTR) {
+        void *r = NULL;
+        ffi_call(&box->cif, FFI_FN(box->fn_ptr), &r, avalues);
+        out = v_cons(v_sym("__ffi_ptr"), v_int((int64_t)(uintptr_t)r));
+    } else {
+        ffi_call(&box->cif, FFI_FN(box->fn_ptr), NULL, avalues);
+        out = v_nil();
+    }
+    for (int i = 0; i < str_count; i++) free(strs[i]);
+    return out;
+}
+
+static Val p_ffi_sym(Env *e, Val a) {
+    Val h = v_car(a);
+    Val name_v = v_car(v_cdr(a));
+    Val sig = v_car(v_cdr(v_cdr(a)));
+    if (h.tag != T_PAIR || h.as.pair->head.tag != T_SYM || strcmp(h.as.pair->head.as.sym, "__ffi_lib") != 0)
+        rt_die("ffi-sym! expects an ffi-lib handle");
+    void *dl = (void *)(uintptr_t)h.as.pair->tail.as.i;
+    char *sym_name = v_to_cstr(name_v);
+    void *fn_ptr = dlsym(dl, sym_name);
+    if (!fn_ptr) { fprintf(stderr, "RuntimeError: dlsym failed for %s\n", sym_name); exit(1); }
+    free(sym_name);
+    int arg_tags[32];
+    int nargs = 0;
+    int ret_tag = FFI_T_VOID;
+    Val cur = sig;
+    while (cur.tag == T_PAIR) {
+        Val item = cur.as.pair->head;
+        if (item.tag == T_SYM && strcmp(item.as.sym, "->") == 0) {
+            ret_tag = rt_ffi_parse_tag(v_car(cur.as.pair->tail));
+            break;
+        }
+        if (nargs >= 32) rt_die("ffi-sym!: max 32 arguments");
+        arg_tags[nargs++] = rt_ffi_parse_tag(item);
+        cur = cur.as.pair->tail;
+    }
+    FFISymBox *box = (FFISymBox *)malloc(sizeof(FFISymBox));
+    box->fn_ptr = fn_ptr;
+    box->nargs = nargs;
+    box->ret_tag = ret_tag;
+    box->arg_tags = (int *)malloc((size_t)(nargs > 0 ? nargs : 1) * sizeof(int));
+    box->arg_types = (ffi_type **)malloc((size_t)(nargs > 0 ? nargs : 1) * sizeof(ffi_type *));
+    for (int i = 0; i < nargs; i++) {
+        box->arg_tags[i] = arg_tags[i];
+        box->arg_types[i] = rt_ffi_type_of(arg_tags[i]);
+    }
+    if (ffi_prep_cif(&box->cif, FFI_DEFAULT_ABI, (unsigned)nargs, rt_ffi_type_of(ret_tag), box->arg_types) != FFI_OK)
+        rt_die("ffi_prep_cif failed");
+    Env *ce = rt_env_new(e);
+    rt_env_define(ce, "__ffi_box", v_int((int64_t)(uintptr_t)box));
+    return v_clos(p_ffi_invoke, ce);
+}
+
 static Val p_now_ms(Env *e, Val a) {
     (void)e; (void)a;
     struct timespec ts;
@@ -2057,14 +2268,21 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "spawn!", v_clos(p_spawn, g));
     rt_env_define(g, "tcp-listen!", v_clos(p_tcp_listen, g));
     rt_env_define(g, "tcp-accept!", v_clos(p_tcp_accept, g));
+    rt_env_define(g, "tcp-connect!", v_clos(p_tcp_connect, g));
     rt_env_define(g, "tcp-recv!", v_clos(p_tcp_recv, g));
     rt_env_define(g, "tcp-send!", v_clos(p_tcp_send, g));
     rt_env_define(g, "tcp-close!", v_clos(p_tcp_close, g));
     rt_env_define(g, "getenv!", v_clos(p_getenv, g));
     rt_env_define(g, "read-file!", v_clos(p_read_file, g));
     rt_env_define(g, "write-file!", v_clos(p_write_file, g));
+    rt_env_define(g, "append-file!", v_clos(p_append_file, g));
+    rt_env_define(g, "file-exists?!", v_clos(p_file_exists, g));
+    rt_env_define(g, "list-dir!", v_clos(p_list_dir, g));
     rt_env_define(g, "remove-file!", v_clos(p_remove_file, g));
     rt_env_define(g, "read-line!", v_clos(p_read_line, g));
+    rt_env_define(g, "ffi-open!", v_clos(p_ffi_open, g));
+    rt_env_define(g, "ffi-sym!", v_clos(p_ffi_sym, g));
+    rt_env_define(g, "ffi-close!", v_clos(p_ffi_close, g));
     rt_env_define(g, "exec!", v_clos(p_exec, g));
     rt_env_define(g, "cli-args!", v_clos(p_cli_args, g));
     rt_env_define(g, "exit!", v_clos(p_exit, g));
