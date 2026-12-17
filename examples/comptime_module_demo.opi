@@ -1,0 +1,30 @@
+; Demo: $comptime! (compile-time IO) + zero-overhead static $import / $export!
+
+$begin
+  ; 1. Import encapsulated .opi module (statically resolved to direct C calls!)
+  $define! Math ($import examples/mod_math.opi)
+
+  ; Local `helper` does NOT collide with mod_math.opi's private `helper`!
+  $defn! helper (x)
+    * x 100
+
+  ; 2. Compile-time IO via $comptime!: evaluated at build time and baked as constants
+  $define! build-mode
+    $comptime!
+      $let ((m (getenv! "OPUS_BUILD_MODE")))
+        $if m m "release"
+
+  $define! mode-banner
+    $if (= build-mode "debug")
+      id "[DEBUG BUILD]"
+      id "[RELEASE BUILD]"
+
+  displayln! "=== $comptime! + Static $import/$export Demo ==="
+  display! "mode          = "
+  displayln! mode-banner
+  display! "Math.cube(4)  = "
+  displayln! ((Math cube) 4)
+  display! "Math.shifted  = "
+  displayln! (Math (shifted-cube 4))
+  display! "local helper  = "
+  displayln! (helper 4)

@@ -11,7 +11,7 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
 import Data.Text (Text)
-import Eval (apply, lookupEnvIO, runEval, tryMacroExpand)
+import Eval (apply, eval, lookupEnvIO, runEval, tryMacroExpand)
 import SExpr
   ( BinOp (..),
     Env (..),
@@ -309,6 +309,17 @@ peDispatch fuelRef muts env locals depth headExpr name opVal argsExpr origExpr =
           tAst <- reifyIO pt
           fAst <- reifyIO pf
           pure $ Dynamic (listToSExpr [mkSym "$if", cAst, tAst, fAst])
+    _ -> pure (Dynamic origExpr)
+
+  -- $comptime!: explicitly authorized compile-time evaluation (including IO), frozen as a pure Static constant!
+  SOp OpComptime -> case argsExpr of
+    SPair inner SNil -> do
+      pInner <- peExpr fuelRef muts env locals (depth + 1) inner
+      innerAst <- reifyIO pInner
+      res <- runEval env (eval innerAst)
+      case res of
+        Right v -> pure (Static v)
+        Left _ -> pure (Dynamic innerAst)
     _ -> pure (Dynamic origExpr)
 
   -- $begin: drop pure discarded statements, propagate immutable local $define!s, flatten nested $begin!

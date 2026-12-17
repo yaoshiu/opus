@@ -1,0 +1,16 @@
+; Encapsulated Opus module (.opi) using $export!
+; `secret` and `helper` are strictly private and never collide with callers.
+
+$begin
+  $define! secret 10
+
+  $defn! helper (x)
+    + x secret
+
+  $defn! cube (x)
+    * x (* x x)
+
+  $defn! shifted-cube (x)
+    helper (cube x)
+
+  $export cube shifted-cube

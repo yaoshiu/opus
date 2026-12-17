@@ -247,7 +247,7 @@
                  ($cond
                    ((= (car hit) 'param) (cons 'static (cdr hit)))
                    (($and (= (car hit) 'static) (pe-immutable-sym? e)) hit)
-                   (($or (= (car hit) 'vau) (= (car hit) 'env)) hit)
+                   (($or (= (car hit) 'vau) ($or (= (car hit) 'env) (= (car hit) 'mod))) hit)
                    (true (cons 'dyn e)))
                  (cons 'dyn e))))))
       ((pair? e)
@@ -255,6 +255,16 @@
               (args (cdr e)))
          ($cond
            ((= hd '$quote) (cons 'static (car args)))
+
+           ((= hd '$comptime!)
+            ($let ((ir (pe-eval senv (car args) (+ depth 1))))
+              ($if (= (car ir) 'static)
+                   ir
+                   ($let ((val ((child (env)) (pe-res->ast ir))))
+                     (cons 'static val)))))
+
+           ((= hd '$import)
+            (pe-load-module (car args) (+ depth 1)))
 
            ((= hd '$if)
             ($let ((cr (pe-eval senv (car args) (+ depth 1))))
@@ -283,6 +293,10 @@
                 ((sym? lhs)
                  ($let ((rr (pe-eval senv rhs (+ depth 1))))
                    ($cond
+                     ((= (car rr) 'mod)
+                      ($begin
+                        (pe-env-def! senv lhs rr)
+                        (cons 'static ())))
                      ((= (car rr) 'vau)
                       ($begin
                         (pe-env-def! senv lhs rr)
@@ -378,6 +392,19 @@
                           (pe-eval cenv body (+ depth 1)))
                         (cons 'dyn (cons hd args)))))
 
+                ;; Static module access: (Mod sym) or (Mod (sym args...)) -> zero-overhead direct reference!
+                (($and (= (car hr) 'mod) (= (length args) 1))
+                 ($let ((form (car args))
+                        (emap (cdr hr)))
+                   ($if (sym? form)
+                        ($let ((hit (lookup-assoc form emap)))
+                          ($if hit
+                               (cons 'dyn hit)
+                               ($begin
+                                 (displayln! (string-append "Module error: symbol not exported: " (sym->string form)))
+                                 (exit! 1))))
+                        (pe-eval senv (pe-rename-expr form emap ()) (+ depth 1)))))
+
                 ;; First-class static environment evaluation: (e expr)
                 (($and (= (car hr) 'env) (= (length args) 1))
                  ($let ((ar (pe-eval senv (car args) (+ depth 1))))
@@ -398,11 +425,160 @@
                         (cons 'dyn (cons (pe-res->ast hr) (map pe-res->ast ars))))))))))))
       (true (cons 'dyn e))))
 
+  ;; ============================================================
+  ;; Compile-Time Static Module Resolver ($import / $export)
+  ;; ============================================================
+
+  ($define! pe-mod-counter (ref! 0))
+  ($define! pe-hoisted-defs (ref! ()))
+
+  ($defn! pe-ptree-syms (pt acc)
+    ($cond
+      ((null? pt) acc)
+      ((= pt '_) acc)
+      ((sym? pt) (cons pt acc))
+      ((pair? pt) (pe-ptree-syms (car pt) (pe-ptree-syms (cdr pt) acc)))
+      (true acc)))
+
+  ($defn! pe-rename-list (xs rmap shadowed)
+    ($if (null? xs)
+         ()
+         (cons (pe-rename-expr (car xs) rmap shadowed)
+               (pe-rename-list (cdr xs) rmap shadowed))))
+
+  ($defn! pe-rename-let-binds (bs rmap shadowed)
+    ($if (null? bs)
+         ()
+         ($let ((b (car bs)))
+           (cons (list (car b) (pe-rename-expr (cadr b) rmap shadowed))
+                 (pe-rename-let-binds (cdr bs) rmap shadowed)))))
+
+  ($defn! pe-rename-let*-go (bs body rmap shadowed)
+    ($if (null? bs)
+         (list () (pe-rename-expr body rmap shadowed))
+         ($let* ((b (car bs))
+                 (v (car b))
+                 (rhs2 (pe-rename-expr (cadr b) rmap shadowed))
+                 (sh2 (pe-ptree-syms v shadowed))
+                 (rest (pe-rename-let*-go (cdr bs) body rmap sh2)))
+           (list (cons (list v rhs2) (car rest)) (cadr rest)))))
+
+  ($defn! pe-rename-expr (e rmap shadowed)
+    ($cond
+      ((sym? e)
+       ($if (sym-in-list? e shadowed)
+            e
+            ($let ((hit (lookup-assoc e rmap)))
+              ($if hit hit e))))
+      ((not (pair? e)) e)
+      (true
+       ($let ((hd (car e))
+              (args (cdr e)))
+         ($cond
+           ((= hd '$quote) e)
+           ((= hd '$lambda)
+            ($let ((sh2 (pe-ptree-syms (car args) shadowed)))
+              (list '$lambda (car args) (pe-rename-expr (cadr args) rmap sh2))))
+           ((= hd '$vau)
+            ($let ((sh2 (pe-ptree-syms (car args) (pe-ptree-syms (cadr args) shadowed))))
+              (list '$vau (car args) (cadr args) (pe-rename-expr (caddr args) rmap sh2))))
+           ((= hd '$defn!)
+            ($let* ((nm (car args))
+                    (nm2 ($if (sym-in-list? nm shadowed) nm ($let ((h (lookup-assoc nm rmap))) ($if h h nm))))
+                    (ps (cadr args))
+                    (sh2 (pe-ptree-syms ps shadowed)))
+              (cons '$defn! (cons nm2 (cons ps (pe-rename-list (cdr (cdr args)) rmap sh2))))))
+           ((= hd '$define!)
+            ($let* ((lhs (car args))
+                    (lhs2 ($if ($and (sym? lhs) (not (sym-in-list? lhs shadowed)))
+                               ($let ((h (lookup-assoc lhs rmap))) ($if h h lhs))
+                               lhs)))
+              (list '$define! lhs2 (pe-rename-expr (cadr args) rmap shadowed))))
+           ((= hd '$let)
+            ($let* ((bs (car args))
+                    (bs2 (pe-rename-let-binds bs rmap shadowed))
+                    (sh2 (pe-ptree-syms (map car bs) shadowed)))
+              (list '$let bs2 (pe-rename-expr (cadr args) rmap sh2))))
+           ((= hd '$let*)
+            ($let ((res (pe-rename-let*-go (car args) (cadr args) rmap shadowed)))
+              (list '$let* (car res) (cadr res))))
+           (true
+            (cons (pe-rename-expr hd rmap shadowed)
+                  (pe-rename-list args rmap shadowed))))))))
+
+  ($defn! pe-collect-mod-defs (stmts prefix acc)
+    ($if (null? stmts)
+         acc
+         ($let ((st (car stmts))
+                (rest (cdr stmts)))
+           ($if ($and (pair? st)
+                      ($and ($or (= (car st) '$define!) (= (car st) '$defn!))
+                            ($and (pair? (cdr st)) (sym? (cadr st)))))
+                ($let* ((nm (cadr st))
+                        (mangled (string->sym (string-append prefix (sym->string nm)))))
+                  (pe-collect-mod-defs rest prefix (cons (cons nm mangled) acc)))
+                (pe-collect-mod-defs rest prefix acc)))))
+
+  ($defn! pe-build-exports (syms rmap acc)
+    ($if (null? syms)
+         (reverse acc)
+         ($let* ((s (car syms))
+                 (hit (lookup-assoc s rmap))
+                 (target ($if hit hit s)))
+           (pe-build-exports (cdr syms) rmap (cons (cons s target) acc)))))
+
+  ($defn! pe-eval-mod-stmts (mod-senv stmts rmap depth)
+    ($if (null? stmts)
+         (cons 'mod rmap)
+         ($let ((st (car stmts))
+                (rest (cdr stmts)))
+           ($if ($and (pair? st) (= (car st) '$export))
+                (cons 'mod (pe-build-exports (cdr st) rmap ()))
+                ($let* ((renamed (pe-rename-expr st rmap ()))
+                        (r (pe-eval mod-senv renamed depth)))
+                  ($begin
+                    ($when (!= (car r) 'static)
+                      (ref-set! pe-hoisted-defs (cons (pe-res->ast r) (deref! pe-hoisted-defs))))
+                    (pe-eval-mod-stmts mod-senv rest rmap depth)))))))
+
+  ($defn! pe-resolve-path (target)
+    ($cond
+      ((sym? target) (sym->string target))
+      ((is-char-list? target) target)
+      (($and (pair? target) ($and (= (car target) '$quote) (is-char-list? (cadr target))))
+       (cadr target))
+      (true false)))
+
+  ($defn! pe-load-module (target depth)
+    ($let ((path (pe-resolve-path target)))
+      ($if (not path)
+           (cons 'dyn (list '$import target))
+           ($let* ((mid (+ (deref! pe-mod-counter) 1))
+                   (_ (ref-set! pe-mod-counter mid))
+                   (prefix (string-append "__m" (show mid) "_"))
+                   (raw (read-file! path))
+                   (src (maybe-indent path raw))
+                   (mod-ast (expand-imports (car (parse-expr src))))
+                   (stmts ($if ($and (pair? mod-ast) (= (car mod-ast) '$begin))
+                               (cdr mod-ast)
+                               (list mod-ast)))
+                   (rmap (pe-collect-mod-defs stmts prefix ()))
+                   (mod-senv (pe-mk-env ())))
+             (pe-eval-mod-stmts mod-senv stmts rmap depth)))))
+
   ($defn! peval-program (ast)
     ($let ((tbl (dict!)))
       ($begin
+        (ref-set! pe-mod-counter 0)
+        (ref-set! pe-hoisted-defs ())
         (pe-count-defs-go ast tbl)
         (ref-set! pe-def-counts tbl)
-        (pe-res->ast (pe-eval (pe-mk-env ()) ast 0)))))
+        ($let ((res (pe-res->ast (pe-eval (pe-mk-env ()) ast 0)))
+               (hoisted (reverse (deref! pe-hoisted-defs))))
+          ($if (null? hoisted)
+               res
+               ($if ($and (pair? res) (= (car res) '$begin))
+                    (cons '$begin (append hoisted (cdr res)))
+                    (cons '$begin (append hoisted (list res)))))))))
 
 )

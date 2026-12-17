@@ -662,6 +662,7 @@ primitives =
     ("<", SOp $ OpBin BLt),
     ("call/cc", SOp OpCallCC),
     ("$raw-import!", SOp $ OpIO $ unary rawImport),
+    ("$comptime!", SOp OpComptime),
     ("$begin", SOp OpBegin),
     -- Concurrency
     ("spawn!", unaryIO spawnPrim),

@@ -2048,6 +2048,9 @@ apply' (SOp OpBegin) args env k = go args
     go (SPair x SNil) = eval' x env k
     go (SPair x rest) = eval' x env (\_ -> go rest)
     go _ = pure $ Left $ TypeError "improper list"
+apply' (SOp OpComptime) args env k = case args of
+  SPair expr SNil -> eval' expr env k
+  _ -> arityErr 1 args
 apply' (SOp OpDef) args env k = case args of
   SPair (SSym (Sym sid _)) (SPair valExpr SNil) ->
     evalFast valExpr env $ \val ->

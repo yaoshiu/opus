@@ -316,6 +316,7 @@ data Op
   | OpBegin
   | OpDef
   | OpSet
+  | OpComptime
   | OpCallCC
   | OpCont !(SExpr -> IO EvalResult)
   | OpEnv !Env

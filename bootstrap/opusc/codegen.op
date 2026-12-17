@@ -630,6 +630,9 @@
            ((= hd '$lambda)
             (gen-lambda (car args) (cadr args)))
 
+           ((= hd '$comptime!)
+            (gen-expr (car args)))
+
            ((= hd '$defn!)
             (gen-expr-ctx (list '$define! (car args)
                                 (list '$lambda (cadr args) (wrap-body (cdr (cdr args)))))

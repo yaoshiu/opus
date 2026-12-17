@@ -490,6 +490,9 @@ static Val rt_eval(Env *env, Val expr) {
                     Val op = v_vau(env, v_car(args), v_sym("_"), v_car(v_cdr(args)));
                     return p_wrap(env, v_cons(op, v_nil()));
                 }
+                if (strcmp(s, "$comptime!") == 0) {
+                    return rt_eval(env, v_car(args));
+                }
                 if (strcmp(s, "env") == 0 && args.tag == T_NIL) {
                     return v_env(env);
                 }
