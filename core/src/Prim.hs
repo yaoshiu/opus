@@ -540,6 +540,58 @@ dictKeysPrim (SDict ref) = do
   pure $ foldr SPair SNil (Map.keys m)
 dictKeysPrim x = throwError $ TypeError $ "dict-keys! expects a dict, got " <> renderVal True x
 
+-- Compact immutable Text primitives (Haskell Data.Text / C flat UTF-8 buffer)
+
+expectText :: Text -> SExpr -> Eval Text
+expectText _ (SText t) = pure t
+expectText fname x = case asString x of
+  Just s -> pure (T.pack s)
+  Nothing -> throwError $ TypeError $ fname <> " expects a text or string, got " <> renderVal True x
+
+textPrim :: SExpr -> Eval SExpr
+textPrim x = SText <$> expectText "text" x
+
+textQPrim :: SExpr -> Eval SExpr
+textQPrim (SText _) = pure (SBool True)
+textQPrim _ = pure (SBool False)
+
+textToStrPrim :: SExpr -> Eval SExpr
+textToStrPrim x = strToSExpr . T.unpack <$> expectText "text->string" x
+
+textAppendPrim :: [SExpr] -> Eval SExpr
+textAppendPrim xs = SText . T.concat <$> mapM (expectText "text-append") xs
+
+textSplitPrim :: SExpr -> SExpr -> Eval SExpr
+textSplitPrim sepVal txtVal = do
+  sep <- expectText "text-split" sepVal
+  txt <- expectText "text-split" txtVal
+  let parts = if T.null sep then [txt] else T.splitOn sep txt
+  pure $ foldr (SPair . SText) SNil parts
+
+textStartsWithPrim :: SExpr -> SExpr -> Eval SExpr
+textStartsWithPrim prefVal txtVal = do
+  pref <- expectText "text-starts-with?" prefVal
+  txt <- expectText "text-starts-with?" txtVal
+  pure $ SBool (T.isPrefixOf pref txt)
+
+textLengthPrim :: SExpr -> Eval SExpr
+textLengthPrim x = SInt . T.length <$> expectText "text-length" x
+
+textToIntPrim :: SExpr -> Eval SExpr
+textToIntPrim x = do
+  t <- expectText "text->int" x
+  case reads (T.unpack t) of
+    [(n :: Integer, "")] ->
+      if n >= toInteger (minBound :: Int) && n <= toInteger (maxBound :: Int)
+        then pure $ SInt (fromInteger n)
+        else pure $ SNum n
+    _ -> pure $ SBool False
+
+intToTextPrim :: SExpr -> Eval SExpr
+intToTextPrim (SInt n) = pure $ SText (T.pack (show n))
+intToTextPrim (SNum n) = pure $ SText (T.pack (show n))
+intToTextPrim x = throwError $ TypeError $ "int->text expects an integer, got " <> renderVal True x
+
 primitives :: [(Text, SExpr)]
 primitives =
   [ ("$define!", SOp OpDef),
@@ -584,6 +636,16 @@ primitives =
     ("string->int", unaryApp stringToIntPrim),
     ("char->int", unaryApp charToIntPrim),
     ("int->char", unaryApp intToCharPrim),
+    -- Compact Immutable Text
+    ("text", unaryApp textPrim),
+    ("text?", unaryApp textQPrim),
+    ("text->string", unaryApp textToStrPrim),
+    ("text-append", variadicApp textAppendPrim),
+    ("text-split", binaryApp textSplitPrim),
+    ("text-starts-with?", binaryApp textStartsWithPrim),
+    ("text-length", unaryApp textLengthPrim),
+    ("text->int", unaryApp textToIntPrim),
+    ("int->text", unaryApp intToTextPrim),
     -- Native O(1) Vectors
     ("vec!", binaryIO vecNewPrim),
     ("list->vec!", unaryIO listToVecPrim),

@@ -39,6 +39,7 @@ typedef enum {
     T_BOOL,
     T_CHAR,
     T_SYM,
+    T_TEXT,
     T_PAIR,
     T_CLOSURE,
     T_REF,
@@ -64,6 +65,7 @@ typedef struct ChanBox ChanBox;
 typedef struct MVarBox MVarBox;
 typedef struct VauBox VauBox;
 typedef struct BigBox BigBox;
+typedef struct TextBox TextBox;
 
 struct Val {
     ValTag tag;
@@ -73,6 +75,7 @@ struct Val {
         int b;
         int32_t c;
         const char *sym;
+        TextBox *txt;
         Pair *pair;
         Closure *clos;
         RefBox *ref;
@@ -87,6 +90,7 @@ struct Val {
 };
 
 struct BigBox { mpz_t z; };
+struct TextBox { size_t len; char data[]; };
 struct Pair { Val head; Val tail; };
 struct Binding { const char *name; Val val; Binding *next; };
 struct Env { Env *parent; Binding *head; pthread_mutex_t mu; };
@@ -96,6 +100,7 @@ struct RefBox { Val val; };
 struct VecBox { size_t len; Val *data; };
 
 typedef struct DictEntry {
+    uint64_t hash;
     Val key;
     Val val;
     struct DictEntry *next;
@@ -103,7 +108,8 @@ typedef struct DictEntry {
 
 struct DictBox {
     pthread_mutex_t mu;
-    DictEntry *head;
+    DictEntry **buckets;
+    size_t cap;
     size_t len;
 };
 
@@ -424,7 +430,7 @@ static Val rt_apply_dyn(Env *caller_env, Val fn, Val raw_args) {
 /* Mini dynamic Kernel evaluator fallback for residual dynamic $vau / first-class env */
 static Val rt_eval(Env *env, Val expr) {
     switch (expr.tag) {
-        case T_NIL: case T_INT: case T_BIGINT: case T_BOOL: case T_CHAR:
+        case T_NIL: case T_INT: case T_BIGINT: case T_BOOL: case T_CHAR: case T_TEXT:
         case T_CLOSURE: case T_REF: case T_VEC: case T_DICT:
         case T_THREAD: case T_CHAN: case T_MVAR: case T_ENV: case T_VAU:
             return expr;
@@ -492,12 +498,117 @@ static int v_eq(Val a, Val b) {
         case T_BOOL: return a.as.b == b.as.b;
         case T_CHAR: return a.as.c == b.as.c;
         case T_SYM: return a.as.sym == b.as.sym;
+        case T_TEXT:
+            return a.as.txt->len == b.as.txt->len &&
+                   memcmp(a.as.txt->data, b.as.txt->data, a.as.txt->len) == 0;
         case T_REF: return a.as.ref == b.as.ref;
         case T_VEC: return a.as.vec == b.as.vec;
         case T_DICT: return a.as.dict == b.as.dict;
         case T_PAIR: return v_eq(a.as.pair->head, b.as.pair->head) && v_eq(a.as.pair->tail, b.as.pair->tail);
         default: return 0;
     }
+}
+
+/* SipHash-2-4 (keyed per-process for hash-DoS resistance) */
+static uint64_t rt_sip_k0 = 0x0706050403020100ULL;
+static uint64_t rt_sip_k1 = 0x0f0e0d0c0b0a0908ULL;
+
+static inline uint64_t rt_rotl64(uint64_t x, int b) {
+    return (x << b) | (x >> (64 - b));
+}
+
+#define SIPROUND do { \
+    v0 += v1; v1 = rt_rotl64(v1, 13); v1 ^= v0; v0 = rt_rotl64(v0, 32); \
+    v2 += v3; v3 = rt_rotl64(v3, 16); v3 ^= v2; \
+    v0 += v3; v3 = rt_rotl64(v3, 21); v3 ^= v0; \
+    v2 += v1; v1 = rt_rotl64(v1, 17); v1 ^= v2; v2 = rt_rotl64(v2, 32); \
+} while (0)
+
+static uint64_t rt_siphash24(const uint8_t *in, size_t inlen) {
+    uint64_t v0 = 0x736f6d6570736575ULL ^ rt_sip_k0;
+    uint64_t v1 = 0x646f72616e646f6dULL ^ rt_sip_k1;
+    uint64_t v2 = 0x6c7967656e657261ULL ^ rt_sip_k0;
+    uint64_t v3 = 0x7465646279746573ULL ^ rt_sip_k1;
+    uint64_t b = ((uint64_t)inlen) << 56;
+    const uint8_t *end = in + (inlen & ~(size_t)7);
+    for (; in != end; in += 8) {
+        uint64_t m;
+        memcpy(&m, in, 8);
+        v3 ^= m;
+        SIPROUND; SIPROUND;
+        v0 ^= m;
+    }
+    switch (inlen & 7) {
+        case 7: b |= ((uint64_t)in[6]) << 48; /* fallthrough */
+        case 6: b |= ((uint64_t)in[5]) << 40; /* fallthrough */
+        case 5: b |= ((uint64_t)in[4]) << 32; /* fallthrough */
+        case 4: b |= ((uint64_t)in[3]) << 24; /* fallthrough */
+        case 3: b |= ((uint64_t)in[2]) << 16; /* fallthrough */
+        case 2: b |= ((uint64_t)in[1]) << 8;  /* fallthrough */
+        case 1: b |= ((uint64_t)in[0]); break;
+        case 0: break;
+    }
+    v3 ^= b;
+    SIPROUND; SIPROUND;
+    v0 ^= b;
+    v2 ^= 0xff;
+    SIPROUND; SIPROUND; SIPROUND; SIPROUND;
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
+static inline uint64_t rt_siphash_u64(uint64_t x) {
+    uint64_t v0 = 0x736f6d6570736575ULL ^ rt_sip_k0;
+    uint64_t v1 = 0x646f72616e646f6dULL ^ rt_sip_k1;
+    uint64_t v2 = 0x6c7967656e657261ULL ^ rt_sip_k0;
+    uint64_t v3 = 0x7465646279746573ULL ^ rt_sip_k1;
+    v3 ^= x;
+    SIPROUND; SIPROUND;
+    v0 ^= x;
+    uint64_t b = 8ULL << 56;
+    v3 ^= b;
+    SIPROUND; SIPROUND;
+    v0 ^= b;
+    v2 ^= 0xff;
+    SIPROUND; SIPROUND; SIPROUND; SIPROUND;
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
+static uint64_t v_hash(Val v) {
+    switch (v.tag) {
+        case T_NIL: return rt_siphash_u64(0x1111ULL);
+        case T_INT: return rt_siphash_u64((uint64_t)v.as.i);
+        case T_BIGINT: {
+            if (mpz_fits_slong_p(v.as.big->z)) return rt_siphash_u64((uint64_t)(int64_t)mpz_get_si(v.as.big->z));
+            char *s = mpz_get_str(NULL, 16, v.as.big->z);
+            uint64_t h = rt_siphash24((const uint8_t *)s, strlen(s));
+#ifndef OPUS_USE_GC
+            free(s);
+#endif
+            return h;
+        }
+        case T_BOOL: return rt_siphash_u64(v.as.b ? 0x2222ULL : 0x3333ULL);
+        case T_CHAR: return rt_siphash_u64((uint64_t)(uint32_t)v.as.c ^ 0x4444ULL);
+        case T_SYM: return rt_siphash24((const uint8_t *)v.as.sym, strlen(v.as.sym));
+        case T_TEXT: return rt_siphash24((const uint8_t *)v.as.txt->data, v.as.txt->len);
+        case T_PAIR: {
+            uint64_t pair_h[2] = { v_hash(v.as.pair->head), v_hash(v.as.pair->tail) };
+            return rt_siphash24((const uint8_t *)pair_h, sizeof(pair_h));
+        }
+        default: return rt_siphash_u64((uint64_t)(uintptr_t)v.as.ref);
+    }
+}
+
+/* Compact flat UTF-8 Text constructors */
+static inline Val v_text_n(const char *s, size_t n) {
+    TextBox *tb = (TextBox *)RT_ALLOC_ATOMIC(sizeof(TextBox) + n + 1);
+    tb->len = n;
+    if (n > 0) memcpy(tb->data, s, n);
+    tb->data[n] = '\0';
+    Val v; v.tag = T_TEXT; v.as.txt = tb; return v;
+}
+
+static inline Val v_text_cstr(const char *s) {
+    return v_text_n(s, strlen(s));
 }
 
 /* Strings <-> char lists */
@@ -520,6 +631,11 @@ static int v_is_str(Val v) {
 }
 
 static char *v_to_cstr(Val v) {
+    if (v.tag == T_TEXT) {
+        char *buf = (char *)malloc(v.as.txt->len + 1);
+        memcpy(buf, v.as.txt->data, v.as.txt->len + 1);
+        return buf;
+    }
     size_t len = 0;
     Val cur = v;
     while (cur.tag == T_PAIR) {
@@ -584,6 +700,7 @@ static void v_render(StrBuf *sb, Val v) {
         case T_BOOL: sb_puts(sb, v.as.b ? "true" : "false"); break;
         case T_CHAR: sb_putc(sb, (char)v.as.c); break;
         case T_SYM: sb_puts(sb, v.as.sym); break;
+        case T_TEXT: sb_puts(sb, v.as.txt->data); break;
         case T_CLOSURE: case T_VAU: sb_puts(sb, "#<operative>"); break;
         case T_ENV: sb_puts(sb, "#<env>"); break;
         case T_REF: sb_puts(sb, "#<ref>"); break;
@@ -1084,7 +1201,24 @@ static Val p_atomic_add(Env *e, Val a) {
     return v_int(next);
 }
 
-/* Native O(1) mutable vectors */
+/* Native O(1) mutable vectors (with static inline fast paths) */
+static inline Val rt_vec_get(Val v, Val idx) {
+    VecBox *vb = v.as.vec;
+    int64_t i = idx.as.i;
+    if (__builtin_expect(i < 0 || (size_t)i >= vb->len, 0)) rt_die("vec-get!: index out of bounds");
+    return vb->data[i];
+}
+
+static inline Val rt_vec_set(Val v, Val idx, Val val) {
+    VecBox *vb = v.as.vec;
+    int64_t i = idx.as.i;
+    if (__builtin_expect(i < 0 || (size_t)i >= vb->len, 0)) rt_die("vec-set!: index out of bounds");
+    vb->data[i] = val;
+    return val;
+}
+
+static inline Val rt_vec_len(Val v) { return v_int((int64_t)v.as.vec->len); }
+
 static Val p_vec_new(Env *e, Val a) {
     (void)e;
     int64_t n = v_car(a).as.i;
@@ -1110,25 +1244,9 @@ static Val p_list2vec(Env *e, Val a) {
     Val v; v.tag = T_VEC; v.as.vec = vb; return v;
 }
 
-static Val p_vec_get(Env *e, Val a) {
-    (void)e;
-    VecBox *vb = v_car(a).as.vec;
-    int64_t idx = v_car(v_cdr(a)).as.i;
-    if (idx < 0 || (size_t)idx >= vb->len) rt_die("vec-get!: index out of bounds");
-    return vb->data[idx];
-}
-
-static Val p_vec_set(Env *e, Val a) {
-    (void)e;
-    VecBox *vb = v_car(a).as.vec;
-    int64_t idx = v_car(v_cdr(a)).as.i;
-    Val val = v_car(v_cdr(v_cdr(a)));
-    if (idx < 0 || (size_t)idx >= vb->len) rt_die("vec-set!: index out of bounds");
-    vb->data[idx] = val;
-    return val;
-}
-
-static Val p_vec_len(Env *e, Val a) { (void)e; return v_int((int64_t)v_car(a).as.vec->len); }
+static Val p_vec_get(Env *e, Val a) { (void)e; return rt_vec_get(v_car(a), v_car(v_cdr(a))); }
+static Val p_vec_set(Env *e, Val a) { (void)e; return rt_vec_set(v_car(a), v_car(v_cdr(a)), v_car(v_cdr(v_cdr(a)))); }
+static Val p_vec_len(Env *e, Val a) { (void)e; return rt_vec_len(v_car(a)); }
 
 static Val p_vec2list(Env *e, Val a) {
     (void)e;
@@ -1138,23 +1256,31 @@ static Val p_vec2list(Env *e, Val a) {
     return acc;
 }
 
-/* Native thread-safe dictionaries */
-static Val p_dict_new(Env *e, Val a) {
-    (void)e; (void)a;
-    DictBox *db = (DictBox *)RT_ALLOC(sizeof(DictBox));
-    pthread_mutex_init(&db->mu, NULL);
-    db->head = NULL;
-    db->len = 0;
-    Val v; v.tag = T_DICT; v.as.dict = db; return v;
+/* Native O(1) thread-safe SipHash-2-4 Hash Table Dictionaries */
+static void rt_dict_rehash(DictBox *db, size_t new_cap) {
+    DictEntry **nb = (DictEntry **)RT_ALLOC(sizeof(DictEntry *) * new_cap);
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < db->cap; i++) {
+        DictEntry *cur = db->buckets[i];
+        while (cur) {
+            DictEntry *nxt = cur->next;
+            size_t idx = (size_t)(cur->hash & mask);
+            cur->next = nb[idx];
+            nb[idx] = cur;
+            cur = nxt;
+        }
+    }
+    db->buckets = nb;
+    db->cap = new_cap;
 }
 
-static Val p_dict_get(Env *e, Val a) {
-    (void)e;
-    DictBox *db = v_car(a).as.dict;
-    Val key = v_car(v_cdr(a));
+static inline Val rt_dict_get(Val dv, Val key) {
+    DictBox *db = dv.as.dict;
+    uint64_t h = v_hash(key);
     pthread_mutex_lock(&db->mu);
-    for (DictEntry *cur = db->head; cur; cur = cur->next) {
-        if (v_eq(cur->key, key)) {
+    size_t idx = (size_t)(h & (db->cap - 1));
+    for (DictEntry *cur = db->buckets[idx]; cur; cur = cur->next) {
+        if (cur->hash == h && v_eq(cur->key, key)) {
             Val r = cur->val;
             pthread_mutex_unlock(&db->mu);
             return r;
@@ -1164,41 +1290,68 @@ static Val p_dict_get(Env *e, Val a) {
     return v_nil();
 }
 
-static Val p_dict_has(Env *e, Val a) {
-    (void)e;
-    DictBox *db = v_car(a).as.dict;
-    Val key = v_car(v_cdr(a));
+static inline Val rt_dict_has(Val dv, Val key) {
+    DictBox *db = dv.as.dict;
+    uint64_t h = v_hash(key);
     pthread_mutex_lock(&db->mu);
-    for (DictEntry *cur = db->head; cur; cur = cur->next) {
-        if (v_eq(cur->key, key)) { pthread_mutex_unlock(&db->mu); return v_bool(1); }
+    size_t idx = (size_t)(h & (db->cap - 1));
+    for (DictEntry *cur = db->buckets[idx]; cur; cur = cur->next) {
+        if (cur->hash == h && v_eq(cur->key, key)) {
+            pthread_mutex_unlock(&db->mu);
+            return v_bool(1);
+        }
     }
     pthread_mutex_unlock(&db->mu);
     return v_bool(0);
 }
 
-static Val p_dict_set(Env *e, Val a) {
-    (void)e;
-    DictBox *db = v_car(a).as.dict;
-    Val key = v_car(v_cdr(a)), val = v_car(v_cdr(v_cdr(a)));
+static inline Val rt_dict_set(Val dv, Val key, Val val) {
+    DictBox *db = dv.as.dict;
+    uint64_t h = v_hash(key);
     pthread_mutex_lock(&db->mu);
-    for (DictEntry *cur = db->head; cur; cur = cur->next) {
-        if (v_eq(cur->key, key)) { cur->val = val; pthread_mutex_unlock(&db->mu); return val; }
+    if (__builtin_expect((db->len + 1) * 10 >= db->cap * 7, 0)) {
+        rt_dict_rehash(db, db->cap * 2);
+    }
+    size_t idx = (size_t)(h & (db->cap - 1));
+    for (DictEntry *cur = db->buckets[idx]; cur; cur = cur->next) {
+        if (cur->hash == h && v_eq(cur->key, key)) {
+            cur->val = val;
+            pthread_mutex_unlock(&db->mu);
+            return val;
+        }
     }
     DictEntry *de = (DictEntry *)RT_ALLOC(sizeof(DictEntry));
-    de->key = key; de->val = val; de->next = db->head;
-    db->head = de; db->len++;
+    de->hash = h; de->key = key; de->val = val; de->next = db->buckets[idx];
+    db->buckets[idx] = de;
+    db->len++;
     pthread_mutex_unlock(&db->mu);
     return val;
 }
+
+static Val p_dict_new(Env *e, Val a) {
+    (void)e; (void)a;
+    DictBox *db = (DictBox *)RT_ALLOC(sizeof(DictBox));
+    pthread_mutex_init(&db->mu, NULL);
+    db->cap = 16;
+    db->buckets = (DictEntry **)RT_ALLOC(sizeof(DictEntry *) * db->cap);
+    db->len = 0;
+    Val v; v.tag = T_DICT; v.as.dict = db; return v;
+}
+
+static Val p_dict_get(Env *e, Val a) { (void)e; return rt_dict_get(v_car(a), v_car(v_cdr(a))); }
+static Val p_dict_has(Env *e, Val a) { (void)e; return rt_dict_has(v_car(a), v_car(v_cdr(a))); }
+static Val p_dict_set(Env *e, Val a) { (void)e; return rt_dict_set(v_car(a), v_car(v_cdr(a)), v_car(v_cdr(v_cdr(a)))); }
 
 static Val p_dict_del(Env *e, Val a) {
     (void)e;
     DictBox *db = v_car(a).as.dict;
     Val key = v_car(v_cdr(a));
+    uint64_t h = v_hash(key);
     pthread_mutex_lock(&db->mu);
-    DictEntry **pp = &db->head;
+    size_t idx = (size_t)(h & (db->cap - 1));
+    DictEntry **pp = &db->buckets[idx];
     while (*pp) {
-        if (v_eq((*pp)->key, key)) { *pp = (*pp)->next; db->len--; break; }
+        if ((*pp)->hash == h && v_eq((*pp)->key, key)) { *pp = (*pp)->next; db->len--; break; }
         pp = &(*pp)->next;
     }
     pthread_mutex_unlock(&db->mu);
@@ -1219,10 +1372,142 @@ static Val p_dict_keys(Env *e, Val a) {
     DictBox *db = v_car(a).as.dict;
     pthread_mutex_lock(&db->mu);
     Val acc = v_nil();
-    for (DictEntry *cur = db->head; cur; cur = cur->next) acc = v_cons(cur->key, acc);
+    for (size_t i = 0; i < db->cap; i++) {
+        for (DictEntry *cur = db->buckets[i]; cur; cur = cur->next) acc = v_cons(cur->key, acc);
+    }
     pthread_mutex_unlock(&db->mu);
     return acc;
 }
+
+/* Compact flat UTF-8 Text primitives (zero char-list allocation!) */
+static inline Val rt_text_from(Val v) {
+    if (v.tag == T_TEXT) return v;
+    char *s = v_to_cstr(v);
+    Val r = v_text_cstr(s);
+    free(s);
+    return r;
+}
+
+static inline Val rt_text_len(Val v) {
+    if (v.tag == T_TEXT) return v_int((int64_t)v.as.txt->len);
+    Val t = rt_text_from(v);
+    return v_int((int64_t)t.as.txt->len);
+}
+
+static inline Val rt_text_starts_with(Val pref, Val txt) {
+    TextBox *p = (pref.tag == T_TEXT) ? pref.as.txt : rt_text_from(pref).as.txt;
+    TextBox *t = (txt.tag == T_TEXT) ? txt.as.txt : rt_text_from(txt).as.txt;
+    if (p->len > t->len) return v_bool(0);
+    return v_bool(memcmp(t->data, p->data, p->len) == 0);
+}
+
+static inline Val rt_text_append2(Val a, Val b) {
+    TextBox *ta = (a.tag == T_TEXT) ? a.as.txt : rt_text_from(a).as.txt;
+    TextBox *tb = (b.tag == T_TEXT) ? b.as.txt : rt_text_from(b).as.txt;
+    size_t tot = ta->len + tb->len;
+    TextBox *out = (TextBox *)RT_ALLOC_ATOMIC(sizeof(TextBox) + tot + 1);
+    out->len = tot;
+    if (ta->len) memcpy(out->data, ta->data, ta->len);
+    if (tb->len) memcpy(out->data + ta->len, tb->data, tb->len);
+    out->data[tot] = '\0';
+    Val v; v.tag = T_TEXT; v.as.txt = out; return v;
+}
+
+static inline Val rt_text_append3(Val a, Val b, Val c) {
+    TextBox *ta = (a.tag == T_TEXT) ? a.as.txt : rt_text_from(a).as.txt;
+    TextBox *tb = (b.tag == T_TEXT) ? b.as.txt : rt_text_from(b).as.txt;
+    TextBox *tc = (c.tag == T_TEXT) ? c.as.txt : rt_text_from(c).as.txt;
+    size_t tot = ta->len + tb->len + tc->len;
+    TextBox *out = (TextBox *)RT_ALLOC_ATOMIC(sizeof(TextBox) + tot + 1);
+    out->len = tot;
+    if (ta->len) memcpy(out->data, ta->data, ta->len);
+    if (tb->len) memcpy(out->data + ta->len, tb->data, tb->len);
+    if (tc->len) memcpy(out->data + ta->len + tb->len, tc->data, tc->len);
+    out->data[tot] = '\0';
+    Val v; v.tag = T_TEXT; v.as.txt = out; return v;
+}
+
+static inline Val rt_text_split(Val sep, Val txt) {
+    TextBox *d = (sep.tag == T_TEXT) ? sep.as.txt : rt_text_from(sep).as.txt;
+    TextBox *t = (txt.tag == T_TEXT) ? txt.as.txt : rt_text_from(txt).as.txt;
+    Val parts = v_nil();
+    if (d->len == 0) {
+        return v_cons(v_text_n(t->data, t->len), v_nil());
+    }
+    const char *cur = t->data;
+    const char *end = t->data + t->len;
+    if (d->len == 1) {
+        char ch = d->data[0];
+        for (;;) {
+            const char *pos = (const char *)memchr(cur, ch, (size_t)(end - cur));
+            if (!pos) { parts = v_cons(v_text_n(cur, (size_t)(end - cur)), parts); break; }
+            parts = v_cons(v_text_n(cur, (size_t)(pos - cur)), parts);
+            cur = pos + 1;
+        }
+    } else {
+        for (;;) {
+            const char *pos = strstr(cur, d->data);
+            if (!pos) { parts = v_cons(v_text_n(cur, (size_t)(end - cur)), parts); break; }
+            parts = v_cons(v_text_n(cur, (size_t)(pos - cur)), parts);
+            cur = pos + d->len;
+        }
+    }
+    Val rev = v_nil();
+    while (parts.tag == T_PAIR) { rev = v_cons(parts.as.pair->head, rev); parts = parts.as.pair->tail; }
+    return rev;
+}
+
+static inline Val rt_int_to_text(Val x) {
+    if (__builtin_expect(x.tag == T_INT, 1)) {
+        char buf[32];
+        int n = snprintf(buf, sizeof(buf), "%lld", (long long)x.as.i);
+        return v_text_n(buf, (size_t)n);
+    }
+    if (x.tag == T_BIGINT) {
+        char *s = mpz_get_str(NULL, 10, x.as.big->z);
+        Val r = v_text_cstr(s);
+#ifndef OPUS_USE_GC
+        free(s);
+#endif
+        return r;
+    }
+    rt_die("int->text expects an integer");
+    return v_nil();
+}
+
+static Val p_text(Env *e, Val a) { (void)e; return rt_text_from(v_car(a)); }
+static Val p_textq(Env *e, Val a) { (void)e; return v_bool(v_car(a).tag == T_TEXT); }
+static Val p_text2str(Env *e, Val a) {
+    (void)e;
+    Val t = rt_text_from(v_car(a));
+    return v_str(t.as.txt->data);
+}
+static Val p_text_append(Env *e, Val a) {
+    (void)e;
+    size_t tot = 0;
+    Val cur = a;
+    while (cur.tag == T_PAIR) {
+        Val t = rt_text_from(cur.as.pair->head);
+        tot += t.as.txt->len;
+        cur = cur.as.pair->tail;
+    }
+    TextBox *out = (TextBox *)RT_ALLOC_ATOMIC(sizeof(TextBox) + tot + 1);
+    out->len = tot;
+    size_t off = 0;
+    cur = a;
+    while (cur.tag == T_PAIR) {
+        Val t = rt_text_from(cur.as.pair->head);
+        if (t.as.txt->len) { memcpy(out->data + off, t.as.txt->data, t.as.txt->len); off += t.as.txt->len; }
+        cur = cur.as.pair->tail;
+    }
+    out->data[tot] = '\0';
+    Val v; v.tag = T_TEXT; v.as.txt = out; return v;
+}
+static Val p_text_split(Env *e, Val a) { (void)e; return rt_text_split(v_car(a), v_car(v_cdr(a))); }
+static Val p_text_starts_with(Env *e, Val a) { (void)e; return rt_text_starts_with(v_car(a), v_car(v_cdr(a))); }
+static Val p_text_len(Env *e, Val a) { (void)e; return rt_text_len(v_car(a)); }
+static Val p_text2int(Env *e, Val a) { return p_str2int(e, a); }
+static Val p_int2text(Env *e, Val a) { (void)e; return rt_int_to_text(v_car(a)); }
 
 /* Channels & MVars */
 static Val p_chan_new(Env *e, Val a) {
@@ -1549,6 +1834,12 @@ static Env *rt_init(int argc, char **argv) {
     mp_set_memory_functions(rt_gmp_alloc, rt_gmp_realloc, rt_gmp_free);
 #endif
     signal(SIGPIPE, SIG_IGN);
+    {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        rt_sip_k0 ^= ((uint64_t)ts.tv_nsec << 32) ^ (uint64_t)getpid();
+        rt_sip_k1 ^= (uint64_t)ts.tv_sec ^ (uint64_t)(uintptr_t)&ts;
+    }
     rt_argc = argc;
     rt_argv = argv;
     Env *g = rt_env_new(NULL);
@@ -1613,6 +1904,15 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "string-starts-with?", v_clos(p_str_starts_with, g));
     rt_env_define(g, "string-length", v_clos(p_str_len, g));
     rt_env_define(g, "string->int", v_clos(p_str2int, g));
+    rt_env_define(g, "text", v_clos(p_text, g));
+    rt_env_define(g, "text?", v_clos(p_textq, g));
+    rt_env_define(g, "text->string", v_clos(p_text2str, g));
+    rt_env_define(g, "text-append", v_clos(p_text_append, g));
+    rt_env_define(g, "text-split", v_clos(p_text_split, g));
+    rt_env_define(g, "text-starts-with?", v_clos(p_text_starts_with, g));
+    rt_env_define(g, "text-length", v_clos(p_text_len, g));
+    rt_env_define(g, "text->int", v_clos(p_text2int, g));
+    rt_env_define(g, "int->text", v_clos(p_int2text, g));
     rt_env_define(g, "display!", v_clos(p_display, g));
     rt_env_define(g, "displayln!", v_clos(p_displayln, g));
     rt_env_define(g, "newline!", v_clos(p_newline, g));

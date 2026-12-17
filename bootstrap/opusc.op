@@ -673,6 +673,19 @@
       ((= s '>) "rt_gt")
       ((= s '>=) "rt_ge")
       ((= s 'cons) "v_cons")
+      ((= s 'vec-get!) "rt_vec_get")
+      ((= s 'dict-get!) "rt_dict_get")
+      ((= s 'dict-has?!) "rt_dict_has")
+      ((= s 'text-append) "rt_text_append2")
+      ((= s 'text-split) "rt_text_split")
+      ((= s 'text-starts-with?) "rt_text_starts_with")
+      (true false)))
+
+  ($defn! inline-tri-name (s)
+    ($cond
+      ((= s 'vec-set!) "rt_vec_set")
+      ((= s 'dict-set!) "rt_dict_set")
+      ((= s 'text-append) "rt_text_append3")
       (true false)))
 
   ($defn! inline-un-name (s)
@@ -681,6 +694,10 @@
       ((= s 'cdr) "v_cdr")
       ((= s 'null?) "rt_null")
       ((= s 'not) "rt_not")
+      ((= s 'vec-len) "rt_vec_len")
+      ((= s 'text) "rt_text_from")
+      ((= s 'text-length) "rt_text_len")
+      ((= s 'int->text) "rt_int_to_text")
       (true false)))
 
   ($defn! lookup-direct-fn (s xs)
@@ -790,15 +807,25 @@
                  ($let ((df (lookup-direct-fn hd (deref! direct-fns))))
                    ($if ($and df (= (length args) (cadr df)))
                         (string-append (car df) "(_env" (gen-direct-arg-list args) ")")
-                        ($let ((bn ($if (sym-in-list? hd (deref! redefined-syms)) false (inline-bin-name hd)))
-                               (un ($if (sym-in-list? hd (deref! redefined-syms)) false (inline-un-name hd))))
-                          ($cond
-                            (($and bn (= (length args) 2))
-                             (string-append bn "(" (gen-expr (car args)) ", " (gen-expr (cadr args)) ")"))
-                            (($and un (= (length args) 1))
-                             (string-append un "(" (gen-expr (car args)) ")"))
-                            (true
-                             (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")"))))))))
+                        ($if ($and (= hd 'text)
+                                   ($and (not (sym-in-list? 'text (deref! redefined-syms)))
+                                         ($and (= (length args) 1)
+                                               ($and (pair? (car args))
+                                                     ($and (= (car (car args)) '$quote)
+                                                           (is-char-list? (cadr (car args))))))))
+                             (string-append "v_text_cstr(" (c-str-lit (cadr (car args))) ")")
+                             ($let ((tn ($if (sym-in-list? hd (deref! redefined-syms)) false (inline-tri-name hd)))
+                                    (bn ($if (sym-in-list? hd (deref! redefined-syms)) false (inline-bin-name hd)))
+                                    (un ($if (sym-in-list? hd (deref! redefined-syms)) false (inline-un-name hd))))
+                               ($cond
+                                 (($and tn (= (length args) 3))
+                                  (string-append tn "(" (gen-expr (car args)) ", " (gen-expr (cadr args)) ", " (gen-expr (caddr args)) ")"))
+                                 (($and bn (= (length args) 2))
+                                  (string-append bn "(" (gen-expr (car args)) ", " (gen-expr (cadr args)) ")"))
+                                 (($and un (= (length args) 1))
+                                  (string-append un "(" (gen-expr (car args)) ")"))
+                                 (true
+                                  (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")")))))))))
 
            (true
             (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")")))))

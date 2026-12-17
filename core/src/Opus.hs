@@ -91,6 +91,7 @@ renderAst (SBool False) = "false"
 renderAst (SInt n) = T.pack (show n)
 renderAst (SNum n) = T.pack (show n)
 renderAst (SChar c) = renderCharLit c
+renderAst (SText t) = "(text " <> renderStrLit (T.unpack t) <> ")"
 renderAst (SPair (SSym (Sym _ "$quote")) (SPair s@(SPair (SChar _) _) SNil)) =
   case asString s of
     Just str -> renderStrLit str

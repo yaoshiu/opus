@@ -71,6 +71,7 @@ quoteVal v@(SInt _) = v
 quoteVal v@(SNum _) = v
 quoteVal v@(SBool _) = v
 quoteVal v@(SChar _) = v
+quoteVal v@(SText _) = v
 quoteVal SNil = SNil
 quoteVal v = SPair (mkSym "$quote") (SPair v SNil)
 
@@ -161,6 +162,7 @@ peExpr _ _ _ _ _ v@(SNum _) = pure (Static v)
 peExpr _ _ _ _ _ v@(SBool _) = pure (Static v)
 peExpr _ _ _ _ _ SNil = pure (Static SNil)
 peExpr _ _ _ _ _ v@(SChar _) = pure (Static v)
+peExpr _ _ _ _ _ v@(SText _) = pure (Static v)
 peExpr _ _ _ _ _ v@(SOp _) = pure (Static v)
 peExpr _ _ env locals _ sym@(SSym (Sym sid _)) =
   case IntMap.lookup sid locals of
@@ -177,6 +179,7 @@ peExpr _ _ env locals _ sym@(SSym (Sym sid _)) =
         Just v@(SBool _) -> pure (Static v)
         Just SNil -> pure (Static SNil)
         Just v@(SChar _) -> pure (Static v)
+        Just v@(SText _) -> pure (Static v)
         Just (SPair (SChar c) rest) -> pure (Static (SPair (SChar c) rest))
         Just v@(SOp _) -> pure (StaticSym v sym)
         -- Mutable / IO runtime handles (SThread, SChan, SMVar, SRef, SVec, SDict) stay Dynamic
