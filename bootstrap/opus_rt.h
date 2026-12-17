@@ -446,9 +446,13 @@ RT_CC_NOOPT
 static void rt_cont_restore_trampoline(void) {
     volatile char pad[4096];
     pad[0] = 0;
+    void *cur_sp = (void *)&pad[0];
+#if defined(__x86_64__)
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(cur_sp));
+#endif
     ContBox *target = rt_cc_target;
     /* Ensure our current stack frame (and memcpy's frame) sit strictly below target->stack_lo */
-    if ((char *)&pad[0] >= (char *)target->stack_lo - 1024) {
+    if ((char *)cur_sp >= (char *)target->stack_lo - 2048) {
         rt_cont_restore_trampoline();
     }
     memcpy(target->stack_lo, target->stack_copy, target->stack_len);
@@ -474,8 +478,12 @@ static Val rt_callcc(Val fn) {
     }
     ContBox *cb = (ContBox *)RT_ALLOC(sizeof(ContBox));
     cb->owner = pthread_self();
+    void *cur_sp = (void *)&sp_marker;
+#if defined(__x86_64__)
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(cur_sp));
+#endif
     char *hi = (char *)rt_stack_base;
-    char *lo = (char *)&sp_marker - 256;
+    char *lo = (char *)cur_sp - 128;
     if (hi <= lo) {
         rt_die("call/cc: unexpected stack growth direction");
     }
@@ -1832,8 +1840,7 @@ typedef struct {
 } SpawnArg;
 
 static void *rt_spawn_trampoline(void *p) {
-    volatile char _opus_stack_anchor = 0;
-    rt_set_stack_base((void *)&_opus_stack_anchor);
+    rt_set_stack_base(__builtin_frame_address(0));
     SpawnArg *sa = (SpawnArg *)p;
     Val fn = sa->fn;
     ThreadBox *tb = sa->tb;

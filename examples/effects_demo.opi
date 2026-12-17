@@ -1,0 +1,81 @@
+;; examples/effects_demo.opi — 5 Killer Algebraic Effect Patterns in Native AOT Opus!
+
+$begin
+  $define! Eff ($import examples/effects.opi)
+  $define! $handle (Eff $handle)
+  $define! perform! (Eff perform!)
+  $define! run-with-handler (Eff run-with-handler)
+
+  ;; 1. Exceptions (abort without calling resume)
+  $define! r1
+    $handle (+ 10 (perform! 'fail "division by zero"))
+      (fail msg k) (string-append "caught: " msg)
+  displayln! (string-append "1. Exception:     " r1)
+
+  ;; 2. Nested Dependency Injection / Reader (auto-delegates unhandled effects!)
+  $defn! greet ()
+    string-append "Hello, " (perform! 'ask-user) " from " (perform! 'ask-lang) "!"
+  $define! r2
+    $handle
+      $handle (greet)
+        (ask-lang k) (k "Opus AOT")
+      (ask-user k) (k "Alice")
+  displayln! (string-append "2. Nested DI:     " r2)
+
+  ;; 3. Generator / yield (with return clause!)
+  $defn! gen-squares (n)
+    $loop go ((i 1))
+      $when (<= i n)
+        perform! 'yield (* i i)
+        go (+ i 1)
+  $define! r3
+    $handle (gen-squares 5)
+      (return _)  ()
+      (yield x k) (cons x (k ()))
+  displayln! (string-append "3. Generator:     " (show r3))
+
+  ;; 4. Multi-Shot Non-Determinism (parallel universes + Pythagorean triples!)
+  $define! r4a
+    $handle
+      $let* ((a (perform! 'flip)) (b (perform! 'flip)))
+        @ (@ a b)
+      (flip k) (append (k true) (k false))
+  displayln! (string-append "4a. Flip branch:  " (show r4a))
+
+  $defn! choose (xs)
+    $match xs
+      () (perform! 'empty)
+      (h . t) ($if (perform! 'flip) h (choose t))
+  $define! r4b
+    $handle
+      $let* ((a (choose '(1 2 3 4 5))) (b (choose '(1 2 3 4 5))) (c (choose '(1 2 3 4 5))))
+        $if ($and (< a b) (= (+ (* a a) (* b b)) (* c c)))
+          @ (@ a b c)
+          perform! 'empty
+      (empty k) ()
+      (flip k)  (append (k true) (k false))
+  displayln! (string-append "4b. Pythagoreans: " (show r4b))
+
+  ;; 5. Cooperative Coroutine Scheduler as a Pure Effect Handler!
+  $define! coro-log (ref! ())
+  $defn! clog! (x) (ref-set! coro-log (append (deref! coro-log) (@ x)))
+  $define! ready-q (ref! ())
+  $defn! q-push! (f) (ref-set! ready-q (append (deref! ready-q) (@ f)))
+  $defn! q-run-next! ()
+    $let ((q (deref! ready-q)))
+      $when (pair? q)
+        ref-set! ready-q (cdr q)
+        (car q)
+
+  $defn! run-scheduler (main-thunk)
+    $handle (main-thunk)
+      (return _) (q-run-next!)
+      (yield k)
+        q-push! ($lambda () (k ()))
+        q-run-next!
+      (fork thunk k)
+        q-push! ($lambda () (k ()))
+        run-scheduler thunk
+
+  run-scheduler ($lambda () ($begin (perform! 'fork ($lambda () ($begin (clog! 'A1) (perform! 'yield) (clog! 'A2) (perform! 'yield) (clog! 'A3)))) (perform! 'fork ($lambda () ($begin (clog! 'B1) (perform! 'yield) (clog! 'B2) (perform! 'yield) (clog! 'B3)))) (clog! 'Main)))
+  displayln! (string-append "5. Coroutines:    " (show (deref! coro-log)))
