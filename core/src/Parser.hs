@@ -81,8 +81,7 @@ stringP :: Parser SExpr
 stringP = lexeme $ do
   _ <- char '"'
   chars <- manyTill L.charLiteral (char '"')
-  let str = foldr (SPair . SChar) SNil chars
-  pure $ SPair symQuote $ SPair str SNil
+  pure (SText (T.pack chars))
 
 atom :: Parser SExpr
 atom = try number <|> characterP <|> stringP <|> quoted <|> symbolP

@@ -131,7 +131,7 @@
 
   ($define! not ($lambda (x) ($if x false true)))
 
-  ($define! newline! ($lambda () (display! #\n)))
+  ($define! (newline!) (display! "\n"))
 
   ($define! displayln!
     ($lambda (expr)
@@ -190,7 +190,7 @@
         ($cond
           ((= pat '_) true)
           ((null? pat) (@ null? v))
-          (($or (bool? pat) (int? pat) (float? pat) (char? pat))
+          (($or (bool? pat) (int? pat) (float? pat) (char? pat) (string? pat))
            (@ = v pat))
           (($and (pair? pat) (= (car pat) '$quote))
            (@ = v pat))
@@ -205,7 +205,7 @@
         ($cond
           ((= pat '_) body)
           ((null? pat) body)
-          (($or (bool? pat) (int? pat) (float? pat) (char? pat)) body)
+          (($or (bool? pat) (int? pat) (float? pat) (char? pat) (string? pat)) body)
           (($and (pair? pat) (= (car pat) '$quote)) body)
           ((sym? pat) (@ $let (@ (@ pat v)) body))
           ((pair? pat)

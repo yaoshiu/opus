@@ -774,9 +774,12 @@ static inline Val v_text_cstr(const char *s) {
     return v_text_n(s, strlen(s));
 }
 
-/* Strings <-> char lists */
-static Val v_str(const char *s) {
-    size_t n = strlen(s);
+/* Strings (contiguous UTF-8 T_TEXT) <-> char lists */
+static inline Val v_str(const char *s) {
+    return v_text_cstr(s);
+}
+
+static Val v_chars_n(const char *s, size_t n) {
     Val acc = v_nil();
     for (size_t i = n; i > 0; i--) {
         acc = v_cons(v_char((unsigned char)s[i - 1]), acc);
@@ -1682,13 +1685,24 @@ static inline Val rt_int_to_text(Val x) {
     return v_nil();
 }
 
-static Val p_text(Env *e, Val a) { (void)e; return rt_text_from(v_car(a)); }
-static Val p_textq(Env *e, Val a) { (void)e; return v_bool(v_car(a).tag == T_TEXT); }
-static Val p_text2str(Env *e, Val a) {
-    (void)e;
-    Val t = rt_text_from(v_car(a));
-    return v_str(t.as.txt->data);
+static inline Val rt_str_to_chars(Val v) {
+    TextBox *t = (v.tag == T_TEXT) ? v.as.txt : rt_text_from(v).as.txt;
+    return v_chars_n(t->data, t->len);
 }
+static inline Val rt_chars_to_str(Val v) { return rt_text_from(v); }
+static inline Val rt_str_drop(Val s, Val nval) {
+    TextBox *t = (s.tag == T_TEXT) ? s.as.txt : rt_text_from(s).as.txt;
+    int64_t n = nval.as.i;
+    if (n <= 0) return (s.tag == T_TEXT) ? s : v_text_n(t->data, t->len);
+    if ((size_t)n >= t->len) return v_text_n("", 0);
+    return v_text_n(t->data + n, t->len - (size_t)n);
+}
+static inline Val rt_stringq(Val x) { return v_bool(x.tag == T_TEXT); }
+
+static Val p_stringq(Env *e, Val a) { (void)e; return v_bool(v_car(a).tag == T_TEXT); }
+static Val p_str_to_chars(Env *e, Val a) { (void)e; return rt_str_to_chars(v_car(a)); }
+static Val p_chars_to_str(Env *e, Val a) { (void)e; return rt_chars_to_str(v_car(a)); }
+static Val p_str_drop(Env *e, Val a) { (void)e; return rt_str_drop(v_car(a), v_car(v_cdr(a))); }
 static Val p_text_append(Env *e, Val a) {
     (void)e;
     size_t tot = 0;
@@ -1713,8 +1727,6 @@ static Val p_text_append(Env *e, Val a) {
 static Val p_text_split(Env *e, Val a) { (void)e; return rt_text_split(v_car(a), v_car(v_cdr(a))); }
 static Val p_text_starts_with(Env *e, Val a) { (void)e; return rt_text_starts_with(v_car(a), v_car(v_cdr(a))); }
 static Val p_text_len(Env *e, Val a) { (void)e; return rt_text_len(v_car(a)); }
-static Val p_text2int(Env *e, Val a) { return p_str2int(e, a); }
-static Val p_int2text(Env *e, Val a) { (void)e; return rt_int_to_text(v_car(a)); }
 
 /* Channels & MVars */
 static Val p_chan_new(Env *e, Val a) {
@@ -2088,27 +2100,32 @@ static Val p_tcp_recv_nb(Env *e, Val a) {
     (void)e;
     int fd = (int)v_car(a).as.i;
     size_t maxn = (size_t)v_car(v_cdr(a)).as.i;
-    char *buf = (char *)malloc(maxn + 1);
+    static _Thread_local char sbuf[4096];
+    char *buf = (maxn <= sizeof(sbuf)) ? sbuf : (char *)malloc(maxn);
     ssize_t n = recv(fd, buf, maxn, 0);
     if (n < 0) {
-        free(buf);
+        if (buf != sbuf) free(buf);
         if (errno == EAGAIN || errno == EWOULDBLOCK) return v_sym("would-block");
         return v_nil();
     }
-    if (n == 0) { free(buf); return v_nil(); }
-    buf[n] = '\0';
-    Val res = v_str(buf);
-    free(buf);
+    if (n == 0) { if (buf != sbuf) free(buf); return v_nil(); }
+    Val res = v_text_n(buf, (size_t)n);
+    if (buf != sbuf) free(buf);
     return res;
 }
 
 static Val p_tcp_send_nb(Env *e, Val a) {
     (void)e;
     int fd = (int)v_car(a).as.i;
-    char *data = v_to_cstr(v_car(v_cdr(a)));
-    size_t len = strlen(data);
-    ssize_t n = send(fd, data, len, MSG_NOSIGNAL);
-    free(data);
+    Val sv = v_car(v_cdr(a));
+    ssize_t n;
+    if (__builtin_expect(sv.tag == T_TEXT, 1)) {
+        n = send(fd, sv.as.txt->data, sv.as.txt->len, MSG_NOSIGNAL);
+    } else {
+        char *data = v_to_cstr(sv);
+        n = send(fd, data, strlen(data), MSG_NOSIGNAL);
+        free(data);
+    }
     if (n < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) return v_sym("would-block");
         return v_int(0);
@@ -2450,13 +2467,13 @@ static inline Val rt_sym2str(Val x) { return v_str(x.as.sym); }
 static inline Val rt_str2sym(Val x) { return p_str2sym(NULL, v_cons(x, v_nil())); }
 static inline Val rt_char2int(Val x) { return v_int(x.as.c); }
 static inline Val rt_int2char(Val x) { return v_char((int32_t)x.as.i); }
-static inline Val rt_str_len(Val x) { return p_str_len(NULL, v_cons(x, v_nil())); }
+static inline Val rt_str_len(Val x) { return rt_text_len(x); }
 static inline Val rt_str2int(Val x) { return p_str2int(NULL, v_cons(x, v_nil())); }
 static inline Val rt_str2float(Val x) { return p_str2float(NULL, v_cons(x, v_nil())); }
-static inline Val rt_str_starts_with(Val a, Val b) { return p_str_starts_with(NULL, v_cons(a, v_cons(b, v_nil()))); }
-static inline Val rt_str_split(Val a, Val b) { return p_str_split(NULL, v_cons(a, v_cons(b, v_nil()))); }
-static inline Val rt_str_append2(Val a, Val b) { return p_str_append(NULL, v_cons(a, v_cons(b, v_nil()))); }
-static inline Val rt_str_append3(Val a, Val b, Val c) { return p_str_append(NULL, v_cons(a, v_cons(b, v_cons(c, v_nil())))); }
+static inline Val rt_str_starts_with(Val a, Val b) { return rt_text_starts_with(a, b); }
+static inline Val rt_str_split(Val a, Val b) { return rt_text_split(a, b); }
+static inline Val rt_str_append2(Val a, Val b) { return rt_text_append2(a, b); }
+static inline Val rt_str_append3(Val a, Val b, Val c) { return rt_text_append3(a, b, c); }
 static inline Val rt_vec_new(Val n, Val init) { return p_vec_new(NULL, v_cons(n, v_cons(init, v_nil()))); }
 static inline Val rt_dict_len(Val d) { return v_int((int64_t)d.as.dict->len); }
 static inline Val rt_dict_del(Val d, Val k) { return p_dict_del(NULL, v_cons(d, v_cons(k, v_nil()))); }
@@ -2621,11 +2638,15 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "for-each!", v_clos(p_foreach, g));
     rt_env_define(g, "pmap", v_clos(p_pmap, g));
     rt_def_pure(g, "show", p_show);
-    rt_def_pure(g, "string-append", p_str_append);
+    rt_def_pure(g, "string?", p_stringq);
+    rt_def_pure(g, "string->chars", p_str_to_chars);
+    rt_def_pure(g, "chars->string", p_chars_to_str);
+    rt_def_pure(g, "string-drop", p_str_drop);
+    rt_def_pure(g, "string-append", p_text_append);
     rt_env_define(g, "string-join", v_clos(p_str_join, g));
-    rt_def_pure(g, "string-split", p_str_split);
-    rt_def_pure(g, "string-starts-with?", p_str_starts_with);
-    rt_def_pure(g, "string-length", p_str_len);
+    rt_def_pure(g, "string-split", p_text_split);
+    rt_def_pure(g, "string-starts-with?", p_text_starts_with);
+    rt_def_pure(g, "string-length", p_text_len);
     rt_def_pure(g, "string->int", p_str2int);
     rt_def_pure(g, "float?", p_floatq);
     rt_def_pure(g, "int->float", p_int2float);
@@ -2641,15 +2662,6 @@ static Env *rt_init(int argc, char **argv) {
     rt_def_pure(g, "floor", p_floor);
     rt_def_pure(g, "ceil", p_ceil);
     rt_def_pure(g, "round", p_round);
-    rt_def_pure(g, "text", p_text);
-    rt_def_pure(g, "text?", p_textq);
-    rt_def_pure(g, "text->string", p_text2str);
-    rt_def_pure(g, "text-append", p_text_append);
-    rt_def_pure(g, "text-split", p_text_split);
-    rt_def_pure(g, "text-starts-with?", p_text_starts_with);
-    rt_def_pure(g, "text-length", p_text_len);
-    rt_def_pure(g, "text->int", p_text2int);
-    rt_def_pure(g, "int->text", p_int2text);
     rt_env_define(g, "display!", v_clos(p_display, g));
     rt_env_define(g, "displayln!", v_clos(p_displayln, g));
     rt_env_define(g, "newline!", v_clos(p_newline, g));

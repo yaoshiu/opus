@@ -37,6 +37,7 @@ import SExpr
     SExpr (..),
     Sym (..),
     asString,
+    charsToSExpr,
     intern,
     mkTable,
     renderVal,
@@ -223,13 +224,17 @@ show' :: SExpr -> Eval SExpr
 show' arg = pure $ strToSExpr $ T.unpack $ renderVal False arg
 
 rawImport :: SExpr -> Eval SExpr
-rawImport (SSym (Sym _ filename)) = do
+rawImport (SSym (Sym _ filename)) = rawImportPath filename
+rawImport (SText filename) = rawImportPath filename
+rawImport arg = throwError $ TypeError $ "import expects a filename, got " <> renderVal True arg
+
+rawImportPath :: Text -> Eval SExpr
+rawImportPath filename = do
   let path = T.unpack filename
   content <- liftIO $ TIO.readFile path
   case parse single path (maybeIndent path content) of
     Left err -> throwError $ RuntimeError (T.pack $ errorBundlePretty err)
     Right ast -> eval ast
-rawImport arg = throwError $ TypeError $ "import expects a filename, got " <> renderVal True arg
 
 -- Concurrency primitives
 
@@ -334,36 +339,56 @@ expectStr fnName v = case asString v of
   Just s -> pure s
   Nothing -> throwError $ TypeError $ fnName <> " expects a string, got " <> renderVal True v
 
+expectText :: Text -> SExpr -> Eval Text
+expectText _ (SText t) = pure t
+expectText fname x = case asString x of
+  Just s -> pure (T.pack s)
+  Nothing -> throwError $ TypeError $ fname <> " expects a string, got " <> renderVal True x
+
+stringQPrim :: SExpr -> Eval SExpr
+stringQPrim (SText _) = pure (SBool True)
+stringQPrim _ = pure (SBool False)
+
+stringToCharsPrim :: SExpr -> Eval SExpr
+stringToCharsPrim x = charsToSExpr . T.unpack <$> expectText "string->chars" x
+
+charsToStringPrim :: SExpr -> Eval SExpr
+charsToStringPrim x = SText <$> expectText "chars->string" x
+
+stringDropPrim :: SExpr -> SExpr -> Eval SExpr
+stringDropPrim sVal nVal = do
+  t <- expectText "string-drop" sVal
+  case nVal of
+    SInt n -> pure $ SText (T.drop n t)
+    SNum n -> pure $ SText (T.drop (fromInteger n) t)
+    _ -> throwError $ TypeError $ "string-drop expects an int, got " <> renderVal True nVal
+
 stringAppendPrim :: [SExpr] -> Eval SExpr
-stringAppendPrim xs = do
-  ss <- mapM (expectStr "string-append") xs
-  pure $ strToSExpr (concat ss)
+stringAppendPrim xs = SText . T.concat <$> mapM (expectText "string-append") xs
 
 stringSplitPrim :: SExpr -> SExpr -> Eval SExpr
 stringSplitPrim sepExpr strExpr = do
-  sep <- expectStr "string-split" sepExpr
-  str <- expectStr "string-split" strExpr
+  sep <- expectText "string-split" sepExpr
+  str <- expectText "string-split" strExpr
   let parts =
-        if null sep
-          then map (: []) str
-          else map T.unpack $ T.splitOn (T.pack sep) (T.pack str)
-  pure $ foldr (SPair . strToSExpr) SNil parts
+        if T.null sep
+          then map T.singleton (T.unpack str)
+          else T.splitOn sep str
+  pure $ foldr (SPair . SText) SNil parts
 
 stringStartsWithPrim :: SExpr -> SExpr -> Eval SExpr
 stringStartsWithPrim prefExpr strExpr = do
-  pref <- expectStr "string-starts-with?" prefExpr
-  str <- expectStr "string-starts-with?" strExpr
-  pure $ SBool (T.pack pref `T.isPrefixOf` T.pack str)
+  pref <- expectText "string-starts-with?" prefExpr
+  str <- expectText "string-starts-with?" strExpr
+  pure $ SBool (T.isPrefixOf pref str)
 
 stringLengthPrim :: SExpr -> Eval SExpr
-stringLengthPrim strExpr = do
-  str <- expectStr "string-length" strExpr
-  pure $ SInt (length str)
+stringLengthPrim strExpr = SInt . T.length <$> expectText "string-length" strExpr
 
 stringToIntPrim :: SExpr -> Eval SExpr
 stringToIntPrim strExpr = do
-  str <- expectStr "string->int" strExpr
-  case readMaybe (T.unpack (T.strip (T.pack str))) :: Maybe Integer of
+  t <- expectText "string->int" strExpr
+  case readMaybe (T.unpack (T.strip t)) :: Maybe Integer of
     Just n
       | n >= toInteger (minBound :: Int) && n <= toInteger (maxBound :: Int) ->
           pure $ SInt (fromInteger n)
@@ -540,58 +565,6 @@ dictKeysPrim (SDict ref) = do
   pure $ foldr SPair SNil (Map.keys m)
 dictKeysPrim x = throwError $ TypeError $ "dict-keys! expects a dict, got " <> renderVal True x
 
--- Compact immutable Text primitives (Haskell Data.Text / C flat UTF-8 buffer)
-
-expectText :: Text -> SExpr -> Eval Text
-expectText _ (SText t) = pure t
-expectText fname x = case asString x of
-  Just s -> pure (T.pack s)
-  Nothing -> throwError $ TypeError $ fname <> " expects a text or string, got " <> renderVal True x
-
-textPrim :: SExpr -> Eval SExpr
-textPrim x = SText <$> expectText "text" x
-
-textQPrim :: SExpr -> Eval SExpr
-textQPrim (SText _) = pure (SBool True)
-textQPrim _ = pure (SBool False)
-
-textToStrPrim :: SExpr -> Eval SExpr
-textToStrPrim x = strToSExpr . T.unpack <$> expectText "text->string" x
-
-textAppendPrim :: [SExpr] -> Eval SExpr
-textAppendPrim xs = SText . T.concat <$> mapM (expectText "text-append") xs
-
-textSplitPrim :: SExpr -> SExpr -> Eval SExpr
-textSplitPrim sepVal txtVal = do
-  sep <- expectText "text-split" sepVal
-  txt <- expectText "text-split" txtVal
-  let parts = if T.null sep then [txt] else T.splitOn sep txt
-  pure $ foldr (SPair . SText) SNil parts
-
-textStartsWithPrim :: SExpr -> SExpr -> Eval SExpr
-textStartsWithPrim prefVal txtVal = do
-  pref <- expectText "text-starts-with?" prefVal
-  txt <- expectText "text-starts-with?" txtVal
-  pure $ SBool (T.isPrefixOf pref txt)
-
-textLengthPrim :: SExpr -> Eval SExpr
-textLengthPrim x = SInt . T.length <$> expectText "text-length" x
-
-textToIntPrim :: SExpr -> Eval SExpr
-textToIntPrim x = do
-  t <- expectText "text->int" x
-  case reads (T.unpack t) of
-    [(n :: Integer, "")] ->
-      if n >= toInteger (minBound :: Int) && n <= toInteger (maxBound :: Int)
-        then pure $ SInt (fromInteger n)
-        else pure $ SNum n
-    _ -> pure $ SBool False
-
-intToTextPrim :: SExpr -> Eval SExpr
-intToTextPrim (SInt n) = pure $ SText (T.pack (show n))
-intToTextPrim (SNum n) = pure $ SText (T.pack (show n))
-intToTextPrim x = throwError $ TypeError $ "int->text expects an integer, got " <> renderVal True x
-
 -- Floating-point & math primitives
 
 toDouble :: Text -> SExpr -> Eval Double
@@ -739,6 +712,10 @@ primitives =
     ("atomic-add!", binaryIO atomicAddPrim),
     -- Time & Strings
     ("now-ms!", nullaryIO nowMsPrim),
+    ("string?", unaryApp stringQPrim),
+    ("string->chars", unaryApp stringToCharsPrim),
+    ("chars->string", unaryApp charsToStringPrim),
+    ("string-drop", binaryApp stringDropPrim),
     ("string-append", variadicApp stringAppendPrim),
     ("string-split", binaryApp stringSplitPrim),
     ("string-starts-with?", binaryApp stringStartsWithPrim),
@@ -761,16 +738,6 @@ primitives =
     ("floor", unaryApp floorPrim),
     ("ceil", unaryApp ceilPrim),
     ("round", unaryApp roundPrim),
-    -- Compact Immutable Text
-    ("text", unaryApp textPrim),
-    ("text?", unaryApp textQPrim),
-    ("text->string", unaryApp textToStrPrim),
-    ("text-append", variadicApp textAppendPrim),
-    ("text-split", binaryApp textSplitPrim),
-    ("text-starts-with?", binaryApp textStartsWithPrim),
-    ("text-length", unaryApp textLengthPrim),
-    ("text->int", unaryApp textToIntPrim),
-    ("int->text", unaryApp intToTextPrim),
     -- Native O(1) Vectors
     ("vec!", binaryIO vecNewPrim),
     ("list->vec!", unaryIO listToVecPrim),

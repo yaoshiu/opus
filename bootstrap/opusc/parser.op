@@ -5,15 +5,8 @@
   ;; 1. Fast O(n) string builder (avoids O(n^2) string-append)
   ;; ============================================================
 
-  ($define! (flatten-chars-rev chunks acc)
-    ($if (null? chunks)
-         acc
-         ($let* ((s (car chunks))
-                 (rest (cdr chunks)))
-           (flatten-chars-rev rest (append s acc)))))
-
   ($define! (join-chunks rev-chunks)
-    (flatten-chars-rev rev-chunks ()))
+    (string-join "" (reverse rev-chunks)))
 
   ($define! (emit! buf s)
     (ref-set! buf (cons s (deref! buf))))
@@ -97,7 +90,7 @@
                 (parse-list cs2 (cons item acc))))))))
 
   ($define! (parse-expr cs0)
-    ($let ((cs (skip-ws cs0)))
+    ($let ((cs (skip-ws ($if (string? cs0) (string->chars cs0) cs0))))
       ($let ((c (car cs))
              (rest (cdr cs)))
         ($cond
@@ -108,12 +101,12 @@
              (cons (@ '$quote (car r)) (cdr r))))
           ((= c #")
            ($let ((r (parse-string-chars rest ())))
-             (cons (@ '$quote (car r)) (cdr r))))
+             (cons (chars->string (car r)) (cdr r))))
           ((= c ##)
            (parse-char-lit rest))
           (true
            ($let* ((r (parse-atom-chars cs ()))
-                   (tok (car r))
+                   (tok (chars->string (car r)))
                    (rem (cdr r)))
              ($cond
                ((= tok "true") (cons true rem))
@@ -230,7 +223,7 @@
   ($define! (indent-go stack acc lines)
     ($if (null? lines)
          ($if (null? acc)
-              ""
+              ()
               ($let ((closes (repeat-char (length stack) #) ())))
                 (join-lines-rev (cons (append (car acc) closes) (cdr acc)) ())))
          ($let* ((item (car lines))
@@ -247,7 +240,7 @@
            (indent-go (cons ind stack2) acc2 (cdr lines)))))
 
   ($define! (preprocess-indent src)
-    (indent-go () () (collect-indent-lines (split-lines-go src () ()) false false ())))
+    (chars->string (indent-go () () (collect-indent-lines (split-lines-go (string->chars src) () ()) false false ()))))
 
   ($define! (list-prefix? pre xs)
     ($if (null? pre)
@@ -257,10 +250,10 @@
               false)))
 
   ($define! (str-ends-with? suf s)
-    (list-prefix? (reverse suf) (reverse s)))
+    (list-prefix? (reverse (string->chars suf)) (reverse (string->chars s))))
 
   ($define! (first-line-trim src)
-    (trim-end (drop-leading-ws (car (split-lines-go src () ())))))
+    (chars->string (trim-end (drop-leading-ws (car (split-lines-go (string->chars src) () ()))))))
 
   ($define! (maybe-indent path src)
     ($if ($or (str-ends-with? ".opi" path) (= (first-line-trim src) ";!indent"))
@@ -280,9 +273,10 @@
       (('$quote _) e)
       (('$raw-import! target)
        ($let ((path ($match target
-                      (('$quote s) ($if (is-char-list? s) s false))
+                      (('$quote s) ($if (is-char-list? s) (chars->string s) false))
                       (s ($cond ((sym? s) (sym->string s))
-                                ((is-char-list? s) s)
+                                ((string? s) s)
+                                ((is-char-list? s) (chars->string s))
                                 (true false))))))
          ($if path
               ($let* ((raw (read-file! path))

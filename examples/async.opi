@@ -214,7 +214,7 @@ $module
             $cond
               (= n 'would-block) ($begin (await-write! fd) (go rem))
               (<= n 0) ()
-              (< n (string-length rem)) (go (drop n rem))
+              (< n (string-length rem)) (go (string-drop rem n))
               true ()
 
     $define! (close! fd)

@@ -11,8 +11,8 @@
   ;; 5. Standalone Self-Hosted Driver (build / run / repl / <in> <out>)
   ;; ============================================================
 
-  ($define! (drop-last-n xs n)
-    (reverse (drop n (reverse xs))))
+  ($define! (drop-last-n s n)
+    (chars->string (reverse (drop n (reverse (string->chars s))))))
 
   ($define! (default-out-path p)
     ($cond
@@ -86,9 +86,9 @@
       ($let ((line (read-line!)))
         ($if (not line)
              (newline!)
-             ($let ((trimmed (trim-end (drop-leading-ws line))))
+             ($let ((trimmed (chars->string (trim-end (drop-leading-ws (string->chars line))))))
                ($cond
-                 ((null? trimmed) (repl-loop renv senv))
+                 ((= (string-length trimmed) 0) (repl-loop renv senv))
                  (($or (= trimmed ":quit") (= trimmed ":q")) ())
                  (true
                   ($let* ((ast0 (expand-imports (car (parse-expr trimmed))))

@@ -690,6 +690,7 @@ peBegin fuelRef muts env locals depth stmts = go locals [] stmts
     extractStaticRhs v@(SNum _) = Just v
     extractStaticRhs v@(SBool _) = Just v
     extractStaticRhs v@(SChar _) = Just v
+    extractStaticRhs v@(SText _) = Just v
     extractStaticRhs SNil = Just SNil
     extractStaticRhs (SPair (SSym (Sym _ "$quote")) (SPair v SNil)) = Just v
     extractStaticRhs _ = Nothing

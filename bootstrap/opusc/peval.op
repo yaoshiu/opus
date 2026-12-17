@@ -150,7 +150,7 @@
         ((float? v) v)
         ((bool? v) v)
         ((char? v) v)
-        ((text? v) v)
+        ((string? v) v)
         (($and (pair? v) ($and (not (deref! pe-preexpanding)) (pe-has-nested-obj? v)))
          (@ 'cons (pe-val->ast (car v)) (pe-val->ast (cdr v))))
         (true (@ '$quote v)))))
@@ -253,9 +253,10 @@
   ($define! (pe-resolve-path target)
     ($cond
       ((sym? target) (sym->string target))
-      ((is-char-list? target) target)
+      ((string? target) target)
+      ((is-char-list? target) (chars->string target))
       (($and (pair? target) ($and (= (car target) '$quote) (is-char-list? (cadr target))))
-       (cadr target))
+       (chars->string (cadr target)))
       (true false)))
 
   ($define! (pe-ast-size e)
@@ -353,7 +354,7 @@
       ((float? e) (cons 'static e))
       ((bool? e) (cons 'static e))
       ((char? e) (cons 'static e))
-      ((text? e) (cons 'static e))
+      ((string? e) (cons 'static e))
       ((pe-obj-tag e) (cons 'static e))
       ((sym? e)
        ($cond

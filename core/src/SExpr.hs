@@ -43,6 +43,7 @@ module SExpr
     displayError,
     asString,
     strToSExpr,
+    charsToSExpr,
   )
 where
 
@@ -503,6 +504,7 @@ instance MonadCont Eval where
   callCC f = Eval $ \env k -> unEval (f (\a -> Eval $ \_ _ -> k a)) env k
 
 asString :: SExpr -> Maybe String
+asString (SText t) = Just (T.unpack t)
 asString SNil = Just ""
 asString (SPair (SChar c) rest) =
   case asString rest of
@@ -511,7 +513,10 @@ asString (SPair (SChar c) rest) =
 asString _ = Nothing
 
 strToSExpr :: String -> SExpr
-strToSExpr = foldr (SPair . SChar) SNil
+strToSExpr = SText . T.pack
+
+charsToSExpr :: String -> SExpr
+charsToSExpr = foldr (SPair . SChar) SNil
 
 renderVal :: Bool -> SExpr -> Text
 renderVal _ (SInt n) = T.show n
