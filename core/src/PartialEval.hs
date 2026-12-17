@@ -289,7 +289,7 @@ peDispatch fuelRef muts env locals depth headExpr name opVal argsExpr origExpr =
     escRef <- newIORef False
     peEnvCall fuelRef muts env locals depth targetEnv IntMap.empty escRef argsExpr origExpr
 
-  -- $if: eliminate dead branch when condition is Static!
+  -- $if: eliminate dead branch when condition is Static, and simplify redundant boolean wrappers in condition!
   SOp OpIf -> case argsExpr of
     SPair c (SPair t (SPair f SNil)) -> do
       pc <- peExpr fuelRef muts env locals (depth + 1) c
@@ -297,7 +297,7 @@ peDispatch fuelRef muts env locals depth headExpr name opVal argsExpr origExpr =
         Just (SBool False) -> peExpr fuelRef muts env locals (depth + 1) f
         Just _ -> peExpr fuelRef muts env locals (depth + 1) t
         Nothing -> do
-          cAst <- reifyIO pc
+          cAst <- stripCondBool <$> reifyIO pc
           pt <- peExpr fuelRef muts env locals (depth + 1) t
           pf <- peExpr fuelRef muts env locals (depth + 1) f
           tAst <- reifyIO pt
@@ -670,6 +670,20 @@ peBegin fuelRef muts env locals depth stmts = go locals [] stmts
         _ -> do
           fAst <- reifyIO finalVal
           pure $ Dynamic (SPair (mkSym "$begin") (listToSExpr (dynPrefix ++ [fAst])))
+
+-- | Simplify redundant boolean wrappers inside a $if condition position.
+-- In Opus, only `false` is falsy; all other values are truthy, so:
+--   ($if c true false)  has identical truthiness to c
+--   ($if a b false)     has identical truthiness to ($if (strip a) (strip b) false)
+--   ($if a true b)      has identical truthiness to ($if (strip a) true (strip b))
+stripCondBool :: SExpr -> SExpr
+stripCondBool (SPair (SSym (Sym _ "$if")) (SPair c (SPair (SBool True) (SPair (SBool False) SNil)))) =
+  stripCondBool c
+stripCondBool (SPair (SSym (Sym _ "$if")) (SPair a (SPair b (SPair (SBool False) SNil)))) =
+  listToSExpr [mkSym "$if", stripCondBool a, stripCondBool b, SBool False]
+stripCondBool (SPair (SSym (Sym _ "$if")) (SPair a (SPair (SBool True) (SPair b SNil)))) =
+  listToSExpr [mkSym "$if", stripCondBool a, SBool True, stripCondBool b]
+stripCondBool other = other
 
 binSym :: BinOp -> SExpr
 binSym BAdd = mkSym "+"
