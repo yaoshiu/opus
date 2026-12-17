@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <time.h>
 #include <unistd.h>
 #include <signal.h>
@@ -14,16 +15,40 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <gmp.h>
+
+#ifdef OPUS_USE_GC
+#define GC_THREADS
+#include <gc/gc.h>
+#define RT_ALLOC(sz)        GC_MALLOC(sz)
+#define RT_ALLOC_ATOMIC(sz) GC_MALLOC_ATOMIC(sz)
+#define RT_REALLOC(p, sz)   GC_REALLOC((p), (sz))
+static void *rt_gmp_alloc(size_t sz) { return GC_MALLOC_ATOMIC(sz); }
+static void *rt_gmp_realloc(void *ptr, size_t old_sz, size_t new_sz) { (void)old_sz; return GC_REALLOC(ptr, new_sz); }
+static void rt_gmp_free(void *ptr, size_t sz) { (void)ptr; (void)sz; }
+#else
+#define RT_ALLOC(sz)        calloc(1, (sz))
+#define RT_ALLOC_ATOMIC(sz) malloc(sz)
+#define RT_REALLOC(p, sz)   realloc((p), (sz))
+#endif
 
 typedef enum {
     T_NIL = 0,
     T_INT,
+    T_BIGINT,
     T_BOOL,
     T_CHAR,
     T_SYM,
     T_PAIR,
     T_CLOSURE,
-    T_REF
+    T_REF,
+    T_VEC,
+    T_DICT,
+    T_THREAD,
+    T_CHAN,
+    T_MVAR,
+    T_ENV,
+    T_VAU
 } ValTag;
 
 typedef struct Val Val;
@@ -32,55 +57,133 @@ typedef struct Env Env;
 typedef struct Binding Binding;
 typedef struct Closure Closure;
 typedef struct RefBox RefBox;
+typedef struct VecBox VecBox;
+typedef struct DictBox DictBox;
+typedef struct ThreadBox ThreadBox;
+typedef struct ChanBox ChanBox;
+typedef struct MVarBox MVarBox;
+typedef struct VauBox VauBox;
+typedef struct BigBox BigBox;
 
 struct Val {
     ValTag tag;
     union {
         int64_t i;
+        BigBox *big;
         int b;
         int32_t c;
         const char *sym;
         Pair *pair;
         Closure *clos;
         RefBox *ref;
+        VecBox *vec;
+        DictBox *dict;
+        ThreadBox *thr;
+        ChanBox *chan;
+        MVarBox *mvar;
+        Env *env;
+        VauBox *vau;
     } as;
 };
 
-struct Pair {
-    Val head;
-    Val tail;
-};
-
-struct Binding {
-    const char *name;
-    Val val;
-    Binding *next;
-};
-
-struct Env {
-    Env *parent;
-    Binding *head;
-};
-
+struct BigBox { mpz_t z; };
+struct Pair { Val head; Val tail; };
+struct Binding { const char *name; Val val; Binding *next; };
+struct Env { Env *parent; Binding *head; pthread_mutex_t mu; };
 typedef Val (*OpusFn)(Env *env, Val args);
+struct Closure { OpusFn fn; Env *env; };
+struct RefBox { Val val; };
+struct VecBox { size_t len; Val *data; };
 
-struct Closure {
-    OpusFn fn;
-    Env *env;
+typedef struct DictEntry {
+    Val key;
+    Val val;
+    struct DictEntry *next;
+} DictEntry;
+
+struct DictBox {
+    pthread_mutex_t mu;
+    DictEntry *head;
+    size_t len;
 };
 
-struct RefBox {
+struct ThreadBox {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int done;
+    Val result;
+};
+
+typedef struct ChanNode {
     Val val;
+    struct ChanNode *next;
+} ChanNode;
+
+struct ChanBox {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    ChanNode *head;
+    ChanNode *tail;
+};
+
+struct MVarBox {
+    pthread_mutex_t mu;
+    pthread_cond_t cv_full;
+    pthread_cond_t cv_empty;
+    int full;
+    Val val;
+};
+
+struct VauBox {
+    Env *static_env;
+    Val params;
+    Val env_param;
+    Val body;
 };
 
 static inline Val v_nil(void) { Val v; v.tag = T_NIL; v.as.i = 0; return v; }
 static inline Val v_int(int64_t x) { Val v; v.tag = T_INT; v.as.i = x; return v; }
 static inline Val v_bool(int b) { Val v; v.tag = T_BOOL; v.as.b = b ? 1 : 0; return v; }
 static inline Val v_char(int32_t c) { Val v; v.tag = T_CHAR; v.as.c = c; return v; }
+static inline Val v_env(Env *e) { Val v; v.tag = T_ENV; v.as.env = e; return v; }
 
 static void rt_die(const char *msg) {
     fprintf(stderr, "RuntimeError: %s\n", msg);
     exit(1);
+}
+
+static Val v_big_from_mpz(const mpz_t z) {
+    if (mpz_fits_slong_p(z)) {
+        return v_int((int64_t)mpz_get_si(z));
+    }
+    BigBox *b = (BigBox *)RT_ALLOC(sizeof(BigBox));
+    mpz_init_set(b->z, z);
+    Val v;
+    v.tag = T_BIGINT;
+    v.as.big = b;
+    return v;
+}
+
+static Val v_bigint_str(const char *s) {
+    mpz_t z;
+    mpz_init(z);
+    if (mpz_set_str(z, s, 10) != 0) {
+        mpz_clear(z);
+        rt_die("invalid bigint literal");
+    }
+    Val r = v_big_from_mpz(z);
+    mpz_clear(z);
+    return r;
+}
+
+static void v_to_mpz(Val v, mpz_t out) {
+    if (v.tag == T_INT) {
+        mpz_init_set_si(out, (long)v.as.i);
+    } else if (v.tag == T_BIGINT) {
+        mpz_init_set(out, v.as.big->z);
+    } else {
+        rt_die("expected integer");
+    }
 }
 
 /* Thread-safe symbol interning */
@@ -124,7 +227,7 @@ static inline Val v_sym(const char *s) {
 }
 
 static inline Val v_cons(Val h, Val t) {
-    Pair *p = (Pair *)malloc(sizeof(Pair));
+    Pair *p = (Pair *)RT_ALLOC(sizeof(Pair));
     p->head = h;
     p->tail = t;
     Val v;
@@ -134,7 +237,7 @@ static inline Val v_cons(Val h, Val t) {
 }
 
 static inline Val v_clos(OpusFn fn, Env *env) {
-    Closure *c = (Closure *)malloc(sizeof(Closure));
+    Closure *c = (Closure *)RT_ALLOC(sizeof(Closure));
     c->fn = fn;
     c->env = env;
     Val v;
@@ -143,8 +246,20 @@ static inline Val v_clos(OpusFn fn, Env *env) {
     return v;
 }
 
+static inline Val v_vau(Env *static_env, Val params, Val env_param, Val body) {
+    VauBox *vb = (VauBox *)RT_ALLOC(sizeof(VauBox));
+    vb->static_env = static_env;
+    vb->params = params;
+    vb->env_param = env_param;
+    vb->body = body;
+    Val v;
+    v.tag = T_VAU;
+    v.as.vau = vb;
+    return v;
+}
+
 static inline Val v_ref(Val init) {
-    RefBox *r = (RefBox *)malloc(sizeof(RefBox));
+    RefBox *r = (RefBox *)RT_ALLOC(sizeof(RefBox));
     r->val = init;
     Val v;
     v.tag = T_REF;
@@ -168,31 +283,44 @@ static inline Val v_cdr(Val v) {
 
 /* Environments */
 static Env *rt_env_new(Env *parent) {
-    Env *e = (Env *)malloc(sizeof(Env));
+    Env *e = (Env *)RT_ALLOC(sizeof(Env));
     e->parent = parent;
     e->head = NULL;
+    pthread_mutex_init(&e->mu, NULL);
     return e;
 }
 
 static Val rt_env_define(Env *e, const char *name, Val val) {
     const char *k = rt_intern(name);
+    pthread_mutex_lock(&e->mu);
     for (Binding *b = e->head; b; b = b->next) {
-        if (b->name == k) { b->val = val; return v_nil(); }
+        if (b->name == k) {
+            b->val = val;
+            pthread_mutex_unlock(&e->mu);
+            return v_nil();
+        }
     }
-    Binding *b = (Binding *)malloc(sizeof(Binding));
+    Binding *b = (Binding *)RT_ALLOC(sizeof(Binding));
     b->name = k;
     b->val = val;
     b->next = e->head;
     e->head = b;
+    pthread_mutex_unlock(&e->mu);
     return v_nil();
 }
 
 static Val rt_env_set(Env *e, const char *name, Val val) {
     const char *k = rt_intern(name);
     for (Env *cur = e; cur; cur = cur->parent) {
+        pthread_mutex_lock(&cur->mu);
         for (Binding *b = cur->head; b; b = b->next) {
-            if (b->name == k) { b->val = val; return val; }
+            if (b->name == k) {
+                b->val = val;
+                pthread_mutex_unlock(&cur->mu);
+                return val;
+            }
         }
+        pthread_mutex_unlock(&cur->mu);
     }
     fprintf(stderr, "RuntimeError: '%s' not found in $set!\n", name);
     exit(1);
@@ -201,29 +329,172 @@ static Val rt_env_set(Env *e, const char *name, Val val) {
 static Val rt_env_get(Env *e, const char *name) {
     const char *k = rt_intern(name);
     for (Env *cur = e; cur; cur = cur->parent) {
+        pthread_mutex_lock(&cur->mu);
         for (Binding *b = cur->head; b; b = b->next) {
-            if (b->name == k) return b->val;
+            if (b->name == k) {
+                Val r = b->val;
+                pthread_mutex_unlock(&cur->mu);
+                return r;
+            }
         }
+        pthread_mutex_unlock(&cur->mu);
     }
     fprintf(stderr, "RuntimeError: '%s' not found\n", name);
     exit(1);
 }
 
-static inline Val rt_call(Val fn, Val args) {
-    if (fn.tag != T_CLOSURE) rt_die("attempt to call non-function");
-    return fn.as.clos->fn(fn.as.clos->env, args);
+/* Recursive Kernel PTree destructuring bind */
+static Val rt_bind_ptree(Env *e, Val pat, Val val) {
+    if (pat.tag == T_NIL) {
+        if (val.tag != T_NIL) rt_die("pattern match failed: expected ()");
+        return v_nil();
+    }
+    if (pat.tag == T_SYM) {
+        if (strcmp(pat.as.sym, "_") != 0) {
+            rt_env_define(e, pat.as.sym, val);
+        }
+        return v_nil();
+    }
+    if (pat.tag == T_PAIR) {
+        if (val.tag != T_PAIR) rt_die("pattern match failed: expected pair");
+        rt_bind_ptree(e, pat.as.pair->head, val.as.pair->head);
+        rt_bind_ptree(e, pat.as.pair->tail, val.as.pair->tail);
+        return v_nil();
+    }
+    rt_die("invalid parameter pattern");
+    return v_nil();
+}
+
+/* Forward declarations for dynamic fallback evaluator */
+static Val rt_eval(Env *env, Val expr);
+static Val rt_call(Val fn, Val args);
+
+/* Idempotent thread future join */
+static Val rt_thread_join(ThreadBox *tb) {
+    pthread_mutex_lock(&tb->mu);
+    while (!tb->done) {
+        pthread_cond_wait(&tb->cv, &tb->mu);
+    }
+    Val r = tb->result;
+    pthread_mutex_unlock(&tb->mu);
+    return r;
+}
+
+static Val rt_call(Val fn, Val args) {
+    if (fn.tag == T_CLOSURE) {
+        return fn.as.clos->fn(fn.as.clos->env, args);
+    }
+    if (fn.tag == T_THREAD) {
+        if (args.tag != T_NIL) rt_die("thread future expects 0 arguments");
+        return rt_thread_join(fn.as.thr);
+    }
+    if (fn.tag == T_ENV) {
+        return rt_eval(fn.as.env, v_car(args));
+    }
+    rt_die("attempt to call non-function");
+    return v_nil();
+}
+
+/* Dynamic application when head may be a runtime T_VAU, T_ENV, T_CLOSURE, or T_THREAD */
+static Val rt_apply_dyn(Env *caller_env, Val fn, Val raw_args) {
+    if (fn.tag == T_VAU) {
+        VauBox *vb = fn.as.vau;
+        Env *call_env = rt_env_new(vb->static_env);
+        rt_bind_ptree(call_env, vb->params, raw_args);
+        if (vb->env_param.tag == T_SYM && strcmp(vb->env_param.as.sym, "_") != 0) {
+            rt_env_define(call_env, vb->env_param.as.sym, v_env(caller_env));
+        }
+        return rt_eval(call_env, vb->body);
+    }
+    /* Applicative: evaluate args in caller_env then call */
+    Val rev = v_nil();
+    Val cur = raw_args;
+    while (cur.tag == T_PAIR) {
+        rev = v_cons(rt_eval(caller_env, cur.as.pair->head), rev);
+        cur = cur.as.pair->tail;
+    }
+    Val evaled = v_nil();
+    while (rev.tag == T_PAIR) {
+        evaled = v_cons(rev.as.pair->head, evaled);
+        rev = rev.as.pair->tail;
+    }
+    return rt_call(fn, evaled);
+}
+
+/* Mini dynamic Kernel evaluator fallback for residual dynamic $vau / first-class env */
+static Val rt_eval(Env *env, Val expr) {
+    switch (expr.tag) {
+        case T_NIL: case T_INT: case T_BIGINT: case T_BOOL: case T_CHAR:
+        case T_CLOSURE: case T_REF: case T_VEC: case T_DICT:
+        case T_THREAD: case T_CHAN: case T_MVAR: case T_ENV: case T_VAU:
+            return expr;
+        case T_SYM:
+            return rt_env_get(env, expr.as.sym);
+        case T_PAIR: {
+            Val hd = expr.as.pair->head;
+            Val args = expr.as.pair->tail;
+            if (hd.tag == T_SYM) {
+                const char *s = hd.as.sym;
+                if (strcmp(s, "$quote") == 0) return v_car(args);
+                if (strcmp(s, "$if") == 0) {
+                    Val c = rt_eval(env, v_car(args));
+                    if (v_truthy(c)) return rt_eval(env, v_car(v_cdr(args)));
+                    return rt_eval(env, v_car(v_cdr(v_cdr(args))));
+                }
+                if (strcmp(s, "$begin") == 0) {
+                    Val res = v_nil();
+                    Val cur = args;
+                    while (cur.tag == T_PAIR) {
+                        res = rt_eval(env, cur.as.pair->head);
+                        cur = cur.as.pair->tail;
+                    }
+                    return res;
+                }
+                if (strcmp(s, "$define!") == 0) {
+                    Val lhs = v_car(args);
+                    Val rhs = rt_eval(env, v_car(v_cdr(args)));
+                    return rt_bind_ptree(env, lhs, rhs);
+                }
+                if (strcmp(s, "$set!") == 0) {
+                    Val lhs = v_car(args);
+                    Val rhs = rt_eval(env, v_car(v_cdr(args)));
+                    return rt_env_set(env, lhs.as.sym, rhs);
+                }
+                if (strcmp(s, "$vau") == 0) {
+                    return v_vau(env, v_car(args), v_car(v_cdr(args)), v_car(v_cdr(v_cdr(args))));
+                }
+                if (strcmp(s, "env") == 0 && args.tag == T_NIL) {
+                    return v_env(env);
+                }
+            }
+            Val fn = rt_eval(env, hd);
+            return rt_apply_dyn(env, fn, args);
+        }
+    }
+    return v_nil();
 }
 
 /* Equality */
 static int v_eq(Val a, Val b) {
+    if ((a.tag == T_INT || a.tag == T_BIGINT) && (b.tag == T_INT || b.tag == T_BIGINT)) {
+        if (a.tag == T_INT && b.tag == T_INT) return a.as.i == b.as.i;
+        mpz_t za, zb;
+        v_to_mpz(a, za);
+        v_to_mpz(b, zb);
+        int eq = (mpz_cmp(za, zb) == 0);
+        mpz_clear(za);
+        mpz_clear(zb);
+        return eq;
+    }
     if (a.tag != b.tag) return 0;
     switch (a.tag) {
         case T_NIL: return 1;
-        case T_INT: return a.as.i == b.as.i;
         case T_BOOL: return a.as.b == b.as.b;
         case T_CHAR: return a.as.c == b.as.c;
         case T_SYM: return a.as.sym == b.as.sym;
         case T_REF: return a.as.ref == b.as.ref;
+        case T_VEC: return a.as.vec == b.as.vec;
+        case T_DICT: return a.as.dict == b.as.dict;
         case T_PAIR: return v_eq(a.as.pair->head, b.as.pair->head) && v_eq(a.as.pair->tail, b.as.pair->tail);
         default: return 0;
     }
@@ -302,11 +573,25 @@ static void v_render(StrBuf *sb, Val v) {
     switch (v.tag) {
         case T_NIL: sb_puts(sb, "()"); break;
         case T_INT: snprintf(tmp, sizeof(tmp), "%lld", (long long)v.as.i); sb_puts(sb, tmp); break;
+        case T_BIGINT: {
+            char *s = mpz_get_str(NULL, 10, v.as.big->z);
+            sb_puts(sb, s);
+#ifndef OPUS_USE_GC
+            free(s);
+#endif
+            break;
+        }
         case T_BOOL: sb_puts(sb, v.as.b ? "true" : "false"); break;
         case T_CHAR: sb_putc(sb, (char)v.as.c); break;
         case T_SYM: sb_puts(sb, v.as.sym); break;
-        case T_CLOSURE: sb_puts(sb, "#<operative>"); break;
+        case T_CLOSURE: case T_VAU: sb_puts(sb, "#<operative>"); break;
+        case T_ENV: sb_puts(sb, "#<env>"); break;
         case T_REF: sb_puts(sb, "#<ref>"); break;
+        case T_VEC: sb_puts(sb, "#<vec>"); break;
+        case T_DICT: sb_puts(sb, "#<dict>"); break;
+        case T_THREAD: sb_puts(sb, "#<thread>"); break;
+        case T_CHAN: sb_puts(sb, "#<chan>"); break;
+        case T_MVAR: sb_puts(sb, "#<mvar>"); break;
         case T_PAIR:
             if (v_is_str(v)) {
                 char *s = v_to_cstr(v);
@@ -335,29 +620,121 @@ static void v_render(StrBuf *sb, Val v) {
 static int rt_argc = 0;
 static char **rt_argv = NULL;
 
-/* Built-in primitives */
-static Val p_add(Env *e, Val a) { (void)e; return v_int(v_car(a).as.i + v_car(v_cdr(a)).as.i); }
-static Val p_sub(Env *e, Val a) { (void)e; return v_int(v_car(a).as.i - v_car(v_cdr(a)).as.i); }
-static Val p_mul(Env *e, Val a) { (void)e; return v_int(v_car(a).as.i * v_car(v_cdr(a)).as.i); }
+/* Arbitrary-precision arithmetic with int64 fast path */
+static Val p_add(Env *e, Val a) {
+    (void)e;
+    Val x = v_car(a), y = v_car(v_cdr(a));
+    if (x.tag == T_INT && y.tag == T_INT) {
+        int64_t r;
+        if (!__builtin_add_overflow(x.as.i, y.as.i, &r)) return v_int(r);
+    }
+    mpz_t zx, zy, zr;
+    v_to_mpz(x, zx); v_to_mpz(y, zy); mpz_init(zr);
+    mpz_add(zr, zx, zy);
+    Val out = v_big_from_mpz(zr);
+    mpz_clear(zx); mpz_clear(zy); mpz_clear(zr);
+    return out;
+}
+
+static Val p_sub(Env *e, Val a) {
+    (void)e;
+    Val x = v_car(a), y = v_car(v_cdr(a));
+    if (x.tag == T_INT && y.tag == T_INT) {
+        int64_t r;
+        if (!__builtin_sub_overflow(x.as.i, y.as.i, &r)) return v_int(r);
+    }
+    mpz_t zx, zy, zr;
+    v_to_mpz(x, zx); v_to_mpz(y, zy); mpz_init(zr);
+    mpz_sub(zr, zx, zy);
+    Val out = v_big_from_mpz(zr);
+    mpz_clear(zx); mpz_clear(zy); mpz_clear(zr);
+    return out;
+}
+
+static Val p_mul(Env *e, Val a) {
+    (void)e;
+    Val x = v_car(a), y = v_car(v_cdr(a));
+    if (x.tag == T_INT && y.tag == T_INT) {
+        int64_t r;
+        if (!__builtin_mul_overflow(x.as.i, y.as.i, &r)) return v_int(r);
+    }
+    mpz_t zx, zy, zr;
+    v_to_mpz(x, zx); v_to_mpz(y, zy); mpz_init(zr);
+    mpz_mul(zr, zx, zy);
+    Val out = v_big_from_mpz(zr);
+    mpz_clear(zx); mpz_clear(zy); mpz_clear(zr);
+    return out;
+}
+
 static Val p_div(Env *e, Val a) {
     (void)e;
-    int64_t x = v_car(a).as.i, y = v_car(v_cdr(a)).as.i;
-    if (y == 0) rt_die("divide by zero");
-    return v_int(x / y);
+    Val x = v_car(a), y = v_car(v_cdr(a));
+    if (x.tag == T_INT && y.tag == T_INT) {
+        if (y.as.i == 0) rt_die("divide by zero");
+        if (!(x.as.i == INT64_MIN && y.as.i == -1)) return v_int(x.as.i / y.as.i);
+    }
+    mpz_t zx, zy, zr;
+    v_to_mpz(x, zx); v_to_mpz(y, zy);
+    if (mpz_sgn(zy) == 0) { mpz_clear(zx); mpz_clear(zy); rt_die("divide by zero"); }
+    mpz_init(zr);
+    mpz_tdiv_q(zr, zx, zy);
+    Val out = v_big_from_mpz(zr);
+    mpz_clear(zx); mpz_clear(zy); mpz_clear(zr);
+    return out;
 }
+
 static Val p_mod(Env *e, Val a) {
     (void)e;
-    int64_t x = v_car(a).as.i, y = v_car(v_cdr(a)).as.i;
-    return v_int(x % y);
+    Val x = v_car(a), y = v_car(v_cdr(a));
+    if (x.tag == T_INT && y.tag == T_INT) {
+        if (y.as.i == 0) rt_die("divide by zero");
+        if (!(x.as.i == INT64_MIN && y.as.i == -1)) return v_int(x.as.i % y.as.i);
+    }
+    mpz_t zx, zy, zr;
+    v_to_mpz(x, zx); v_to_mpz(y, zy);
+    if (mpz_sgn(zy) == 0) { mpz_clear(zx); mpz_clear(zy); rt_die("divide by zero"); }
+    mpz_init(zr);
+    mpz_tdiv_r(zr, zx, zy);
+    Val out = v_big_from_mpz(zr);
+    mpz_clear(zx); mpz_clear(zy); mpz_clear(zr);
+    return out;
 }
-static Val p_neg(Env *e, Val a) { (void)e; return v_int(-v_car(a).as.i); }
+
+static Val p_neg(Env *e, Val a) {
+    (void)e;
+    Val x = v_car(a);
+    if (x.tag == T_INT && x.as.i != INT64_MIN) return v_int(-x.as.i);
+    mpz_t zx;
+    v_to_mpz(x, zx);
+    mpz_neg(zx, zx);
+    Val out = v_big_from_mpz(zx);
+    mpz_clear(zx);
+    return out;
+}
+
+static int v_cmp_num(Val x, Val y) {
+    if (x.tag == T_INT && y.tag == T_INT) {
+        return (x.as.i > y.as.i) - (x.as.i < y.as.i);
+    }
+    mpz_t zx, zy;
+    v_to_mpz(x, zx); v_to_mpz(y, zy);
+    int c = mpz_cmp(zx, zy);
+    mpz_clear(zx); mpz_clear(zy);
+    return c;
+}
+
 static Val p_eq(Env *e, Val a) { (void)e; return v_bool(v_eq(v_car(a), v_car(v_cdr(a)))); }
 static Val p_neq(Env *e, Val a) { (void)e; return v_bool(!v_eq(v_car(a), v_car(v_cdr(a)))); }
-static Val p_lt(Env *e, Val a) { (void)e; return v_bool(v_car(a).as.i < v_car(v_cdr(a)).as.i); }
-static Val p_le(Env *e, Val a) { (void)e; return v_bool(v_car(a).as.i <= v_car(v_cdr(a)).as.i); }
-static Val p_gt(Env *e, Val a) { (void)e; return v_bool(v_car(a).as.i > v_car(v_cdr(a)).as.i); }
-static Val p_ge(Env *e, Val a) { (void)e; return v_bool(v_car(a).as.i >= v_car(v_cdr(a)).as.i); }
+static Val p_lt(Env *e, Val a) { (void)e; return v_bool(v_cmp_num(v_car(a), v_car(v_cdr(a))) < 0); }
+static Val p_le(Env *e, Val a) { (void)e; return v_bool(v_cmp_num(v_car(a), v_car(v_cdr(a))) <= 0); }
+static Val p_gt(Env *e, Val a) { (void)e; return v_bool(v_cmp_num(v_car(a), v_car(v_cdr(a))) > 0); }
+static Val p_ge(Env *e, Val a) { (void)e; return v_bool(v_cmp_num(v_car(a), v_car(v_cdr(a))) >= 0); }
 static Val p_not(Env *e, Val a) { (void)e; return v_bool(!v_truthy(v_car(a))); }
+static Val p_abs(Env *e, Val a) { Val x = v_car(a); return v_cmp_num(x, v_int(0)) < 0 ? p_neg(e, a) : x; }
+static Val p_min(Env *e, Val a) { (void)e; Val x = v_car(a), y = v_car(v_cdr(a)); return v_cmp_num(x, y) < 0 ? x : y; }
+static Val p_max(Env *e, Val a) { (void)e; Val x = v_car(a), y = v_car(v_cdr(a)); return v_cmp_num(x, y) > 0 ? x : y; }
+static Val p_even(Env *e, Val a) { Val m = p_mod(e, v_cons(v_car(a), v_cons(v_int(2), v_nil()))); return v_bool(v_eq(m, v_int(0))); }
+static Val p_odd(Env *e, Val a) { Val m = p_mod(e, v_cons(v_car(a), v_cons(v_int(2), v_nil()))); return v_bool(!v_eq(m, v_int(0))); }
 
 static Val p_cons(Env *e, Val a) { (void)e; return v_cons(v_car(a), v_car(v_cdr(a))); }
 static Val p_car(Env *e, Val a) { (void)e; return v_car(v_car(a)); }
@@ -369,13 +746,37 @@ static Val p_list(Env *e, Val a) { (void)e; return a; }
 
 static Val p_pairq(Env *e, Val a) { (void)e; return v_bool(v_car(a).tag == T_PAIR); }
 static Val p_symq(Env *e, Val a) { (void)e; return v_bool(v_car(a).tag == T_SYM); }
-static Val p_intq(Env *e, Val a) { (void)e; return v_bool(v_car(a).tag == T_INT); }
+static Val p_intq(Env *e, Val a) { (void)e; Val v = v_car(a); return v_bool(v.tag == T_INT || v.tag == T_BIGINT); }
 static Val p_charq(Env *e, Val a) { (void)e; return v_bool(v_car(a).tag == T_CHAR); }
 static Val p_boolq(Env *e, Val a) { (void)e; return v_bool(v_car(a).tag == T_BOOL); }
 static Val p_sym2str(Env *e, Val a) { (void)e; return v_str(v_car(a).as.sym); }
 static Val p_str2sym(Env *e, Val a) { (void)e; char *s = v_to_cstr(v_car(a)); Val r = v_sym(s); free(s); return r; }
 static Val p_char2int(Env *e, Val a) { (void)e; return v_int(v_car(a).as.c); }
 static Val p_int2char(Env *e, Val a) { (void)e; return v_char((int32_t)v_car(a).as.i); }
+
+static Val p_wrap_trampoline(Env *clos_env, Val args) {
+    Val op = rt_env_get(clos_env, "__wrapped_op");
+    if (op.tag == T_VAU) {
+        VauBox *vb = op.as.vau;
+        Env *call_env = rt_env_new(vb->static_env);
+        rt_bind_ptree(call_env, vb->params, args);
+        return rt_eval(call_env, vb->body);
+    }
+    return rt_call(op, args);
+}
+
+static Val p_wrap(Env *e, Val a) {
+    Env *ce = rt_env_new(e);
+    rt_env_define(ce, "__wrapped_op", v_car(a));
+    return v_clos(p_wrap_trampoline, ce);
+}
+
+static Val p_child(Env *e, Val a) {
+    (void)e;
+    Val p = v_car(a);
+    if (p.tag != T_ENV) rt_die("child expects an environment");
+    return v_env(rt_env_new(p.as.env));
+}
 
 static Val p_reverse(Env *e, Val a) {
     (void)e;
@@ -393,6 +794,14 @@ static Val p_length(Env *e, Val a) {
     Val lst = v_car(a);
     while (lst.tag == T_PAIR) { n++; lst = lst.as.pair->tail; }
     return v_int(n);
+}
+
+static Val p_nth(Env *e, Val a) {
+    (void)e;
+    Val lst = v_car(a);
+    int64_t n = v_car(v_cdr(a)).as.i;
+    while (n > 0 && lst.tag == T_PAIR) { lst = lst.as.pair->tail; n--; }
+    return v_car(lst);
 }
 
 static Val p_append(Env *e, Val a) {
@@ -415,6 +824,98 @@ static Val p_map(Env *e, Val a) {
     Val acc = v_nil();
     while (rev.tag == T_PAIR) { acc = v_cons(rev.as.pair->head, acc); rev = rev.as.pair->tail; }
     return acc;
+}
+
+static Val p_filter(Env *e, Val a) {
+    (void)e;
+    Val pred = v_car(a), lst = v_car(v_cdr(a)), rev = v_nil();
+    while (lst.tag == T_PAIR) {
+        if (v_truthy(rt_call(pred, v_cons(lst.as.pair->head, v_nil())))) {
+            rev = v_cons(lst.as.pair->head, rev);
+        }
+        lst = lst.as.pair->tail;
+    }
+    Val acc = v_nil();
+    while (rev.tag == T_PAIR) { acc = v_cons(rev.as.pair->head, acc); rev = rev.as.pair->tail; }
+    return acc;
+}
+
+static Val p_foldl(Env *e, Val a) {
+    (void)e;
+    Val fn = v_car(a), acc = v_car(v_cdr(a)), lst = v_car(v_cdr(v_cdr(a)));
+    while (lst.tag == T_PAIR) {
+        acc = rt_call(fn, v_cons(acc, v_cons(lst.as.pair->head, v_nil())));
+        lst = lst.as.pair->tail;
+    }
+    return acc;
+}
+
+static Val p_foldr(Env *e, Val a) {
+    Val fn = v_car(a), acc = v_car(v_cdr(a)), lst = p_reverse(e, v_cons(v_car(v_cdr(v_cdr(a))), v_nil()));
+    while (lst.tag == T_PAIR) {
+        acc = rt_call(fn, v_cons(lst.as.pair->head, v_cons(acc, v_nil())));
+        lst = lst.as.pair->tail;
+    }
+    return acc;
+}
+
+static Val p_range(Env *e, Val a) {
+    (void)e;
+    int64_t n = v_car(a).as.i;
+    Val acc = v_nil();
+    for (int64_t i = n - 1; i >= 0; i--) acc = v_cons(v_int(i), acc);
+    return acc;
+}
+
+static Val p_take(Env *e, Val a) {
+    (void)e;
+    int64_t n = v_car(a).as.i;
+    Val lst = v_car(v_cdr(a)), rev = v_nil();
+    while (n > 0 && lst.tag == T_PAIR) { rev = v_cons(lst.as.pair->head, rev); lst = lst.as.pair->tail; n--; }
+    Val acc = v_nil();
+    while (rev.tag == T_PAIR) { acc = v_cons(rev.as.pair->head, acc); rev = rev.as.pair->tail; }
+    return acc;
+}
+
+static Val p_drop(Env *e, Val a) {
+    (void)e;
+    int64_t n = v_car(a).as.i;
+    Val lst = v_car(v_cdr(a));
+    while (n > 0 && lst.tag == T_PAIR) { lst = lst.as.pair->tail; n--; }
+    return lst;
+}
+
+static Val p_zip(Env *e, Val a) {
+    (void)e;
+    Val xs = v_car(a), ys = v_car(v_cdr(a)), rev = v_nil();
+    while (xs.tag == T_PAIR && ys.tag == T_PAIR) {
+        rev = v_cons(v_cons(xs.as.pair->head, v_cons(ys.as.pair->head, v_nil())), rev);
+        xs = xs.as.pair->tail;
+        ys = ys.as.pair->tail;
+    }
+    Val acc = v_nil();
+    while (rev.tag == T_PAIR) { acc = v_cons(rev.as.pair->head, acc); rev = rev.as.pair->tail; }
+    return acc;
+}
+
+static Val p_any(Env *e, Val a) {
+    (void)e;
+    Val pred = v_car(a), lst = v_car(v_cdr(a));
+    while (lst.tag == T_PAIR) {
+        if (v_truthy(rt_call(pred, v_cons(lst.as.pair->head, v_nil())))) return v_bool(1);
+        lst = lst.as.pair->tail;
+    }
+    return v_bool(0);
+}
+
+static Val p_all(Env *e, Val a) {
+    (void)e;
+    Val pred = v_car(a), lst = v_car(v_cdr(a));
+    while (lst.tag == T_PAIR) {
+        if (!v_truthy(rt_call(pred, v_cons(lst.as.pair->head, v_nil())))) return v_bool(0);
+        lst = lst.as.pair->tail;
+    }
+    return v_bool(1);
 }
 
 static Val p_foreach(Env *e, Val a) {
@@ -457,11 +958,19 @@ static Val p_str_len(Env *e, Val a) { (void)e; return p_length(e, a); }
 static Val p_str2int(Env *e, Val a) {
     (void)e;
     char *s = v_to_cstr(v_car(a));
-    char *end = NULL;
-    long long val = strtoll(s, &end, 10);
-    int ok = (s[0] != '\0' && end && *end == '\0');
+    if (s[0] == '\0') { free(s); return v_bool(0); }
+    size_t i = (s[0] == '-' || s[0] == '+') ? 1 : 0;
+    if (s[i] == '\0') { free(s); return v_bool(0); }
+    for (; s[i]; i++) {
+        if (s[i] < '0' || s[i] > '9') { free(s); return v_bool(0); }
+    }
+    mpz_t z;
+    mpz_init(z);
+    mpz_set_str(z, s, 10);
     free(s);
-    return ok ? v_int((int64_t)val) : v_bool(0);
+    Val r = v_big_from_mpz(z);
+    mpz_clear(z);
+    return r;
 }
 
 static Val p_display(Env *e, Val a) {
@@ -494,13 +1003,254 @@ static Val p_atomic_add(Env *e, Val a) {
     return v_int(next);
 }
 
+/* Native O(1) mutable vectors */
+static Val p_vec_new(Env *e, Val a) {
+    (void)e;
+    int64_t n = v_car(a).as.i;
+    Val init = v_car(v_cdr(a));
+    if (n < 0) rt_die("vec!: negative length");
+    VecBox *vb = (VecBox *)RT_ALLOC(sizeof(VecBox));
+    vb->len = (size_t)n;
+    vb->data = (Val *)RT_ALLOC(sizeof(Val) * (vb->len > 0 ? vb->len : 1));
+    for (size_t i = 0; i < vb->len; i++) vb->data[i] = init;
+    Val v; v.tag = T_VEC; v.as.vec = vb; return v;
+}
+
+static Val p_list2vec(Env *e, Val a) {
+    Val lst = v_car(a);
+    int64_t n = p_length(e, a).as.i;
+    VecBox *vb = (VecBox *)RT_ALLOC(sizeof(VecBox));
+    vb->len = (size_t)n;
+    vb->data = (Val *)RT_ALLOC(sizeof(Val) * (vb->len > 0 ? vb->len : 1));
+    for (size_t i = 0; i < vb->len; i++) {
+        vb->data[i] = lst.as.pair->head;
+        lst = lst.as.pair->tail;
+    }
+    Val v; v.tag = T_VEC; v.as.vec = vb; return v;
+}
+
+static Val p_vec_get(Env *e, Val a) {
+    (void)e;
+    VecBox *vb = v_car(a).as.vec;
+    int64_t idx = v_car(v_cdr(a)).as.i;
+    if (idx < 0 || (size_t)idx >= vb->len) rt_die("vec-get!: index out of bounds");
+    return vb->data[idx];
+}
+
+static Val p_vec_set(Env *e, Val a) {
+    (void)e;
+    VecBox *vb = v_car(a).as.vec;
+    int64_t idx = v_car(v_cdr(a)).as.i;
+    Val val = v_car(v_cdr(v_cdr(a)));
+    if (idx < 0 || (size_t)idx >= vb->len) rt_die("vec-set!: index out of bounds");
+    vb->data[idx] = val;
+    return val;
+}
+
+static Val p_vec_len(Env *e, Val a) { (void)e; return v_int((int64_t)v_car(a).as.vec->len); }
+
+static Val p_vec2list(Env *e, Val a) {
+    (void)e;
+    VecBox *vb = v_car(a).as.vec;
+    Val acc = v_nil();
+    for (size_t i = vb->len; i > 0; i--) acc = v_cons(vb->data[i - 1], acc);
+    return acc;
+}
+
+/* Native thread-safe dictionaries */
+static Val p_dict_new(Env *e, Val a) {
+    (void)e; (void)a;
+    DictBox *db = (DictBox *)RT_ALLOC(sizeof(DictBox));
+    pthread_mutex_init(&db->mu, NULL);
+    db->head = NULL;
+    db->len = 0;
+    Val v; v.tag = T_DICT; v.as.dict = db; return v;
+}
+
+static Val p_dict_get(Env *e, Val a) {
+    (void)e;
+    DictBox *db = v_car(a).as.dict;
+    Val key = v_car(v_cdr(a));
+    pthread_mutex_lock(&db->mu);
+    for (DictEntry *cur = db->head; cur; cur = cur->next) {
+        if (v_eq(cur->key, key)) {
+            Val r = cur->val;
+            pthread_mutex_unlock(&db->mu);
+            return r;
+        }
+    }
+    pthread_mutex_unlock(&db->mu);
+    return v_nil();
+}
+
+static Val p_dict_has(Env *e, Val a) {
+    (void)e;
+    DictBox *db = v_car(a).as.dict;
+    Val key = v_car(v_cdr(a));
+    pthread_mutex_lock(&db->mu);
+    for (DictEntry *cur = db->head; cur; cur = cur->next) {
+        if (v_eq(cur->key, key)) { pthread_mutex_unlock(&db->mu); return v_bool(1); }
+    }
+    pthread_mutex_unlock(&db->mu);
+    return v_bool(0);
+}
+
+static Val p_dict_set(Env *e, Val a) {
+    (void)e;
+    DictBox *db = v_car(a).as.dict;
+    Val key = v_car(v_cdr(a)), val = v_car(v_cdr(v_cdr(a)));
+    pthread_mutex_lock(&db->mu);
+    for (DictEntry *cur = db->head; cur; cur = cur->next) {
+        if (v_eq(cur->key, key)) { cur->val = val; pthread_mutex_unlock(&db->mu); return val; }
+    }
+    DictEntry *de = (DictEntry *)RT_ALLOC(sizeof(DictEntry));
+    de->key = key; de->val = val; de->next = db->head;
+    db->head = de; db->len++;
+    pthread_mutex_unlock(&db->mu);
+    return val;
+}
+
+static Val p_dict_del(Env *e, Val a) {
+    (void)e;
+    DictBox *db = v_car(a).as.dict;
+    Val key = v_car(v_cdr(a));
+    pthread_mutex_lock(&db->mu);
+    DictEntry **pp = &db->head;
+    while (*pp) {
+        if (v_eq((*pp)->key, key)) { *pp = (*pp)->next; db->len--; break; }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&db->mu);
+    return v_nil();
+}
+
+static Val p_dict_len(Env *e, Val a) {
+    (void)e;
+    DictBox *db = v_car(a).as.dict;
+    pthread_mutex_lock(&db->mu);
+    int64_t n = (int64_t)db->len;
+    pthread_mutex_unlock(&db->mu);
+    return v_int(n);
+}
+
+static Val p_dict_keys(Env *e, Val a) {
+    (void)e;
+    DictBox *db = v_car(a).as.dict;
+    pthread_mutex_lock(&db->mu);
+    Val acc = v_nil();
+    for (DictEntry *cur = db->head; cur; cur = cur->next) acc = v_cons(cur->key, acc);
+    pthread_mutex_unlock(&db->mu);
+    return acc;
+}
+
+/* Channels & MVars */
+static Val p_chan_new(Env *e, Val a) {
+    (void)e; (void)a;
+    ChanBox *cb = (ChanBox *)RT_ALLOC(sizeof(ChanBox));
+    pthread_mutex_init(&cb->mu, NULL);
+    pthread_cond_init(&cb->cv, NULL);
+    Val v; v.tag = T_CHAN; v.as.chan = cb; return v;
+}
+
+static Val p_send(Env *e, Val a) {
+    (void)e;
+    ChanBox *cb = v_car(a).as.chan;
+    Val val = v_car(v_cdr(a));
+    ChanNode *node = (ChanNode *)RT_ALLOC(sizeof(ChanNode));
+    node->val = val; node->next = NULL;
+    pthread_mutex_lock(&cb->mu);
+    if (cb->tail) cb->tail->next = node; else cb->head = node;
+    cb->tail = node;
+    pthread_cond_signal(&cb->cv);
+    pthread_mutex_unlock(&cb->mu);
+    return v_nil();
+}
+
+static Val p_recv(Env *e, Val a) {
+    (void)e;
+    ChanBox *cb = v_car(a).as.chan;
+    pthread_mutex_lock(&cb->mu);
+    while (!cb->head) pthread_cond_wait(&cb->cv, &cb->mu);
+    ChanNode *node = cb->head;
+    cb->head = node->next;
+    if (!cb->head) cb->tail = NULL;
+    Val r = node->val;
+    pthread_mutex_unlock(&cb->mu);
+    return r;
+}
+
+static Val p_mvar_new(Env *e, Val a) {
+    (void)e;
+    MVarBox *mv = (MVarBox *)RT_ALLOC(sizeof(MVarBox));
+    pthread_mutex_init(&mv->mu, NULL);
+    pthread_cond_init(&mv->cv_full, NULL);
+    pthread_cond_init(&mv->cv_empty, NULL);
+    mv->full = 1; mv->val = v_car(a);
+    Val v; v.tag = T_MVAR; v.as.mvar = mv; return v;
+}
+
+static Val p_mvar_empty(Env *e, Val a) {
+    (void)e; (void)a;
+    MVarBox *mv = (MVarBox *)RT_ALLOC(sizeof(MVarBox));
+    pthread_mutex_init(&mv->mu, NULL);
+    pthread_cond_init(&mv->cv_full, NULL);
+    pthread_cond_init(&mv->cv_empty, NULL);
+    mv->full = 0;
+    Val v; v.tag = T_MVAR; v.as.mvar = mv; return v;
+}
+
+static Val p_mvar_take(Env *e, Val a) {
+    (void)e;
+    MVarBox *mv = v_car(a).as.mvar;
+    pthread_mutex_lock(&mv->mu);
+    while (!mv->full) pthread_cond_wait(&mv->cv_full, &mv->mu);
+    Val r = mv->val; mv->full = 0;
+    pthread_cond_signal(&mv->cv_empty);
+    pthread_mutex_unlock(&mv->mu);
+    return r;
+}
+
+static Val p_try_take(Env *e, Val a) {
+    (void)e;
+    MVarBox *mv = v_car(a).as.mvar;
+    pthread_mutex_lock(&mv->mu);
+    if (!mv->full) { pthread_mutex_unlock(&mv->mu); return v_bool(0); }
+    Val r = mv->val; mv->full = 0;
+    pthread_cond_signal(&mv->cv_empty);
+    pthread_mutex_unlock(&mv->mu);
+    return r;
+}
+
+static Val p_put(Env *e, Val a) {
+    (void)e;
+    MVarBox *mv = v_car(a).as.mvar;
+    Val val = v_car(v_cdr(a));
+    pthread_mutex_lock(&mv->mu);
+    while (mv->full) pthread_cond_wait(&mv->cv_empty, &mv->mu);
+    mv->val = val; mv->full = 1;
+    pthread_cond_signal(&mv->cv_full);
+    pthread_mutex_unlock(&mv->mu);
+    return v_nil();
+}
+
+static Val p_sleep(Env *e, Val a) {
+    (void)e;
+    int64_t ms = v_car(a).as.i;
+    if (ms > 0) {
+        struct timespec ts;
+        ts.tv_sec = ms / 1000;
+        ts.tv_nsec = (ms % 1000) * 1000000L;
+        nanosleep(&ts, NULL);
+    }
+    return v_nil();
+}
+
 static Val p_str_starts_with(Env *e, Val a) {
     (void)e;
     char *pref = v_to_cstr(v_car(a));
     char *s = v_to_cstr(v_car(v_cdr(a)));
     int ok = strncmp(s, pref, strlen(pref)) == 0;
-    free(pref);
-    free(s);
+    free(pref); free(s);
     return v_bool(ok);
 }
 
@@ -516,27 +1266,18 @@ static Val p_str_split(Env *e, Val a) {
         char *cur = s;
         for (;;) {
             char *pos = strstr(cur, delim);
-            if (!pos) {
-                parts = v_cons(v_str(cur), parts);
-                break;
-            }
+            if (!pos) { parts = v_cons(v_str(cur), parts); break; }
             size_t len = (size_t)(pos - cur);
             char *seg = (char *)malloc(len + 1);
-            memcpy(seg, cur, len);
-            seg[len] = '\0';
+            memcpy(seg, cur, len); seg[len] = '\0';
             parts = v_cons(v_str(seg), parts);
             free(seg);
             cur = pos + dlen;
         }
     }
-    free(delim);
-    free(s);
-    /* reverse parts */
+    free(delim); free(s);
     Val rev = v_nil();
-    while (parts.tag == T_PAIR) {
-        rev = v_cons(parts.as.pair->head, rev);
-        parts = parts.as.pair->tail;
-    }
+    while (parts.tag == T_PAIR) { rev = v_cons(parts.as.pair->head, rev); parts = parts.as.pair->tail; }
     return rev;
 }
 
@@ -548,27 +1289,61 @@ static Val p_num_cpus(Env *e, Val a) {
 
 typedef struct {
     Val fn;
+    ThreadBox *tb;
 } SpawnArg;
 
 static void *rt_spawn_trampoline(void *p) {
     SpawnArg *sa = (SpawnArg *)p;
     Val fn = sa->fn;
-    free(sa);
-    rt_call(fn, v_nil());
+    ThreadBox *tb = sa->tb;
+    Val r = rt_call(fn, v_nil());
+    pthread_mutex_lock(&tb->mu);
+    tb->result = r;
+    tb->done = 1;
+    pthread_cond_broadcast(&tb->cv);
+    pthread_mutex_unlock(&tb->mu);
     return NULL;
 }
 
 static Val p_spawn(Env *e, Val a) {
     (void)e;
-    SpawnArg *sa = (SpawnArg *)malloc(sizeof(SpawnArg));
+    ThreadBox *tb = (ThreadBox *)RT_ALLOC(sizeof(ThreadBox));
+    pthread_mutex_init(&tb->mu, NULL);
+    pthread_cond_init(&tb->cv, NULL);
+    tb->done = 0;
+    SpawnArg *sa = (SpawnArg *)RT_ALLOC(sizeof(SpawnArg));
     sa->fn = v_car(a);
+    sa->tb = tb;
     pthread_t tid;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_create(&tid, &attr, rt_spawn_trampoline, sa);
     pthread_attr_destroy(&attr);
-    return v_nil();
+    Val v; v.tag = T_THREAD; v.as.thr = tb; return v;
+}
+
+typedef struct { Val fn; Val arg; } PMapArg;
+static Val p_pmap_worker(Env *e, Val a) {
+    (void)a;
+    return rt_call(rt_env_get(e, "__f"), v_cons(rt_env_get(e, "__x"), v_nil()));
+}
+static Val p_pmap(Env *e, Val a) {
+    Val fn = v_car(a), lst = v_car(v_cdr(a)), thr_rev = v_nil();
+    while (lst.tag == T_PAIR) {
+        Env *ce = rt_env_new(e);
+        rt_env_define(ce, "__f", fn);
+        rt_env_define(ce, "__x", lst.as.pair->head);
+        Val t = p_spawn(e, v_cons(v_clos(p_pmap_worker, ce), v_nil()));
+        thr_rev = v_cons(t, thr_rev);
+        lst = lst.as.pair->tail;
+    }
+    Val acc = v_nil();
+    while (thr_rev.tag == T_PAIR) {
+        acc = v_cons(rt_thread_join(thr_rev.as.pair->head.as.thr), acc);
+        thr_rev = thr_rev.as.pair->tail;
+    }
+    return acc;
 }
 
 static Val p_tcp_listen(Env *e, Val a) {
@@ -583,18 +1358,10 @@ static Val p_tcp_listen(Env *e, Val a) {
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)port);
-    if (inet_pton(AF_INET, host, &addr.sin_addr) <= 0) {
-        addr.sin_addr.s_addr = INADDR_ANY;
-    }
+    if (inet_pton(AF_INET, host, &addr.sin_addr) <= 0) addr.sin_addr.s_addr = INADDR_ANY;
     free(host);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        close(fd);
-        rt_die("tcp-listen!: bind failed");
-    }
-    if (listen(fd, 1024) < 0) {
-        close(fd);
-        rt_die("tcp-listen!: listen failed");
-    }
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { close(fd); rt_die("tcp-listen!: bind failed"); }
+    if (listen(fd, 1024) < 0) { close(fd); rt_die("tcp-listen!: listen failed"); }
     return v_int(fd);
 }
 
@@ -612,10 +1379,7 @@ static Val p_tcp_recv(Env *e, Val a) {
     size_t maxn = (size_t)v_car(v_cdr(a)).as.i;
     char *buf = (char *)malloc(maxn + 1);
     ssize_t n = recv(fd, buf, maxn, 0);
-    if (n <= 0) {
-        free(buf);
-        return v_nil();
-    }
+    if (n <= 0) { free(buf); return v_nil(); }
     buf[n] = '\0';
     Val res = v_str(buf);
     free(buf);
@@ -626,8 +1390,7 @@ static Val p_tcp_send(Env *e, Val a) {
     (void)e;
     int fd = (int)v_car(a).as.i;
     char *data = v_to_cstr(v_car(v_cdr(a)));
-    size_t len = strlen(data);
-    size_t sent = 0;
+    size_t len = strlen(data), sent = 0;
     while (sent < len) {
         ssize_t n = send(fd, data + sent, len - sent, MSG_NOSIGNAL);
         if (n <= 0) break;
@@ -637,10 +1400,14 @@ static Val p_tcp_send(Env *e, Val a) {
     return v_int((int64_t)sent);
 }
 
-static Val p_tcp_close(Env *e, Val a) {
+static Val p_tcp_close(Env *e, Val a) { (void)e; close((int)v_car(a).as.i); return v_nil(); }
+
+static Val p_getenv(Env *e, Val a) {
     (void)e;
-    close((int)v_car(a).as.i);
-    return v_nil();
+    char *k = v_to_cstr(v_car(a));
+    const char *v = getenv(k);
+    free(k);
+    return v ? v_str(v) : v_bool(0);
 }
 
 static Val p_read_file(Env *e, Val a) {
@@ -654,10 +1421,8 @@ static Val p_read_file(Env *e, Val a) {
     char *buf = (char *)malloc((size_t)sz + 1);
     size_t got = fread(buf, 1, (size_t)sz, f);
     buf[got] = '\0';
-    fclose(f);
-    free(path);
-    Val r = v_str(buf);
-    free(buf);
+    fclose(f); free(path);
+    Val r = v_str(buf); free(buf);
     return r;
 }
 
@@ -668,9 +1433,7 @@ static Val p_write_file(Env *e, Val a) {
     FILE *f = fopen(path, "wb");
     if (!f) { fprintf(stderr, "RuntimeError: cannot write %s\n", path); exit(1); }
     fwrite(content, 1, strlen(content), f);
-    fclose(f);
-    free(path);
-    free(content);
+    fclose(f); free(path); free(content);
     return v_nil();
 }
 
@@ -686,9 +1449,7 @@ static Val p_exec(Env *e, Val a) {
 static Val p_cli_args(Env *e, Val a) {
     (void)e; (void)a;
     Val acc = v_nil();
-    for (int i = rt_argc - 1; i >= 1; i--) {
-        acc = v_cons(v_str(rt_argv[i]), acc);
-    }
+    for (int i = rt_argc - 1; i >= 1; i--) acc = v_cons(v_str(rt_argv[i]), acc);
     return acc;
 }
 
@@ -702,18 +1463,29 @@ static Val p_now_ms(Env *e, Val a) {
 }
 
 static Env *rt_init(int argc, char **argv) {
+#ifdef OPUS_USE_GC
+    GC_INIT();
+    mp_set_memory_functions(rt_gmp_alloc, rt_gmp_realloc, rt_gmp_free);
+#endif
     signal(SIGPIPE, SIG_IGN);
     rt_argc = argc;
     rt_argv = argv;
     Env *g = rt_env_new(NULL);
     rt_env_define(g, "true", v_bool(1));
     rt_env_define(g, "false", v_bool(0));
+    rt_env_define(g, "wrap", v_clos(p_wrap, g));
+    rt_env_define(g, "child", v_clos(p_child, g));
     rt_env_define(g, "+", v_clos(p_add, g));
     rt_env_define(g, "-", v_clos(p_sub, g));
     rt_env_define(g, "*", v_clos(p_mul, g));
     rt_env_define(g, "/", v_clos(p_div, g));
     rt_env_define(g, "mod", v_clos(p_mod, g));
     rt_env_define(g, "neg", v_clos(p_neg, g));
+    rt_env_define(g, "abs", v_clos(p_abs, g));
+    rt_env_define(g, "min", v_clos(p_min, g));
+    rt_env_define(g, "max", v_clos(p_max, g));
+    rt_env_define(g, "even?", v_clos(p_even, g));
+    rt_env_define(g, "odd?", v_clos(p_odd, g));
     rt_env_define(g, "=", v_clos(p_eq, g));
     rt_env_define(g, "!=", v_clos(p_neq, g));
     rt_env_define(g, "<", v_clos(p_lt, g));
@@ -740,9 +1512,20 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "int->char", v_clos(p_int2char, g));
     rt_env_define(g, "reverse", v_clos(p_reverse, g));
     rt_env_define(g, "length", v_clos(p_length, g));
+    rt_env_define(g, "nth", v_clos(p_nth, g));
     rt_env_define(g, "append", v_clos(p_append, g));
     rt_env_define(g, "map", v_clos(p_map, g));
+    rt_env_define(g, "filter", v_clos(p_filter, g));
+    rt_env_define(g, "foldl", v_clos(p_foldl, g));
+    rt_env_define(g, "foldr", v_clos(p_foldr, g));
+    rt_env_define(g, "range", v_clos(p_range, g));
+    rt_env_define(g, "take", v_clos(p_take, g));
+    rt_env_define(g, "drop", v_clos(p_drop, g));
+    rt_env_define(g, "zip", v_clos(p_zip, g));
+    rt_env_define(g, "any?", v_clos(p_any, g));
+    rt_env_define(g, "all?", v_clos(p_all, g));
     rt_env_define(g, "for-each!", v_clos(p_foreach, g));
+    rt_env_define(g, "pmap", v_clos(p_pmap, g));
     rt_env_define(g, "show", v_clos(p_show, g));
     rt_env_define(g, "string-append", v_clos(p_str_append, g));
     rt_env_define(g, "string-split", v_clos(p_str_split, g));
@@ -756,6 +1539,28 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "deref!", v_clos(p_deref, g));
     rt_env_define(g, "ref-set!", v_clos(p_refset, g));
     rt_env_define(g, "atomic-add!", v_clos(p_atomic_add, g));
+    rt_env_define(g, "vec!", v_clos(p_vec_new, g));
+    rt_env_define(g, "list->vec!", v_clos(p_list2vec, g));
+    rt_env_define(g, "vec-get!", v_clos(p_vec_get, g));
+    rt_env_define(g, "vec-set!", v_clos(p_vec_set, g));
+    rt_env_define(g, "vec-len", v_clos(p_vec_len, g));
+    rt_env_define(g, "vec->list!", v_clos(p_vec2list, g));
+    rt_env_define(g, "dict!", v_clos(p_dict_new, g));
+    rt_env_define(g, "dict-get!", v_clos(p_dict_get, g));
+    rt_env_define(g, "dict-has?!", v_clos(p_dict_has, g));
+    rt_env_define(g, "dict-set!", v_clos(p_dict_set, g));
+    rt_env_define(g, "dict-del!", v_clos(p_dict_del, g));
+    rt_env_define(g, "dict-len!", v_clos(p_dict_len, g));
+    rt_env_define(g, "dict-keys!", v_clos(p_dict_keys, g));
+    rt_env_define(g, "chan!", v_clos(p_chan_new, g));
+    rt_env_define(g, "send!", v_clos(p_send, g));
+    rt_env_define(g, "recv!", v_clos(p_recv, g));
+    rt_env_define(g, "mvar!", v_clos(p_mvar_new, g));
+    rt_env_define(g, "mvar-empty!", v_clos(p_mvar_empty, g));
+    rt_env_define(g, "take!", v_clos(p_mvar_take, g));
+    rt_env_define(g, "try-take!", v_clos(p_try_take, g));
+    rt_env_define(g, "put!", v_clos(p_put, g));
+    rt_env_define(g, "sleep!", v_clos(p_sleep, g));
     rt_env_define(g, "num-cpus!", v_clos(p_num_cpus, g));
     rt_env_define(g, "spawn!", v_clos(p_spawn, g));
     rt_env_define(g, "tcp-listen!", v_clos(p_tcp_listen, g));
@@ -763,6 +1568,7 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "tcp-recv!", v_clos(p_tcp_recv, g));
     rt_env_define(g, "tcp-send!", v_clos(p_tcp_send, g));
     rt_env_define(g, "tcp-close!", v_clos(p_tcp_close, g));
+    rt_env_define(g, "getenv!", v_clos(p_getenv, g));
     rt_env_define(g, "read-file!", v_clos(p_read_file, g));
     rt_env_define(g, "write-file!", v_clos(p_write_file, g));
     rt_env_define(g, "exec!", v_clos(p_exec, g));

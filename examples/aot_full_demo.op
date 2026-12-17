@@ -1,0 +1,57 @@
+;; Full AOT Showcase for `opus build`
+;; Tests: peval! $vau elimination, GMP BigInt, 100k-deep TCO, Boehm GC,
+;;        O(1) Vec, thread-safe Dict, Chan, MVar, callable Thread futures,
+;;        PTree destructuring, and runtime dynamic $vau / first-class (env) fallback!
+
+($begin
+  ;; 1. Arbitrary-precision BigInt + True TCO (100k deep, O(1) stack!)
+  ($defn! fib-iter (n a b)
+    ($if (= n 0) a (fib-iter (- n 1) b (+ a b))))
+  ($defn! sum-tco (n acc)
+    ($if (= n 0) acc (sum-tco (- n 1) (+ acc n))))
+
+  (displayln! (string-append "1. BigInt fib(200)  = " (show (fib-iter 200 0 1))))
+  (displayln! (string-append "2. TCO sum(100000)  = " (show (sum-tco 100000 0))))
+
+  ;; 2. O(1) Native Vector + Thread-safe Dict
+  ($define! v (vec! 5 0))
+  (vec-set! v 0 10)
+  (vec-set! v 4 99)
+  ($define! d (dict!))
+  (dict-set! d "lang" "Opus")
+  (dict-set! d "year" 2026)
+  (displayln! (string-append "3. Vec & Dict       = "
+                             (show (vec-get! v 0)) "," (show (vec-get! v 4)) " | "
+                             (dict-get! d "lang") ":" (show (dict-get! d "year"))
+                             " (len=" (show (dict-len! d)) ")"))
+
+  ;; 3. Concurrency: callable idempotent Thread future + Chan + MVar
+  ($define! ch (chan!))
+  ($define! mv (mvar-empty!))
+  ($define! fut
+    (spawn! ($lambda ()
+              ($begin
+                (send! ch "hello-from-thread")
+                (put! mv 42)
+                (fib-iter 100 0 1)))))
+  ($define! msg (recv! ch))
+  ($define! mv-val (take! mv))
+  ;; Calling (fut) twice tests idempotency!
+  ($define! r1 (fut))
+  ($define! r2 (fut))
+  (displayln! (string-append "4. Concurrency      = " msg ", mvar=" (show mv-val)
+                             ", future-idempotent=" (show (= r1 r2)) ", fib(100)=" (show r1)))
+
+  ;; 4. Kernel PTree recursive destructuring
+  ($define! ((a b) . rest) '((10 20) 30 40))
+  ($defn! add-pair ((x y)) (+ x y))
+  (displayln! (string-append "5. PTree destruct   = " (show (+ a b)) ", rest=" (show rest)
+                             ", add-pair=" (show (add-pair '(17 25)))))
+
+  ;; 5. Runtime dynamic $vau + first-class (env) fallback (survives peval! via IO-dependent symbol!)
+  ($define! secret-val 777)
+  ($define! $dyn-lookup
+    ($vau (env-var) caller-env
+      (caller-env (string->sym (or-default (getenv! (caller-env env-var)) "secret-val")))))
+  ($defn! or-default (x def) ($if x x def))
+  (displayln! (string-append "6. Dynamic $vau/env = " (show ($dyn-lookup "OPUS_NONEXISTENT_VAR")))))

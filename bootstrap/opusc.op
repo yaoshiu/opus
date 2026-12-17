@@ -156,10 +156,15 @@
               ($if (char? (car v)) (is-char-list? (cdr v)) false)
               false)))
 
+  ($defn! gen-int (d)
+    ($if ($and (<= d 9000000000000000000) (>= d -9000000000000000000))
+         (string-append "v_int(" (show d) "LL)")
+         (string-append "v_bigint_str(" (c-str-lit (show d)) ")")))
+
   ($defn! gen-datum (d)
     ($cond
       ((null? d) "v_nil()")
-      ((int? d)  (string-append "v_int(" (show d) "LL)"))
+      ((int? d)  (gen-int d))
       ((bool? d) ($if d "v_bool(1)" "v_bool(0)"))
       ((char? d) (string-append "v_char(" (show (char->int d)) ")"))
       ((sym? d)  (string-append "v_sym(" (c-str-lit (sym->string d)) ")"))
@@ -170,12 +175,18 @@
       (true "v_nil()")))
 
   ;; ============================================================
-  ;; 4. Macro Desugaring & Partial Folding + C Codegen
+  ;; 4. Macro Desugaring, TCO Lowering & C Codegen
   ;; ============================================================
 
   ($define! fn-counter (ref! 0))
   ($define! fn-protos  (ref! ()))
   ($define! fn-defs    (ref! ()))
+  ($define! dyn-vaus   (ref! ()))
+
+  ($defn! sym-in-list? (s xs)
+    ($if (null? xs)
+         false
+         ($if (= s (car xs)) true (sym-in-list? s (cdr xs)))))
 
   ($defn! fresh-fn-name ()
     ($let ((n (atomic-add! fn-counter 1)))
@@ -211,9 +222,12 @@
        ($let* ((p (car params))
                (rest (cdr params))
                (bind-head
-                 ($if (= p '_)
-                      ""
-                      (string-append "  rt_env_define(_env, " (c-str-lit (sym->string p)) ", v_car(" arg-var "));\n"))))
+                 ($cond
+                   ((= p '_) "")
+                   ((sym? p)
+                    (string-append "  rt_env_define(_env, " (c-str-lit (sym->string p)) ", v_car(" arg-var "));\n"))
+                   (true
+                    (string-append "  rt_bind_ptree(_env, " (gen-datum p) ", v_car(" arg-var "));\n")))))
          ($if (null? rest)
               bind-head
               (string-append bind-head
@@ -221,22 +235,84 @@
                              (gen-param-binds rest arg-var)))))
       (true "")))
 
-  ($defn! gen-lambda (params body)
+  ($defn! last-elem (xs)
+    ($if (null? (cdr xs)) (car xs) (last-elem (cdr xs))))
+
+  ($defn! has-self-tail? (self-name e)
+    ($if (not (pair? e))
+         false
+         ($let ((hd (car e))
+                (args (cdr e)))
+           ($cond
+             ((= hd self-name) true)
+             ((= hd '$if)
+              ($or (has-self-tail? self-name (cadr args))
+                   (has-self-tail? self-name (caddr args))))
+             ((= hd '$begin)
+              ($if (null? args) false (has-self-tail? self-name (last-elem args))))
+             ((= hd '$cond)
+              (has-self-tail? self-name (desugar-cond args)))
+             (true false)))))
+
+  ($defn! gen-tail-begin (self-name stmts)
+    ($if (null? stmts)
+         "  return v_nil();\n"
+         ($if (null? (cdr stmts))
+              (gen-tail-stmt self-name (car stmts))
+              (string-append "  (void)(" (gen-expr (car stmts)) ");\n"
+                             (gen-tail-begin self-name (cdr stmts))))))
+
+  ($defn! gen-tail-stmt (self-name e)
+    ($if (not (pair? e))
+         (string-append "  return " (gen-expr e) ";\n")
+         ($let ((hd (car e))
+                (args (cdr e)))
+           ($cond
+             ((= hd self-name)
+              (string-append "  _args = " (gen-args args) ";\n  continue;\n"))
+             ((= hd '$if)
+              (string-append "  if (v_truthy(" (gen-expr (car args)) ")) {\n"
+                             (gen-tail-stmt self-name (cadr args))
+                             "  } else {\n"
+                             (gen-tail-stmt self-name (caddr args))
+                             "  }\n"))
+             ((= hd '$begin)
+              (gen-tail-begin self-name args))
+             ((= hd '$cond)
+              (gen-tail-stmt self-name (desugar-cond args)))
+             (true
+              (string-append "  return " (gen-expr e) ";\n"))))))
+
+  ($defn! gen-lambda-named (self-name params body)
     ($let* ((fname (fresh-fn-name))
             (binds (gen-param-binds params "_args"))
-            (body-c (gen-expr body))
+            (use-tco ($and (sym? self-name) (has-self-tail? self-name body)))
             (proto (string-append "static Val " fname "(Env *_penv, Val _args);\n"))
-            (def (string-append
-                   "static Val " fname "(Env *_penv, Val _args) {\n"
-                   "  Env *_env = rt_env_new(_penv);\n"
-                   "  (void)_args;\n"
-                   binds
-                   "  return " body-c ";\n"
-                   "}\n\n")))
+            (def
+              ($if use-tco
+                   (string-append
+                     "static Val " fname "(Env *_penv, Val _args) {\n"
+                     "  for (;;) {\n"
+                     "  Env *_env = rt_env_new(_penv);\n"
+                     "  (void)_args;\n"
+                     binds
+                     (gen-tail-stmt self-name body)
+                     "  }\n"
+                     "}\n\n")
+                   (string-append
+                     "static Val " fname "(Env *_penv, Val _args) {\n"
+                     "  Env *_env = rt_env_new(_penv);\n"
+                     "  (void)_args;\n"
+                     binds
+                     "  return " (gen-expr body) ";\n"
+                     "}\n\n"))))
       ($begin
         (emit! fn-protos proto)
         (emit! fn-defs def)
         (string-append "v_clos(" fname ", _env)"))))
+
+  ($defn! gen-lambda (params body)
+    (gen-lambda-named false params body))
 
   ($defn! gen-args (args)
     ($if (null? args)
@@ -254,7 +330,7 @@
   ($defn! gen-expr (e)
     ($cond
       ((null? e) "v_nil()")
-      ((int? e)  (string-append "v_int(" (show e) "LL)"))
+      ((int? e)  (gen-int e))
       ((bool? e) ($if e "v_bool(1)" "v_bool(0)"))
       ((char? e) (string-append "v_char(" (show (char->int e)) ")"))
       ((sym? e)  (string-append "rt_env_get(_env, " (c-str-lit (sym->string e)) ")"))
@@ -276,12 +352,26 @@
            ((= hd '$define!)
             ($let ((lhs (car args))
                    (rhs (cadr args)))
-              ($if (= lhs '_)
-                   (string-append "({ (void)(" (gen-expr rhs) "); v_nil(); })")
-                   (string-append "rt_env_define(_env, " (c-str-lit (sym->string lhs)) ", " (gen-expr rhs) ")"))))
+              ($cond
+                ((= lhs '_)
+                 (string-append "({ (void)(" (gen-expr rhs) "); v_nil(); })"))
+                ((sym? lhs)
+                 ($if ($and (pair? rhs) (= (car rhs) '$vau))
+                      ($begin
+                        (ref-set! dyn-vaus (cons lhs (deref! dyn-vaus)))
+                        (string-append "rt_env_define(_env, " (c-str-lit (sym->string lhs)) ", " (gen-expr rhs) ")"))
+                      ($if ($and (pair? rhs) (= (car rhs) '$lambda))
+                           (string-append "rt_env_define(_env, " (c-str-lit (sym->string lhs)) ", "
+                                          (gen-lambda-named lhs (cadr rhs) (caddr rhs)) ")")
+                           (string-append "rt_env_define(_env, " (c-str-lit (sym->string lhs)) ", " (gen-expr rhs) ")"))))
+                (true
+                 (string-append "rt_bind_ptree(_env, " (gen-datum lhs) ", " (gen-expr rhs) ")")))))
 
            ((= hd '$set!)
             (string-append "rt_env_set(_env, " (c-str-lit (sym->string (car args))) ", " (gen-expr (cadr args)) ")"))
+
+           ((= hd '$vau)
+            (string-append "v_vau(_env, " (gen-datum (car args)) ", " (gen-datum (cadr args)) ", " (gen-datum (caddr args)) ")"))
 
            ((= hd '$lambda)
             (gen-lambda (car args) (cadr args)))
@@ -318,6 +408,12 @@
            ((= hd '$async!)
             (gen-expr (list 'spawn! (list '$lambda () (wrap-body args)))))
 
+           (($and (= hd 'env) (null? args))
+            "v_env(_env)")
+
+           (($and (sym? hd) (sym-in-list? hd (deref! dyn-vaus)))
+            (string-append "rt_apply_dyn(_env, rt_env_get(_env, " (c-str-lit (sym->string hd)) "), " (gen-datum args) ")"))
+
            (true
             (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")")))))
       (true "v_nil()")))
@@ -350,7 +446,7 @@
                    "}\n")))
          ($begin
            (write-file! out-c c-code)
-           ($let ((rc (car (exec! (string-append "clang -O2 -pthread -Ibootstrap " out-c " -o " out-bin)))))
+           ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c " -o " out-bin " -lgc -lgmp")))))
              ($if (!= rc 0)
                   ($begin
                     (displayln! (string-append "clang failed with exit code " (show rc)))
