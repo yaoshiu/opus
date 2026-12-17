@@ -790,6 +790,27 @@ static inline Val rt_ge(Val x, Val y) {
 
 static inline Val rt_null(Val x) { return v_bool(x.tag == T_NIL); }
 static inline Val rt_not(Val x) { return v_bool(!v_truthy(x)); }
+
+/* Unboxed int64_t overflow-checked helpers (set *_ovf = 1 on overflow/div0 for seamless BigInt deopt) */
+static inline int64_t rt_uadd(int64_t a, int64_t b, int *ovf) {
+    int64_t r;
+    if (__builtin_expect(__builtin_add_overflow(a, b, &r), 0)) { *ovf = 1; return 0; }
+    return r;
+}
+static inline int64_t rt_usub(int64_t a, int64_t b, int *ovf) {
+    int64_t r;
+    if (__builtin_expect(__builtin_sub_overflow(a, b, &r), 0)) { *ovf = 1; return 0; }
+    return r;
+}
+static inline int64_t rt_umul(int64_t a, int64_t b, int *ovf) {
+    int64_t r;
+    if (__builtin_expect(__builtin_mul_overflow(a, b, &r), 0)) { *ovf = 1; return 0; }
+    return r;
+}
+static inline int64_t rt_udiv(int64_t a, int64_t b, int *ovf) {
+    if (__builtin_expect(b == 0 || (a == INT64_MIN && b == -1), 0)) { *ovf = 1; return 0; }
+    return a / b;
+}
 static Val p_abs(Env *e, Val a) { Val x = v_car(a); return v_cmp_num(x, v_int(0)) < 0 ? p_neg(e, a) : x; }
 static Val p_min(Env *e, Val a) { (void)e; Val x = v_car(a), y = v_car(v_cdr(a)); return v_cmp_num(x, y) < 0 ? x : y; }
 static Val p_max(Env *e, Val a) { (void)e; Val x = v_car(a), y = v_car(v_cdr(a)); return v_cmp_num(x, y) > 0 ? x : y; }

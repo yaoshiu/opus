@@ -389,6 +389,168 @@
              (true
               (string-append "  return " (gen-expr e) ";\n"))))))
 
+  ;; Unboxed int64_t specialization with overflow deopt to Val/GMP!
+  ($define! unboxed-fns (ref! ()))
+
+  ($defn! int-bin-op? (s)
+    ($if (sym-in-list? s (deref! redefined-syms))
+         false
+         ($or (= s '+) ($or (= s '-) ($or (= s '*) (= s '/))))))
+
+  ($defn! int-cmp-op? (s)
+    ($if (sym-in-list? s (deref! redefined-syms))
+         false
+         ($or (= s '=) ($or (= s '<) ($or (= s '<=) ($or (= s '>) (= s '>=)))))))
+
+  ($defn! int-cmp-c (s)
+    ($cond
+      ((= s '=) "==")
+      ((= s '<) "<")
+      ((= s '<=) "<=")
+      ((= s '>) ">")
+      ((= s '>=) ">=")
+      (true "==")))
+
+  ($defn! int-bin-c (s)
+    ($cond
+      ((= s '+) "rt_uadd")
+      ((= s '-) "rt_usub")
+      ((= s '*) "rt_umul")
+      ((= s '/) "rt_udiv")
+      (true "rt_uadd")))
+
+  ($defn! int-list? (self-name arity params xs)
+    ($if (null? xs)
+         true
+         ($if (pair? xs)
+              ($and (int-expr? self-name arity params (car xs))
+                    (int-list? self-name arity params (cdr xs)))
+              false)))
+
+  ($defn! int-cond? (self-name arity params e)
+    ($if (not (pair? e))
+         false
+         ($let ((hd (car e))
+                (args (cdr e)))
+           ($and (sym? hd)
+                 ($and (int-cmp-op? hd)
+                       ($and (= (length args) 2)
+                             ($and (int-expr? self-name arity params (car args))
+                                   (int-expr? self-name arity params (cadr args)))))))))
+
+  ($defn! int-expr? (self-name arity params e)
+    ($cond
+      ((int? e) ($and (<= e 9000000000000000000) (>= e -9000000000000000000)))
+      ((sym? e) (sym-in-list? e params))
+      ((pair? e)
+       ($let ((hd (car e))
+              (args (cdr e)))
+         ($cond
+           ((= hd '$if)
+            ($and (= (length args) 3)
+                  ($and (int-cond? self-name arity params (car args))
+                        ($and (int-expr? self-name arity params (cadr args))
+                              (int-expr? self-name arity params (caddr args))))))
+           (($and (sym? hd) ($and (int-bin-op? hd) (= (length args) 2)))
+            ($and (int-expr? self-name arity params (car args))
+                  (int-expr? self-name arity params (cadr args))))
+           (($and (sym? hd) ($and (= hd self-name) (= (length args) arity)))
+            (int-list? self-name arity params args))
+           (($and (sym? hd) (lookup-direct-fn hd (deref! unboxed-fns)))
+            ($let ((uf (lookup-direct-fn hd (deref! unboxed-fns))))
+              ($and (= (length args) (cadr uf))
+                    (int-list? self-name arity params args))))
+           (true false))))
+      (true false)))
+
+  ($defn! make-u-local-map (ps idx)
+    ($if (null? ps)
+         ()
+         (cons (cons (car ps) (string-append "_u_" (show idx)))
+               (make-u-local-map (cdr ps) (+ idx 1)))))
+
+  ($defn! gen-u-params (n idx)
+    ($if (= idx n)
+         "int *_ovf"
+         (string-append "int64_t _u_" (show idx) ", " (gen-u-params n (+ idx 1)))))
+
+  ($defn! gen-u-check (n idx)
+    ($if (= idx n)
+         "1"
+         (string-append "_l_" (show idx) ".tag == T_INT && " (gen-u-check n (+ idx 1)))))
+
+  ($defn! gen-u-call-from-d (n idx)
+    ($if (= idx n)
+         "&_ovf"
+         (string-append "_l_" (show idx) ".as.i, " (gen-u-call-from-d n (+ idx 1)))))
+
+  ($defn! gen-u-args (self-name uname umap args)
+    ($if (null? args)
+         "_ovf"
+         (string-append (gen-u-expr self-name uname umap (car args)) ", "
+                        (gen-u-args self-name uname umap (cdr args)))))
+
+  ($defn! gen-u-cond (self-name uname umap e)
+    (string-append "(" (gen-u-expr self-name uname umap (cadr e))
+                   " " (int-cmp-c (car e)) " "
+                   (gen-u-expr self-name uname umap (caddr e)) ")"))
+
+  ($defn! gen-u-expr (self-name uname umap e)
+    ($cond
+      ((int? e) (string-append (show e) "LL"))
+      ((sym? e) (lookup-assoc e umap))
+      ((pair? e)
+       ($let ((hd (car e))
+              (args (cdr e)))
+         ($cond
+           ((= hd '$if)
+            (string-append "(" (gen-u-cond self-name uname umap (car args))
+                           " ? (" (gen-u-expr self-name uname umap (cadr args))
+                           ") : (" (gen-u-expr self-name uname umap (caddr args)) "))"))
+           ((int-bin-op? hd)
+            (string-append (int-bin-c hd) "("
+                           (gen-u-expr self-name uname umap (car args)) ", "
+                           (gen-u-expr self-name uname umap (cadr args)) ", _ovf)"))
+           ((= hd self-name)
+            (string-append uname "(" (gen-u-args self-name uname umap args) ")"))
+           (true
+            ($let ((uf (lookup-direct-fn hd (deref! unboxed-fns))))
+              (string-append (car uf) "(" (gen-u-args self-name uname umap args) ")"))))))
+      (true "0LL")))
+
+  ($defn! gen-u-tco-temps (self-name uname umap args idx)
+    ($if (null? args)
+         ""
+         (string-append "  int64_t _ut_" (show idx) " = " (gen-u-expr self-name uname umap (car args)) ";\n"
+                        (gen-u-tco-temps self-name uname umap (cdr args) (+ idx 1)))))
+
+  ($defn! gen-u-tco-assigns (n idx)
+    ($if (= idx n)
+         ""
+         (string-append "  _u_" (show idx) " = _ut_" (show idx) ";\n"
+                        (gen-u-tco-assigns n (+ idx 1)))))
+
+  ($defn! gen-u-tail (self-name uname umap arity e)
+    ($if (not (pair? e))
+         (string-append "  return " (gen-u-expr self-name uname umap e) ";\n")
+         ($let ((hd (car e))
+                (args (cdr e)))
+           ($cond
+             ((= hd self-name)
+              (string-append "  {\n"
+                             (gen-u-tco-temps self-name uname umap args 0)
+                             "  if (__builtin_expect(*_ovf, 0)) return 0;\n"
+                             (gen-u-tco-assigns arity 0)
+                             "  continue;\n  }\n"))
+             ((= hd '$if)
+              (string-append "  if (" (gen-u-cond self-name uname umap (car args)) ") {\n"
+                             (gen-u-tail self-name uname umap arity (cadr args))
+                             "  } else {\n"
+                             (gen-u-tail self-name uname umap arity (caddr args))
+                             "  }\n"))
+             (true
+              (string-append "  return " (gen-u-expr self-name uname umap e) ";\n"))))))
+
   ($defn! gen-lambda-named (self-name params body top-level?)
     ($let* ((fname (fresh-fn-name))
             (fast? ($and (null? (deref! cur-locals))
@@ -397,24 +559,56 @@
             (use-tco ($and (sym? self-name) (has-self-tail? self-name body))))
       ($if fast?
            ($let* ((dname (string-append fname "_d"))
+                   (uname (string-append fname "_u"))
+                   (unboxed? ($and (> arity 0)
+                                   ($and (not (sym-in-list? self-name (deref! mutated-syms)))
+                                         (int-expr? self-name arity params body))))
                    (cparams (gen-c-params arity 0))
                    (proto (string-append
+                            ($if unboxed?
+                                 (string-append "static int64_t " uname "(" (gen-u-params arity 0) ");\n")
+                                 "")
                             "static Val " dname "(Env *_penv" cparams ");\n"
                             "static Val " fname "(Env *_penv, Val _args);\n")))
              ($begin
-               ;; Register direct-call entry BEFORE compiling body so recursive calls (e.g. tak/ack) use direct C calls!
+               ;; Register direct-call & unboxed entries BEFORE compiling body so recursive calls use fast paths!
                ($when ($and top-level? ($and (sym? self-name) (not (sym-in-list? self-name (deref! mutated-syms)))))
-                 (ref-set! direct-fns (cons (list self-name dname arity) (deref! direct-fns))))
+                 ($begin
+                   (ref-set! direct-fns (cons (list self-name dname arity) (deref! direct-fns)))
+                   ($when unboxed?
+                     (ref-set! unboxed-fns (cons (list self-name uname arity) (deref! unboxed-fns))))))
                (ref-set! cur-locals (make-local-map params 0))
-               ($let ((body-code
-                        ($if use-tco
-                             (string-append "  for (;;) {\n" (gen-tail-stmt self-name body true arity) "  }\n")
-                             (string-append "  return " (gen-expr body) ";\n"))))
+               ($let* ((u-def
+                         ($if unboxed?
+                              ($let ((umap (make-u-local-map params 0)))
+                                (string-append
+                                  "static int64_t " uname "(" (gen-u-params arity 0) ") {\n"
+                                  "  (void)_ovf;\n"
+                                  ($if use-tco
+                                       (string-append "  for (;;) {\n" (gen-u-tail self-name uname umap arity body) "  }\n")
+                                       (string-append "  return " (gen-u-expr self-name uname umap body) ";\n"))
+                                  "}\n"))
+                              ""))
+                       (u-guard
+                         ($if unboxed?
+                              (string-append
+                                "  if (__builtin_expect(" (gen-u-check arity 0) ", 1)) {\n"
+                                "    int _ovf = 0;\n"
+                                "    int64_t _ures = " uname "(" (gen-u-call-from-d arity 0) ");\n"
+                                "    if (__builtin_expect(!_ovf, 1)) return v_int(_ures);\n"
+                                "  }\n")
+                              ""))
+                       (body-code
+                         ($if use-tco
+                              (string-append "  for (;;) {\n" (gen-tail-stmt self-name body true arity) "  }\n")
+                              (string-append "  return " (gen-expr body) ";\n"))))
                  ($begin
                    (ref-set! cur-locals ())
                    ($let ((def (string-append
+                                 u-def
                                  "static Val " dname "(Env *_penv" cparams ") {\n"
                                  "  Env *_env = _penv; (void)_env;\n"
+                                 u-guard
                                  body-code
                                  "}\n"
                                  "static Val " fname "(Env *_penv, Val _args) {\n"
