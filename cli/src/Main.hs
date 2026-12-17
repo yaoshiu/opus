@@ -55,9 +55,13 @@ parseBuildArgs [] = Left "Usage: opus build <input.op> [-o <output>] [--keep-tem
 parseBuildArgs (inPath : rest) = go rest (defaultOut inPath) False
   where
     defaultOut p =
-      if ".op" `T.isSuffixOf` T.pack p
-        then T.unpack (T.dropEnd 3 (T.pack p))
-        else p ++ ".out"
+      let tp = T.pack p
+       in if ".opi" `T.isSuffixOf` tp
+            then T.unpack (T.dropEnd 4 tp)
+            else
+              if ".op" `T.isSuffixOf` tp
+                then T.unpack (T.dropEnd 3 tp)
+                else p ++ ".out"
     go [] out keep = Right (inPath, out, keep)
     go ("-o" : o : xs) _ keep = go xs o keep
     go ("--keep-temps" : xs) out _ = go xs out True

@@ -17,7 +17,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Void (Void)
 import Eval (eval, runEval)
-import Parser (single)
+import Parser (preprocessIndent, single)
 import PartialEval (partialEval)
 import Prim (primEnv)
 import SExpr (Env (..), SExpr (..), Sym (..), asString, displayError, emptyFrame, envFrame, frameInsert, intern)
@@ -61,9 +61,17 @@ initialEnvWith extraPrims = do
       globalFrame <- emptyFrame
       pure $ EnvChild stdlibEnv globalFrame
 
+maybeIndent :: String -> Text -> Text
+maybeIndent sourceName input =
+  let firstLine = T.strip (T.takeWhile (/= '\n') input)
+   in if ".opi" `T.isSuffixOf` T.pack sourceName || firstLine == ";!indent"
+        then preprocessIndent input
+        else input
+
 runLine :: Env -> String -> Text -> IO OpusResult
 runLine env sourceName input = do
-  case parse single sourceName input of
+  let src = maybeIndent sourceName input
+  case parse single sourceName src of
     Left err ->
       if isEOFError err
         then pure $ Incomplete
@@ -77,11 +85,12 @@ runLine env sourceName input = do
 -- | Parse Opus source, run tag-based partial evaluation, and render residual AST back to valid Opus source.
 pevalSource :: Env -> String -> Text -> IO (Either Text Text)
 pevalSource env sourceName input =
-  case parse single sourceName input of
-    Left err -> pure $ Left $ T.pack $ errorBundlePretty err
-    Right ast -> do
-      res <- partialEval env ast
-      pure $ Right (renderAst res)
+  let src = maybeIndent sourceName input
+   in case parse single sourceName src of
+        Left err -> pure $ Left $ T.pack $ errorBundlePretty err
+        Right ast -> do
+          res <- partialEval env ast
+          pure $ Right (renderAst res)
 
 renderAst :: SExpr -> Text
 renderAst SNil = "()"

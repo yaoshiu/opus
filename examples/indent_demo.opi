@@ -1,0 +1,45 @@
+; Strict indentation mode (.opi) demo — zero trailing closing parentheses!
+; Rule: every code line opens `(`, and dedenting closes `popped_levels` `)`s.
+; Standalone atomic values use `id x` -> `(id x)` -> `x`; 0-arg calls like `now-ms!` need no parens.
+
+$begin
+  $define! fib-iter
+    $lambda (n a b)
+      $if (= n 0)
+        id a
+        fib-iter (- n 1) b (+ a b)
+
+  $define! classify
+    $lambda (x)
+      $cond
+        (< x 0.0) "negative"
+        (= x 0.0) "zero"
+        else "positive"
+
+  $define! hypot
+    $lambda (a b)
+      sqrt
+        + (* a a) (* b b)
+
+  $define! t0
+    now-ms!
+  $define! f30
+    fib-iter 30 0 1
+  $define! h
+    hypot 3.0 4.0
+  $define! t1
+    now-ms!
+
+  $let
+    (msg "=== Opus Indentation Mode (.opi) ===")
+    $begin
+      displayln! msg
+      display! "fib(30)   = "
+      displayln! f30
+      display! "hypot 3,4 = "
+      displayln! h
+      display! "sign(-2.5)= "
+      displayln! (classify -2.5)
+      display! "elapsed   = "
+      display! (- t1 t0)
+      displayln! "ms"

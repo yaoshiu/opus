@@ -698,6 +698,7 @@
       ((= s 'cdr) "v_cdr")
       ((= s 'null?) "rt_null")
       ((= s 'not) "rt_not")
+      ((= s 'id) "rt_id")
       ((= s 'vec-len) "rt_vec_len")
       ((= s 'text) "rt_text_from")
       ((= s 'text-length) "rt_text_len")

@@ -87,6 +87,8 @@
     ($vau (a b) env
           (env (@ $if a true (@ $if b true false)))))
 
+  ($define! id ($lambda (x) x))
+
   ($define! not
     ($lambda (x)
              ($if x

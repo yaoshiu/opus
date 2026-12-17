@@ -1,9 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Parser (expr, single) where
+module Parser (expr, single, preprocessIndent) where
 
 import Data.Char (isAlphaNum, isSpace)
 import Data.Text (Text)
+import qualified Data.Text as T
 import Data.Void (Void)
 import SExpr (SExpr (..), mkSym)
 import Text.Megaparsec (MonadParsec (..), Parsec, between, eof, manyTill, notFollowedBy, satisfy, takeWhile1P, try, (<|>))
@@ -104,3 +105,51 @@ pairRest =
 
 single :: Parser SExpr
 single = sc *> expr <* eof
+
+-- | Strict indentation-based S-expression preprocessor:
+--   - Skips blank and comment-only lines.
+--   - Every code line opens a `(` at its indentation level.
+--   - When the next line has indent <= top of stack, pops all levels >= indent
+--     and closes each with `)`.
+--   - At EOF, closes all remaining open levels with `)`.
+preprocessIndent :: Text -> Text
+preprocessIndent input =
+  let rawLines = T.lines input
+      codeLines =
+        [ (ind, trimmed)
+          | raw <- rawLines,
+            let noComment = stripLineComment raw,
+            let trimmed = T.stripEnd (T.dropWhile (== ' ') noComment),
+            not (T.null trimmed),
+            let ind = T.length (T.takeWhile (== ' ') noComment)
+        ]
+   in go [] [] codeLines
+  where
+    go stack acc [] =
+      let closes = T.replicate (length stack) ")"
+       in case acc of
+            [] -> ""
+            (prev : prevs) -> T.unlines (reverse ((prev <> closes) : prevs))
+    go stack acc ((ind, body) : rest) =
+      let (toClose, stack') = span (>= ind) stack
+          closes = T.replicate (length toClose) ")"
+          prefix = T.replicate ind " "
+          acc' = case acc of
+            [] -> [prefix <> "(" <> body]
+            (prev : prevs) -> (prefix <> "(" <> body) : (prev <> closes) : prevs
+       in go (ind : stack') acc' rest
+
+    stripLineComment :: Text -> Text
+    stripLineComment = T.pack . scan False False . T.unpack
+      where
+        scan _ _ [] = []
+        scan True esc (c : cs)
+          | esc = c : scan True False cs
+          | c == '\\' = c : scan True True cs
+          | c == '"' = c : scan False False cs
+          | otherwise = c : scan True False cs
+        scan False _ ('#' : '\\' : c : cs) = '#' : '\\' : c : scan False False cs
+        scan False _ ('#' : c : cs) = '#' : c : scan False False cs
+        scan False _ ('"' : cs) = '"' : scan True False cs
+        scan False _ (';' : _) = []
+        scan False _ (c : cs) = c : scan False False cs

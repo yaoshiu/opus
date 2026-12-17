@@ -912,6 +912,8 @@ static Val p_le(Env *e, Val a) { (void)e; return v_bool(v_cmp_num(v_car(a), v_ca
 static Val p_gt(Env *e, Val a) { (void)e; return v_bool(v_cmp_num(v_car(a), v_car(v_cdr(a))) > 0); }
 static Val p_ge(Env *e, Val a) { (void)e; return v_bool(v_cmp_num(v_car(a), v_car(v_cdr(a))) >= 0); }
 static Val p_not(Env *e, Val a) { (void)e; return v_bool(!v_truthy(v_car(a))); }
+static Val p_id(Env *e, Val a) { (void)e; return v_car(a); }
+static inline Val rt_id(Val x) { return x; }
 
 /* Zero-allocation static inline fast paths for AOT codegen */
 static inline Val rt_add(Val x, Val y) {
@@ -1930,6 +1932,7 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, ">", v_clos(p_gt, g));
     rt_env_define(g, ">=", v_clos(p_ge, g));
     rt_env_define(g, "not", v_clos(p_not, g));
+    rt_env_define(g, "id", v_clos(p_id, g));
     rt_env_define(g, "cons", v_clos(p_cons, g));
     rt_env_define(g, "car", v_clos(p_car, g));
     rt_env_define(g, "cdr", v_clos(p_cdr, g));
