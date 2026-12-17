@@ -51,6 +51,7 @@
       ((float? d) (string-append "v_float(" (show d) ")"))
       ((bool? d) ($if d "v_bool(1)" "v_bool(0)"))
       ((char? d) (string-append "v_char(" (show (char->int d)) ")"))
+      ((text? d) (hoist-const! (string-append "v_text_cstr(" (c-str-lit (text->string d)) ")")))
       ((sym? d)  (hoist-const! (string-append "v_sym(" (c-str-lit (sym->string d)) ")")))
       ((pair? d)
        ($if (is-char-list? d)
@@ -144,10 +145,7 @@
              ((= hd '$lambda) false)
              ((= hd '$let)
               ($and (fast-let-binds? (car args)) (fast-body? (cadr args))))
-             ((= hd '$let*)
-              ($and (fast-let-binds? (car args)) (fast-body? (cadr args))))
              ((= hd '$vau) false)
-             ((= hd '$async!) false)
              ((= hd '$define!)
               ($and (pair? args)
                     ($and (pair? (cdr args))
@@ -488,7 +486,7 @@
                              (gen-u-tco-assigns arity 0)
                              "  continue;\n  }\n"))
              ((= hd '$if)
-              (string-append "  if (" (gen-u-cond self-name uname umap (car args)) ") {\n"
+              (string-append "  if " (gen-u-cond self-name uname umap (car args)) " {\n"
                              (gen-u-tail self-name uname umap arity (cadr args))
                              "  } else {\n"
                              (gen-u-tail self-name uname umap arity (caddr args))
@@ -804,7 +802,7 @@
                              (gen-f-tco-assigns arity 0)
                              "  continue;\n  }\n"))
              ((= hd '$if)
-              (string-append "  if (" (gen-f-cond self-name fname fmap (car args)) ") {\n"
+              (string-append "  if " (gen-f-cond self-name fname fmap (car args)) " {\n"
                              (gen-f-tail self-name fname fmap arity (cadr args))
                              "  } else {\n"
                              (gen-f-tail self-name fname fmap arity (caddr args))
@@ -1016,6 +1014,7 @@
       ((float? e) (string-append "v_float(" (show e) ")"))
       ((bool? e) ($if e "v_bool(1)" "v_bool(0)"))
       ((char? e) (string-append "v_char(" (show (char->int e)) ")"))
+      ((text? e) (gen-datum e))
       ((sym? e)
        ($let ((loc (lookup-assoc e (deref! cur-locals))))
          ($if loc loc (string-append "rt_env_get(_env, " (c-str-lit (sym->string e)) ")"))))
@@ -1059,9 +1058,6 @@
            ((= hd '$lambda)
             (gen-lambda (car args) (cadr args)))
 
-           ((= hd '$comptime!)
-            (gen-expr (car args)))
-
            ((= hd '$let)
             ($let* ((bindings (car args))
                     (body ($if (null? (cdr (cdr args))) (cadr args) (cons '$begin (cdr args))))
@@ -1079,19 +1075,12 @@
            ((sym? hd)
             ($if (lookup-assoc hd (deref! cur-locals))
                  (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")")
-                 ($if ($and (= hd 'text)
-                            (not (member? 'text (deref! redefined-syms)))
-                            (= (length args) 1)
-                            (pair? (car args))
-                            (= (car (car args)) '$quote)
-                            (is-char-list? (cadr (car args))))
-                      (hoist-const! (string-append "v_text_cstr(" (c-str-lit (cadr (car args))) ")"))
-                      ($let ((df (lookup-direct-entry hd (length args) (deref! direct-fns))))
-                        ($if df
-                             ($if (caddr df)
-                                  (string-append (car df) "(_env" (gen-direct-arg-list args) ")")
-                                  (string-append (car df) "(" (gen-bare-arg-list args true) ")"))
-                             (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")"))))))
+                 ($let ((df (lookup-direct-entry hd (length args) (deref! direct-fns))))
+                   ($if df
+                        ($if (caddr df)
+                             (string-append (car df) "(_env" (gen-direct-arg-list args) ")")
+                             (string-append (car df) "(" (gen-bare-arg-list args true) ")"))
+                        (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")")))))
 
            ((iife-fast? hd args)
             ($let* ((saved (deref! cur-locals))

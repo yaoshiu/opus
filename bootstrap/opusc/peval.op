@@ -11,7 +11,6 @@
   ($define! pe-hoisted-defs (ref! ()))
   ($define! pe-root-env (ref! ()))
   ($define! pe-def-counts (ref! false))
-  ($define! pe-loading-prelude (ref! false))
   ($define! pe-preexpanding (ref! false))
 
   ($defn! pe-fresh-lift (hint)
@@ -120,6 +119,7 @@
         ((float? v) v)
         ((bool? v) v)
         ((char? v) v)
+        ((text? v) v)
         (true (@ '$quote v)))))
 
   ($defn! pe-res->ast (r)
@@ -193,7 +193,6 @@
         (($and (= s '>) ($and (= n 2) (pe-all-num? vals))) (cons 'static (> (car vals) (cadr vals))))
         (($and (= s '>=) ($and (= n 2) (pe-all-num? vals))) (cons 'static (>= (car vals) (cadr vals))))
         (($and (= s 'not) (= n 1)) (cons 'static (not (car vals))))
-        (($and (= s 'id) (= n 1)) (cons 'static (car vals)))
         (($and (= s 'cons) (= n 2)) (cons 'static (cons (car vals) (cadr vals))))
         (($and (= s 'car) ($and (= n 1) (pair? (car vals)))) (cons 'static (car (car vals))))
         (($and (= s 'cdr) ($and (= n 1) (pair? (car vals)))) (cons 'static (cdr (car vals))))
@@ -206,6 +205,8 @@
         (($and (= s 'float?) (= n 1)) (cons 'static (float? (car vals))))
         (($and (= s 'char?) (= n 1)) (cons 'static (char? (car vals))))
         (($and (= s 'bool?) (= n 1)) (cons 'static (bool? (car vals))))
+        (($and (= s 'text?) (= n 1)) (cons 'static (text? (car vals))))
+        (($and (= s 'text) ($and (= n 1) (is-char-list? (car vals)))) (cons 'static (text (car vals))))
         (($and (= s 'sym->string) ($and (= n 1) (sym? (car vals)))) (cons 'static (sym->string (car vals))))
         (($and (= s 'string->sym) ($and (= n 1) (is-char-list? (car vals)))) (cons 'static (string->sym (car vals))))
         (($and (= s 'string-append) (pe-all-str? vals)) (cons 'static (pe-str-append-list vals)))
@@ -390,6 +391,7 @@
       ((float? e) (cons 'static e))
       ((bool? e) (cons 'static e))
       ((char? e) (cons 'static e))
+      ((text? e) (cons 'static e))
       ((pe-obj-tag e) (cons 'static e))
       ((sym? e)
        ($cond
@@ -418,11 +420,13 @@
            ((= hd '$quote) (cons 'static (car args)))
 
            ((= hd '$comptime!)
-            ($let ((ir (pe-eval senv (car args) (+ depth 1))))
-              ($if (= (car ir) 'static)
-                   ir
-                   ($let ((val ((child (env)) (pe-res->ast ir))))
-                     (cons 'static val)))))
+            ($if (deref! pe-preexpanding)
+                 (cons 'dyn e)
+                 ($let ((ir (pe-eval senv (car args) (+ depth 1))))
+                   ($if (= (car ir) 'static)
+                        ir
+                        ($let ((val ((child (env)) (pe-res->ast ir))))
+                          (cons 'static val))))))
 
            ((= hd '$raw-import!)
             ($let ((path (pe-resolve-path (car args))))
@@ -520,7 +524,7 @@
                    (body (cadr args)))
               ($if (pe-env-isolated? senv)
                    ($let ((ebody
-                            ($if ($and (deref! pe-loading-prelude) (not (deref! pe-preexpanding)))
+                            ($if (not (deref! pe-preexpanding))
                                  ($let ((cenv (pe-mk-nonisolated-env senv)))
                                    (pe-bind-dyn-ptree! cenv params)
                                    (ref-set! pe-preexpanding true)
@@ -613,7 +617,7 @@
                  ($let ((ar (pe-eval senv (car args) (+ depth 1))))
                    ($if (= (car ar) 'static)
                         (pe-eval (cdr (cdr hr)) (cdr ar) (+ depth 1))
-                        (cons 'dyn (@ (pe-res->ast hr) (pe-res->ast ar))))))
+                        (cons 'dyn (@ ($if (deref! pe-preexpanding) hd (pe-res->ast hr)) (pe-res->ast ar))))))
 
                 ;; First-class primitive call (e.g. (map car bindings) where func is '(%prim . car))
                 ((= hotag '%prim)
@@ -682,9 +686,7 @@
       (pe-env-def! pre '*module-cache* (cons 'static (dict!)))
       (pe-env-def! pre 'list (cons 'static (@ '%clos pre 'xs 'xs (ref! 'list))))
       (pe-env-def! pre '@    (cons 'static (@ '%clos pre 'xs 'xs (ref! '@))))
-      (ref-set! pe-loading-prelude true)
       (pe-load-prelude-stmts! pre (cdr *prelude-ast*))
-      (ref-set! pe-loading-prelude false)
       (pe-pin-clos! pre '(map for-each! cadr id))
       (ref-set! pe-hoisted-defs ())
       ($let ((root (pe-mk-nonisolated-env pre)))

@@ -40,7 +40,6 @@
              ((= hd '$quote) true)
              ((= hd 'env) false)
              ((= hd '$vau) false)
-             ((= hd '$async!) false)
              (true ($and (ll-safe-body? hd) (ll-safe-list? args)))))))
 
   ($defn! ll-collect-fvs-list (xs bound scope acc)
