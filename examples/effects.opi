@@ -8,31 +8,32 @@
 ;;     (return x)      ...    ;; optional return clause
 ;;     (tag a b ... k) ...    ;; effect clause; k is the multi-shot resume fn
 
-$begin
+$module
   $define! *meta-k* (ref! ($lambda (v) ($begin (displayln! "Uncaught effect abort") (exit! 1))))
   $define! *handlers* (ref! ())
 
   $defn! abort-reset! (v)
     (deref! *meta-k*) v
 
-  $defn! reset! (thunk)
-    $let ((old-mk (deref! *meta-k*)))
-      $let ((action (call/cc ($lambda (k) ($begin (ref-set! *meta-k* ($lambda (f) ($begin (ref-set! *meta-k* old-mk) (k f)))) ($let ((v (thunk))) (abort-reset! ($lambda () v))))))))
-        action
+  $pub
+    $defn! reset! (thunk)
+      $let ((old-mk (deref! *meta-k*)))
+        $let ((action (call/cc ($lambda (k) ($begin (ref-set! *meta-k* ($lambda (f) ($begin (ref-set! *meta-k* old-mk) (k f)))) ($let ((v (thunk))) (abort-reset! ($lambda () v))))))))
+          action
 
-  $defn! shift! (f)
-    call/cc
-      $lambda (k)
-        abort-reset!
-          $lambda ()
-            f ($lambda (v) (reset! ($lambda () (k v))))
+    $defn! shift! (f)
+      call/cc
+        $lambda (k)
+          abort-reset!
+            $lambda ()
+              f ($lambda (v) (reset! ($lambda () (k v))))
 
-  $defn! run-with-handler (h ret thunk)
-    $let ((saved (deref! *handlers*)))
-      ref-set! *handlers* (cons (@ h ret saved) saved)
-      $let ((res (reset! ($lambda () ($let ((v (thunk))) (ref-set! *handlers* saved) (ret v))))))
-        ref-set! *handlers* saved
-        id res
+    $defn! run-with-handler (h ret thunk)
+      $let ((saved (deref! *handlers*)))
+        ref-set! *handlers* (cons (@ h ret saved) saved)
+        $let ((res (reset! ($lambda () ($let ((v (thunk))) (ref-set! *handlers* saved) (ret v))))))
+          ref-set! *handlers* saved
+          id res
 
   $defn! perform-eff! (tag args)
     $let ((hs (deref! *handlers*)))
@@ -40,10 +41,11 @@ $begin
         $begin
           displayln! (string-append "Unhandled effect: " (sym->string tag))
           exit! 1
-        $let* ((top (car hs)) \
-               (h (car top)) \
-               (ret (cadr top)) \
-               (saved (caddr top)))
+        $let*
+          (top (car hs))
+            h (car top)
+            ret (cadr top)
+            saved (caddr top)
           call/cc
             $lambda (k)
               abort-reset!
@@ -56,8 +58,9 @@ $begin
                           deep-k (perform-eff! tag args)
                           id handled
 
-  $defn! perform! (tag . args)
-    perform-eff! tag args
+  $pub
+    $defn! perform! (tag . args)
+      perform-eff! tag args
 
   ;; Compile-time $handle macro helpers (runs in peval! with zero runtime overhead!)
   $defn! eff-split-clauses (cs)
@@ -83,38 +86,33 @@ $begin
     $match ps
       () (id body)
       (p . rest)
-        @ '$let (@ (@ p (@ 'car args-sym))) \
-          (@ '$let (@ (@ args-sym (@ 'cdr args-sym))) \
-            (eff-bind-args rest args-sym body))
+        @ '$let (@ (@ p (@ 'car args-sym)))
+          @ '$let (@ (@ args-sym (@ 'cdr args-sym)))
+            eff-bind-args rest args-sym body
 
   $defn! eff-gen-dispatch (cls tag-sym args-sym k-sym)
     $match cls
       () ''__eff-unhandled
       ((tag params body) . rest)
-        $let* ((arg-ps (eff-init params)) \
-               (k-p (eff-last params)) \
-               (bexpr ($if (null? (cdr body)) (car body) (cons '$begin body))) \
-               (bound (@ '$let (@ (@ k-p k-sym)) (eff-bind-args arg-ps args-sym bexpr))))
-          @ '$if (@ '= tag-sym (@ '$quote tag)) \
-            bound \
-            (eff-gen-dispatch rest tag-sym args-sym k-sym)
+        $let*
+          (arg-ps (eff-init params))
+            k-p (eff-last params)
+            bexpr ($if (null? (cdr body)) (car body) (cons '$begin body))
+            bound (@ '$let (@ (@ k-p k-sym)) (eff-bind-args arg-ps args-sym bexpr))
+          @ '$if (@ '= tag-sym (@ '$quote tag))
+            id bound
+            eff-gen-dispatch rest tag-sym args-sym k-sym
 
-  $define! $handle
-    $vau (body . clauses) e
-      $let* ((sp (eff-split-clauses clauses)) \
-             (ret-cl (car sp)) \
-             (eff-cls (cadr sp)) \
-             (ret-fn ($if ret-cl \
-                          (@ '$lambda (@ (car ret-cl)) \
-                             ($if (null? (cdr (cadr ret-cl))) \
-                                  (car (cadr ret-cl)) \
-                                  (cons '$begin (cadr ret-cl)))) \
-                          '($lambda (x) x))) \
-             (h-fn (@ '$lambda '(__etag __eargs __ek) \
-                      (eff-gen-dispatch eff-cls '__etag '__eargs '__ek))))
-        e (@ 'run-with-handler h-fn ret-fn (@ '$lambda () body))
-
-  $export \
-    reset! shift! \
-    run-with-handler perform! \
-    $handle
+  $pub
+    $define! $handle
+      $vau (body . clauses) e
+        $let*
+          (sp (eff-split-clauses clauses))
+            ret-cl (car sp)
+            eff-cls (cadr sp)
+            ret-fn
+              $if ret-cl
+                @ '$lambda (@ (car ret-cl)) ($if (null? (cdr (cadr ret-cl))) (car (cadr ret-cl)) (cons '$begin (cadr ret-cl)))
+                id '($lambda (x) x)
+            h-fn (@ '$lambda '(__etag __eargs __ek) (eff-gen-dispatch eff-cls '__etag '__eargs '__ek))
+          e (@ 'run-with-handler h-fn ret-fn (@ '$lambda () body))
