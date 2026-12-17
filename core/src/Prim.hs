@@ -360,6 +360,36 @@ pevalPrim ast = do
   env <- ask
   liftIO $ partialEval env ast
 
+pairQPrim :: SExpr -> Eval SExpr
+pairQPrim (SPair _ _) = pure (SBool True)
+pairQPrim _ = pure (SBool False)
+
+symQPrim :: SExpr -> Eval SExpr
+symQPrim (SSym _) = pure (SBool True)
+symQPrim _ = pure (SBool False)
+
+intQPrim :: SExpr -> Eval SExpr
+intQPrim (SInt _) = pure (SBool True)
+intQPrim (SNum _) = pure (SBool True)
+intQPrim _ = pure (SBool False)
+
+charQPrim :: SExpr -> Eval SExpr
+charQPrim (SChar _) = pure (SBool True)
+charQPrim _ = pure (SBool False)
+
+boolQPrim :: SExpr -> Eval SExpr
+boolQPrim (SBool _) = pure (SBool True)
+boolQPrim _ = pure (SBool False)
+
+symToStrPrim :: SExpr -> Eval SExpr
+symToStrPrim (SSym (Sym _ t)) = pure $ strToSExpr (T.unpack t)
+symToStrPrim x = throwError $ TypeError $ "sym->string expects a symbol, got " <> renderVal True x
+
+strToSymPrim :: SExpr -> Eval SExpr
+strToSymPrim x = do
+  s <- expectStr "string->sym" x
+  pure $ SSym (intern (T.pack s))
+
 -- O(1) native mutable vector primitives (GHC.Exts.MutableArray#)
 
 ternaryApp :: (SExpr -> SExpr -> SExpr -> Eval SExpr) -> SExpr
@@ -542,6 +572,14 @@ primitives =
     ("dict-del!", binaryApp dictDelPrim),
     ("dict-len!", unaryApp dictLenPrim),
     ("dict-keys!", unaryApp dictKeysPrim),
+    -- Type predicates & Symbol conversion
+    ("pair?", unaryApp pairQPrim),
+    ("sym?", unaryApp symQPrim),
+    ("int?", unaryApp intQPrim),
+    ("char?", unaryApp charQPrim),
+    ("bool?", unaryApp boolQPrim),
+    ("sym->string", unaryApp symToStrPrim),
+    ("string->sym", unaryApp strToSymPrim),
     -- LLVM, JIT & Partial Evaluation
     ("llvm-ir!", unaryApp llvmIrPrim),
     ("jit-tier!", unaryApp jitTierPrim),
