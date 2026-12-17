@@ -20,6 +20,8 @@ module Eval
     evalC2,
     evalC3,
     evalCN,
+    lookupEnvIO,
+    tryMacroExpand,
   )
 where
 

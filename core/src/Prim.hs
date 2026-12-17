@@ -24,6 +24,7 @@ import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Exts (Int (..), newArray#, readArray#, writeArray#)
 import GHC.IO (IO (..))
 import Parser (single)
+import PartialEval (partialEval)
 import SExpr
   ( BinOp (..),
     Env (..),
@@ -354,6 +355,11 @@ jitTierPrim fn = do
     Left err -> throwError err
     Right sym -> pure sym
 
+pevalPrim :: SExpr -> Eval SExpr
+pevalPrim ast = do
+  env <- ask
+  liftIO $ partialEval env ast
+
 -- O(1) native mutable vector primitives (GHC.Exts.MutableArray#)
 
 ternaryApp :: (SExpr -> SExpr -> SExpr -> Eval SExpr) -> SExpr
@@ -536,9 +542,10 @@ primitives =
     ("dict-del!", binaryApp dictDelPrim),
     ("dict-len!", unaryApp dictLenPrim),
     ("dict-keys!", unaryApp dictKeysPrim),
-    -- LLVM & JIT inspection
+    -- LLVM, JIT & Partial Evaluation
     ("llvm-ir!", unaryApp llvmIrPrim),
-    ("jit-tier!", unaryApp jitTierPrim)
+    ("jit-tier!", unaryApp jitTierPrim),
+    ("peval!", unaryApp pevalPrim)
   ]
 
 primEnv :: IO Env

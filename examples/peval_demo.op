@@ -1,0 +1,43 @@
+;; Effect-Tracked Partial Evaluation Demo in Opus!
+;; Pre-computes all pure sub-expressions and expands pure $vau macros at compile time,
+;; while tracking IO effects (!) so impure operations are never executed early or duplicated.
+
+($begin
+  ($defn! fib-iter (n a b)
+    ($if (= n 0) a (fib-iter (- n 1) b (+ a b))))
+  ($defn! fib (n) (fib-iter n 0 1))
+
+  ;; User-defined pure $vau macro that wraps an IO action
+  ($define! $log-tag
+    ($vau (tag msg) env
+      (env (@ 'displayln! (@ 'string-append '"[" tag '"] " msg)))))
+
+  ;; Demo 1: Mixed $let*, $cond, $and, pure fib(30), dead branch, and real IO (getenv! + displayln!)
+  ($define! prog1
+    '($let* ((a (+ 10 20))
+             (f30 (fib 30))
+             (user (getenv! "USER")))
+       ($cond
+         (($and (= a 30) (< 1000 f30))
+          ($log-tag "PEVAL" (string-append "user=" user ", fib(30)=" (show f30))))
+         (true
+          (displayln! "UNREACHABLE DEAD BRANCH")))))
+
+  ($define! res1 (peval! prog1))
+  (displayln! "=== Demo 1: Residual AST after peval! ===")
+  (displayln! (show res1))
+  (displayln! "=== Executing residual AST ===")
+  ((env) res1)
+
+  ;; Demo 2: $begin dead pure statements eliminated, IO statements preserved in order
+  ($define! prog2
+    '($begin
+       (+ 1 2)
+       (fib 20)
+       (displayln! (string-append "precomputed 2^10 = " (show (* 32 32))))
+       (* 6 7)))
+
+  ($define! res2 (peval! prog2))
+  (displayln! "=== Demo 2: $begin dead pure code elimination ===")
+  (displayln! (show res2))
+  (displayln! (string-append "Running res2 => " (show ((env) res2)))))
