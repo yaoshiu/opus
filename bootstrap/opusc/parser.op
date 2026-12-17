@@ -120,14 +120,18 @@
           (true
            ($let* ((r (parse-atom-chars cs ()))
                    (tok (car r))
-                   (rem (cdr r))
-                   (maybe-num (string->int tok)))
-             ($if ($and (int? maybe-num) (not (bool? maybe-num)))
-                  (cons maybe-num rem)
-                  ($let ((maybe-flt (string->float tok)))
-                    ($if (float? maybe-flt)
-                         (cons maybe-flt rem)
-                         (cons (string->sym tok) rem))))))))))
+                   (rem (cdr r)))
+             ($cond
+               ((= tok "true") (cons true rem))
+               ((= tok "false") (cons false rem))
+               (true
+                ($let ((maybe-num (string->int tok)))
+                  ($if ($and (int? maybe-num) (not (bool? maybe-num)))
+                       (cons maybe-num rem)
+                       ($let ((maybe-flt (string->float tok)))
+                         ($if (float? maybe-flt)
+                              (cons maybe-flt rem)
+                              (cons (string->sym tok) rem)))))))))))))
 
   ;; ============================================================
   ;; 2b. Strict Indentation Preprocessor (.opi / ;!indent)

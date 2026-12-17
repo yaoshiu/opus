@@ -110,7 +110,7 @@
         ((null? v) ())
         ((int? v) v)
         ((float? v) v)
-        ((bool? v) ($if v 'true 'false))
+        ((bool? v) v)
         ((char? v) v)
         (true (list '$quote v)))))
 
@@ -132,7 +132,7 @@
                 ($let ((c (car args))
                        (t (cadr args))
                        (f (caddr args)))
-                  ($if ($and ($or (= t 'true) (= t true)) ($or (= f 'false) (= f false)))
+                  ($if ($and (= t true) (= f false))
                        (pe-strip-cond-bool c)
                        e))
                 e))
@@ -483,7 +483,7 @@
 
            ((= hd '$let)
             ($let* ((bindings (car args))
-                    (body (cadr args))
+                    (body ($if (null? (cdr (cdr args))) (cadr args) (cons '$begin (cdr args))))
                     (vars (map car bindings))
                     (vals (map cadr bindings))
                     (vrs (pe-eval-list senv vals (+ depth 1))))
@@ -575,6 +575,49 @@
       ($begin
         (ref-set! pe-root-env root)
         (pe-env-def! root 'id (cons 'static (list '%clos root '(x) 'x (ref! 'id))))
+        (pe-env-def! root '$match-pred
+          (cons 'static
+            (list '%clos root '(v pat)
+              '($cond
+                 ((= pat '_) true)
+                 ((null? pat) (list 'null? v))
+                 (($or (bool? pat) (int? pat) (float? pat) (char? pat)) (list '= v pat))
+                 (($and (pair? pat) (= (car pat) '$quote)) (list '= v pat))
+                 ((sym? pat) true)
+                 ((pair? pat)
+                  (list '$and
+                        (list 'pair? v)
+                        ($match-pred (list 'car v) (car pat))
+                        ($match-pred (list 'cdr v) (cdr pat))))
+                 (true false))
+              (ref! false))))
+        (pe-env-def! root '$match-bind
+          (cons 'static
+            (list '%clos root '(v pat body)
+              '($cond
+                 ((= pat '_) body)
+                 ((null? pat) body)
+                 (($or (bool? pat) (int? pat) (float? pat) (char? pat)) body)
+                 (($and (pair? pat) (= (car pat) '$quote)) body)
+                 ((sym? pat) (list '$let (list (list pat v)) body))
+                 ((pair? pat)
+                  ($match-bind (list 'car v) (car pat)
+                               ($match-bind (list 'cdr v) (cdr pat) body)))
+                 (true body))
+              (ref! false))))
+        (pe-env-def! root '$match-clauses
+          (cons 'static
+            (list '%clos root '(v cs)
+              '($if (null? cs)
+                    ()
+                    (list '$if
+                          ($match-pred v (car (car cs)))
+                          ($match-bind v (car (car cs))
+                                       ($if (null? (cdr (cdr (car cs))))
+                                            (cadr (car cs))
+                                            (cons '$begin (cdr (car cs)))))
+                          ($match-clauses v (cdr cs))))
+              (ref! false))))
         (pe-eval root
           '($begin
              ($define! $defn!
@@ -583,25 +626,37 @@
                           (list '$lambda ps
                                 ($if (null? (cdr body)) (car body) (cons '$begin body)))))))
              ($define! $let*
-               ($vau (bs body) e
+               ($vau (bs . body) e
                  ($if (null? bs)
-                      (e body)
-                      (e (list '$let (list (car bs)) (list '$let* (cdr bs) body))))))
+                      (e ($if (null? (cdr body)) (car body) (cons '$begin body)))
+                      (e (list '$let (list (car bs)) (cons '$let* (cons (cdr bs) body)))))))
              ($define! $cond
                ($vau clauses e
                  ($if (null? clauses)
                       ()
-                      ($if ($or (= (car (car clauses)) 'true) (= (car (car clauses)) 'else))
+                      ($if ($or (= (car (car clauses)) true) ($or (= (car (car clauses)) 'true) (= (car (car clauses)) 'else)))
                            (e (cadr (car clauses)))
                            (e (list '$if (car (car clauses))
                                          (cadr (car clauses))
                                          (cons '$cond (cdr clauses))))))))
              ($define! $and
-               ($vau (a b) e
-                 (e (list '$if a (list '$if b 'true 'false) 'false))))
+               ($vau args e
+                 ($if (null? args)
+                      true
+                      ($if (null? (cdr args))
+                           (e (car args))
+                           (e (list '$if (car args) (cons '$and (cdr args)) false))))))
              ($define! $or
-               ($vau (a b) e
-                 (e (list '$if a 'true (list '$if b 'true 'false)))))
+               ($vau args e
+                 ($if (null? args)
+                      false
+                      ($if (null? (cdr args))
+                           (e (car args))
+                           (e (list '$if (car args) true (cons '$or (cdr args))))))))
+             ($define! $match
+               ($vau (expr . clauses) e
+                 (e (list '$let (list (list '__mv expr))
+                          ($match-clauses '__mv clauses)))))
              ($define! $when
                ($vau (c . body) e
                  (e (list '$if c ($if (null? (cdr body)) (car body) (cons '$begin body)) ()))))

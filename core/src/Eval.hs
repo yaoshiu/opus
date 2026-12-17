@@ -67,6 +67,7 @@ import SExpr
     SExpr (..),
     Slot (..),
     Sym (..),
+    addTraceFrame,
     bumpDefVersion,
     envFrame,
     frameInsert,
@@ -1965,8 +1966,17 @@ evalFast :: SExpr -> Env -> (SExpr -> IO EvalResult) -> IO EvalResult
 evalFast e env k = IO $ \s ->
   case evalDirect# e env s of
     (# s', (# v | | #) #) -> unIO (k v) s'
-    (# s', (# | err | #) #) -> (# s', Left err #)
-    (# s', (# | | (# #) #) #) -> unIO (eval' e env k) s'
+    (# s', (# | err | #) #) -> (# s', Left (tagErr e err) #)
+    (# s', (# | | (# #) #) #) -> unIO (evalAndTag e env k) s'
+  where
+    tagErr (SPair (SSym (Sym _ fn)) _) err = addTraceFrame fn err
+    tagErr _ err = err
+    evalAndTag expr@(SPair (SSym (Sym _ fn)) _) ev cont = do
+      r <- eval' expr ev cont
+      case r of
+        Left err -> pure (Left (addTraceFrame fn err))
+        ok -> pure ok
+    evalAndTag expr ev cont = eval' expr ev cont
 
 {-# INLINE apply' #-}
 apply' :: SExpr -> SExpr -> Env -> (SExpr -> IO EvalResult) -> IO EvalResult
@@ -2145,8 +2155,19 @@ eval' (SSym (Sym sid txt)) env k = IO $ \s ->
     (# s', (# (# #) | #) #) -> (# s', Left (RuntimeError ("'" <> txt <> "' not found")) #)
 eval' (SPair (SSym (Sym sid txt)) args) env k = IO $ \s ->
   case lookupEnv# sid env s of
-    (# s', (# | op' #) #) -> unIO (apply' op' args env k) s'
+    (# s', (# | op' #) #) ->
+      case op' of
+        SOp (Op _) -> unIO (applyAndTag txt op' args env k) s'
+        SOp (OpIO _) -> unIO (applyAndTag txt op' args env k) s'
+        SOp (OpBin _) -> unIO (applyAndTag txt op' args env k) s'
+        _ -> unIO (apply' op' args env k) s'
     (# s', (# (# #) | #) #) -> (# s', Left (RuntimeError ("'" <> txt <> "' not found")) #)
+  where
+    applyAndTag fn op' a ev cont = do
+      r <- apply' op' a ev cont
+      case r of
+        Left err -> pure (Left (addTraceFrame fn err))
+        ok -> pure ok
 eval' (SPair op args) env k =
   eval' op env $ \op' -> apply' op' args env k
 eval' x _ k = k x

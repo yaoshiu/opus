@@ -57,14 +57,14 @@
   ($define! cadr ($lambda (lst) (car (cdr lst))))
 
   ($define! $let
-    ($vau (bindings body) env
+    ($vau (bindings . body) env
           (env
             (cons
-              (@ $lambda (map car bindings) body)
+              (@ $lambda (map car bindings)
+                 ($if (null? (cdr body)) (car body) (cons $begin body)))
               (map cadr bindings)))))
 
-  ($define! true (= 0 0))
-  ($define! false (= 0 1))
+  ;; true and false are built-in boolean literals in the parser.
 
   ($define! child ($lambda (parent)
                            (parent (@ $let () (@ env)))))
@@ -93,12 +93,28 @@
               (unwrap public)))))
 
   ($define! $and
-    ($vau (a b) env
-          (env (@ $if a (@ $if b true false) false))))
+    (($lambda ()
+       ($begin
+         ($define! expand-and
+           ($lambda (xs)
+             ($if (null? xs)
+                  true
+                  ($if (null? (cdr xs))
+                       (car xs)
+                       (@ $if (car xs) (expand-and (cdr xs)) false)))))
+         ($vau args env (env (expand-and args)))))))
 
   ($define! $or
-    ($vau (a b) env
-          (env (@ $if a true (@ $if b true false)))))
+    (($lambda ()
+       ($begin
+         ($define! expand-or
+           ($lambda (xs)
+             ($if (null? xs)
+                  false
+                  ($if (null? (cdr xs))
+                       (car xs)
+                       (@ $if (car xs) true (expand-or (cdr xs)))))))
+         ($vau args env (env (expand-or args)))))))
 
   ($define! id ($lambda (x) x))
 
@@ -152,11 +168,12 @@
                (env (cons $begin body)))))
 
   ($define! $let*
-    ($vau (bindings body) env
-          ($if (null? bindings)
-               (env body)
-               (env (@ $let (list (car bindings))
-                       (@ $let* (cdr bindings) body))))))
+    ($vau (bindings . body) env
+          ($let ((b ($if (null? (cdr body)) (car body) (cons $begin body))))
+            ($if (null? bindings)
+                 (env b)
+                 (env (@ $let (list (car bindings))
+                         (@ $let* (cdr bindings) b)))))))
 
   ($define! $defn!
     ($vau (name params . body) env
@@ -280,6 +297,68 @@
              ($if ($or (<= n 0) (null? lst))
                   lst
                   (drop (- n 1) (cdr lst)))))
+
+  ($define! member?
+    ($lambda (x lst)
+             ($if (null? lst)
+                  false
+                  ($if (= x (car lst))
+                       true
+                       (member? x (cdr lst))))))
+
+  ($define! string-join
+    ($lambda (sep xs)
+             ($if (null? xs)
+                  ""
+                  ($if (null? (cdr xs))
+                       (car xs)
+                       (string-append (car xs) sep (string-join sep (cdr xs)))))))
+
+  ($define! $match
+    (($lambda ()
+       ($begin
+         ($define! match-pred
+           ($lambda (v pat)
+             ($cond
+               ((= pat '_) true)
+               ((null? pat) (list 'null? v))
+               (($or (bool? pat) (int? pat) (float? pat) (char? pat))
+                (list '= v pat))
+               (($and (pair? pat) (= (car pat) '$quote))
+                (list '= v pat))
+               ((sym? pat) true)
+               ((pair? pat)
+                (list '$and
+                      (list 'pair? v)
+                      (match-pred (list 'car v) (car pat))
+                      (match-pred (list 'cdr v) (cdr pat))))
+               (true false))))
+         ($define! match-bind
+           ($lambda (v pat body)
+             ($cond
+               ((= pat '_) body)
+               ((null? pat) body)
+               (($or (bool? pat) (int? pat) (float? pat) (char? pat)) body)
+               (($and (pair? pat) (= (car pat) '$quote)) body)
+               ((sym? pat) (list '$let (list (list pat v)) body))
+               ((pair? pat)
+                (match-bind (list 'car v) (car pat)
+                            (match-bind (list 'cdr v) (cdr pat) body)))
+               (true body))))
+         ($define! match-clauses
+           ($lambda (v cs)
+             ($if (null? cs)
+                  ()
+                  ($let* ((cl (car cs))
+                          (pat (car cl))
+                          (bexpr ($if (null? (cdr (cdr cl))) (cadr cl) (cons '$begin (cdr cl)))))
+                    (list '$if
+                          (match-pred v pat)
+                          (match-bind v pat bexpr)
+                          (match-clauses v (cdr cs)))))))
+         ($vau (expr . clauses) env
+               (env (list '$let (list (list '__mv expr))
+                          (match-clauses '__mv clauses))))))))
 
   ;; Concurrency helpers
 

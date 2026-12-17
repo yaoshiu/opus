@@ -38,6 +38,7 @@ module SExpr
     unicodeSize,
     EvalError (..),
     EvalResult,
+    addTraceFrame,
     renderVal,
     displayError,
     asString,
@@ -448,6 +449,14 @@ data EvalError
   = TypeError !Text
   | ArityError !Int !Int
   | RuntimeError !Text
+  | TraceError !EvalError ![Text]
+
+addTraceFrame :: Text -> EvalError -> EvalError
+addTraceFrame fn (TraceError base frames)
+  | length frames >= 16 = TraceError base frames
+  | (f : _) <- frames, f == fn = TraceError base frames
+  | otherwise = TraceError base (frames ++ [fn])
+addTraceFrame fn err = TraceError err [fn]
 
 type EvalResult = Either EvalError SExpr
 
@@ -544,3 +553,7 @@ displayError (ArityError l r) =
     <> " got "
     <> T.show r
 displayError (RuntimeError msg) = "RuntimeError: " <> msg
+displayError (TraceError err frames) =
+  displayError err
+    <> "\nCall stack (most recent call first):\n"
+    <> T.intercalate "\n" (map ("  at " <>) frames)

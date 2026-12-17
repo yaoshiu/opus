@@ -160,8 +160,32 @@ static inline Val v_bool(int b) { Val v; v.tag = T_BOOL; v.as.b = b ? 1 : 0; ret
 static inline Val v_char(int32_t c) { Val v; v.tag = T_CHAR; v.as.c = c; return v; }
 static inline Val v_env(Env *e) { Val v; v.tag = T_ENV; v.as.env = e; return v; }
 
+#define RT_BT_CAP 16
+static _Thread_local const char *rt_bt_ring[RT_BT_CAP];
+static _Thread_local uint32_t rt_bt_pos = 0;
+
+static inline void rt_bt_record(const char *fn) {
+    rt_bt_ring[rt_bt_pos++ & (RT_BT_CAP - 1)] = fn;
+}
+
+static void rt_print_backtrace(void) {
+    uint32_t count = rt_bt_pos < RT_BT_CAP ? rt_bt_pos : RT_BT_CAP;
+    if (count == 0) return;
+    fprintf(stderr, "Call trace (most recent calls first):\n");
+    const char *prev = NULL;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t idx = (rt_bt_pos - 1 - i) & (RT_BT_CAP - 1);
+        const char *fn = rt_bt_ring[idx];
+        if (fn && fn != prev) {
+            fprintf(stderr, "  at %s\n", fn);
+            prev = fn;
+        }
+    }
+}
+
 static void rt_die(const char *msg) {
     fprintf(stderr, "RuntimeError: %s\n", msg);
+    rt_print_backtrace();
     exit(1);
 }
 
@@ -348,6 +372,7 @@ static Val rt_env_get(Env *e, const char *name) {
         pthread_mutex_unlock(&cur->mu);
     }
     fprintf(stderr, "RuntimeError: '%s' not found\n", name);
+    rt_print_backtrace();
     exit(1);
 }
 
@@ -2178,6 +2203,35 @@ static inline Val rt_write_file(Val p, Val c) { return p_write_file(NULL, v_cons
 static inline Val rt_file_exists(Val p) { return p_file_exists(NULL, v_cons(p, v_nil())); }
 static inline Val rt_exit(Val c) { return p_exit(NULL, v_cons(c, v_nil())); }
 
+static inline Val rt_member(Val x, Val xs) {
+    while (xs.tag == T_PAIR) {
+        if (v_eq(x, v_car(xs))) return v_bool(1);
+        xs = v_cdr(xs);
+    }
+    return v_bool(0);
+}
+static Val p_member(Env *e, Val a) { (void)e; return rt_member(v_car(a), v_car(v_cdr(a))); }
+
+static inline Val rt_str_join(Val sep, Val xs) {
+    if (xs.tag == T_NIL) return v_str("");
+    StrBuf sb; sb_init(&sb);
+    char *sbuf = v_to_cstr(sep);
+    int first = 1;
+    while (xs.tag == T_PAIR) {
+        if (!first && sbuf[0] != '\0') sb_puts(&sb, sbuf);
+        first = 0;
+        char *buf = v_to_cstr(v_car(xs));
+        sb_puts(&sb, buf);
+        free(buf);
+        xs = v_cdr(xs);
+    }
+    free(sbuf);
+    Val r = v_str(sb.data);
+    free(sb.data);
+    return r;
+}
+static Val p_str_join(Env *e, Val a) { (void)e; return rt_str_join(v_car(a), v_car(v_cdr(a))); }
+
 static Env *rt_init(int argc, char **argv) {
 #ifdef OPUS_USE_GC
     GC_INIT();
@@ -2248,10 +2302,12 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "zip", v_clos(p_zip, g));
     rt_env_define(g, "any?", v_clos(p_any, g));
     rt_env_define(g, "all?", v_clos(p_all, g));
+    rt_env_define(g, "member?", v_clos(p_member, g));
     rt_env_define(g, "for-each!", v_clos(p_foreach, g));
     rt_env_define(g, "pmap", v_clos(p_pmap, g));
     rt_env_define(g, "show", v_clos(p_show, g));
     rt_env_define(g, "string-append", v_clos(p_str_append, g));
+    rt_env_define(g, "string-join", v_clos(p_str_join, g));
     rt_env_define(g, "string-split", v_clos(p_str_split, g));
     rt_env_define(g, "string-starts-with?", v_clos(p_str_starts_with, g));
     rt_env_define(g, "string-length", v_clos(p_str_len, g));

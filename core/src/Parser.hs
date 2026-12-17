@@ -47,9 +47,11 @@ number = lexeme (try floatLit <|> intLit)
 symbolP :: Parser SExpr
 symbolP = lexeme . try $ do
   s <- symbolName
-  if s == "."
-    then fail "`.` cannot be a symbol"
-    else pure (mkSym s)
+  case s of
+    "." -> fail "`.` cannot be a symbol"
+    "true" -> pure (SBool True)
+    "false" -> pure (SBool False)
+    _ -> pure (mkSym s)
 
 symbolName :: Parser Text
 symbolName = takeWhile1P (Just "symbol") isSymbolChar

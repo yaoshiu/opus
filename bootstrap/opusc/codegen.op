@@ -598,8 +598,10 @@
           (>= rt_ge 2)
           (cons v_cons 2)
           (append rt_append 2)
+          (member? rt_member 2)
           (string-starts-with? rt_str_starts_with 2)
           (string-split rt_str_split 2)
+          (string-join rt_str_join 2)
           (string-append rt_str_append2 2)
           (vec! rt_vec_new 2)
           (vec-get! rt_vec_get 2)
@@ -893,28 +895,36 @@
                                bc)))))
                  ($begin
                    (ref-set! cur-locals ())
-                   ($let ((def (string-append
-                                 u-def
-                                 "static Val " dname "(Env *_penv" cparams ") {\n"
-                                 "  Env *_env = _penv; (void)_env;\n"
-                                 u-guard
-                                 body-code
-                                 "}\n"
-                                 "static Val " fname "(Env *_penv, Val _args) {\n"
-                                 "  (void)_args;\n"
-                                 (gen-unpack-args arity 0)
-                                 "  return " dname "(_penv" (gen-call-a-args arity 0) ");\n"
-                                 "}\n\n")))
+                   ($let* ((bt-line ($if (sym? self-name)
+                                         (string-append "  rt_bt_record(" (c-str-lit (sym->string self-name)) ");\n")
+                                         ""))
+                           (def (string-append
+                                  u-def
+                                  "static Val " dname "(Env *_penv" cparams ") {\n"
+                                  "  Env *_env = _penv; (void)_env;\n"
+                                  bt-line
+                                  u-guard
+                                  body-code
+                                  "}\n"
+                                  "static Val " fname "(Env *_penv, Val _args) {\n"
+                                  "  (void)_args;\n"
+                                  (gen-unpack-args arity 0)
+                                  "  return " dname "(_penv" (gen-call-a-args arity 0) ");\n"
+                                  "}\n\n")))
                      ($begin
                        (emit! fn-protos proto)
                        (emit! fn-defs def)
                        (string-append "v_clos(" fname ", _env)")))))))
            ($let* ((binds (gen-param-binds params "_args"))
+                   (bt-line ($if (sym? self-name)
+                                 (string-append "  rt_bt_record(" (c-str-lit (sym->string self-name)) ");\n")
+                                 ""))
                    (proto (string-append "static Val " fname "(Env *_penv, Val _args);\n"))
                    (def
                      ($if use-tco
                           (string-append
                             "static Val " fname "(Env *_penv, Val _args) {\n"
+                            bt-line
                             "  for (;;) {\n"
                             "  Env *_env = rt_env_new(_penv);\n"
                             "  (void)_args;\n"
@@ -924,6 +934,7 @@
                             "}\n\n")
                           (string-append
                             "static Val " fname "(Env *_penv, Val _args) {\n"
+                            bt-line
                             "  Env *_env = rt_env_new(_penv);\n"
                             "  (void)_args;\n"
                             binds
@@ -1051,7 +1062,7 @@
 
            ((= hd '$let)
             ($let* ((bindings (car args))
-                    (body (cadr args))
+                    (body ($if (null? (cdr (cdr args))) (cadr args) (cons '$begin (cdr args))))
                     (vars (map car bindings))
                     (vals (map cadr bindings)))
               (gen-expr (cons (list '$lambda vars body) vals))))
