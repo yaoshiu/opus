@@ -37,45 +37,40 @@
             (raw-src (read-file! in-path))
             (src (maybe-indent in-path raw-src))
             (ast0 (expand-imports (car (parse-expr src)))))
-      ($begin
-        (collect-redefined! ast0)
-        ($let ((ast (lambda-lift-program (peval-program ast0))))
-          ($begin
-            (ref-set! redefined-syms ())
-            (collect-redefined! ast)
-            (pre-register-direct-fns! ast)
-            ($let* ((main-expr-c (gen-expr-ctx ast true))
-                    (c-code
-                      (string-append
-                        "#include \"opus_rt.h\"\n\n"
-                        (join-chunks (deref! fn-protos))
-                        "\n"
-                        (join-chunks (deref! fn-defs))
-                        "int main(int argc, char **argv) {\n"
-                        "  Env *_env = rt_init(argc, argv);\n"
-                        "  (void)(" main-expr-c ");\n"
-                        "  return 0;\n"
-                        "}\n")))
-              ($begin
-                (write-file! out-c c-code)
-                ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c " -o " out-bin " -lgc -lgmp -lffi -ldl -lm")))))
-                  ($begin
-                    ($unless keep-temps (remove-file! out-c))
-                    ($if (!= rc 0)
-                         ($begin
-                           (displayln! (string-append "clang failed with exit code " (show rc)))
-                           (exit! rc))
-                         (displayln! (string-append "Compiled " in-path " -> " out-bin))))))))))))
+      (collect-redefined! ast0)
+      ($let ((ast (lambda-lift-program (peval-program ast0))))
+        (ref-set! redefined-syms ())
+        (collect-redefined! ast)
+        (pre-register-direct-fns! ast)
+        ($let* ((main-expr-c (gen-expr-ctx ast true))
+                (c-code
+                  (string-append
+                    "#include \"opus_rt.h\"\n\n"
+                    (join-chunks (deref! fn-protos))
+                    "\n"
+                    (join-chunks (deref! fn-defs))
+                    "int main(int argc, char **argv) {\n"
+                    "  Env *_env = rt_init(argc, argv);\n"
+                    "  (void)(" main-expr-c ");\n"
+                    "  return 0;\n"
+                    "}\n")))
+          (write-file! out-c c-code)
+          ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c " -o " out-bin " -lgc -lgmp -lffi -ldl -lm")))))
+            ($unless keep-temps (remove-file! out-c))
+            ($if (!= rc 0)
+                 ($begin
+                   (displayln! (string-append "clang failed with exit code " (show rc)))
+                   (exit! rc))
+                 (displayln! (string-append "Compiled " in-path " -> " out-bin))))))))
 
   ($defn! run-file! (in-path)
     ($let* ((raw-src (read-file! in-path))
             (src (maybe-indent in-path raw-src))
             (ast0 (expand-imports (car (parse-expr src)))))
-      ($begin
-        (collect-redefined! ast0)
-        ($let ((ast (peval-program ast0))
-               (renv (child (env))))
-          (renv ast)))))
+      (collect-redefined! ast0)
+      ($let ((ast (peval-program ast0))
+             (renv (child (env))))
+        (renv ast))))
 
   ($defn! repl-loop (renv senv)
     ($begin

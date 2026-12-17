@@ -24,16 +24,10 @@
 
   ($defn! is-ws? (c)
     ($let ((code (char->int c)))
-      ($or (= code 32)
-           ($or (= code 10)
-                ($or (= code 13) (= code 9))))))
+      ($or (= code 32) (= code 10) (= code 13) (= code 9))))
 
   ($defn! is-delim? (c)
-    ($or (is-ws? c)
-         ($or (= c #()
-              ($or (= c #))
-                   ($or (= c #")
-                        ($or (= c #;) (= c #')))))))
+    ($or (is-ws? c) (= c #() (= c #)) (= c #") (= c #;) (= c #')))
 
   ($defn! skip-comment (cs)
     ($if (null? cs)

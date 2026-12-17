@@ -11,11 +11,12 @@
   ($define! pe-root-env (ref! ()))
   ($define! pe-def-counts (ref! false))
 
-  ($defn! pe-fresh-lift ()
+  ($defn! pe-fresh-lift (hint)
     ($let ((n (+ (deref! pe-lift-counter) 1)))
-      ($begin
-        (ref-set! pe-lift-counter n)
-        (string->sym (string-append "__lift_" (show n))))))
+      (ref-set! pe-lift-counter n)
+      (string->sym
+        (string-append ($if (sym? hint) (string-append (sym->string hint) "$") "__lift_")
+                       (show n)))))
 
   ($defn! pe-mk-env (parent)
     (list 'senv (ref! ()) parent false))
@@ -82,21 +83,21 @@
     ($let* ((def-senv (car info))
             (params (cadr info))
             (body (caddr info))
-            (box (cadr (cdr (cdr info))))
+            (tail3 (cdr (cdr (cdr info))))
+            (box (car tail3))
+            (hint ($if (pair? (cdr tail3)) (deref! (cadr tail3)) false))
             (cached (deref! box)))
       ($if cached
            cached
-           ($let ((nm (pe-fresh-lift))
+           ($let ((nm (pe-fresh-lift hint))
                   (cenv (pe-mk-env def-senv)))
-             ($begin
-               (ref-set! box nm)
-               (pe-bind-dyn-ptree! cenv params)
-               ($let ((br (pe-eval cenv body (+ depth 1))))
-                 ($begin
-                   (ref-set! pe-hoisted-defs
-                             (cons (list '$define! nm (list '$lambda params (pe-res->ast br)))
-                                   (deref! pe-hoisted-defs)))
-                   nm)))))))
+             (ref-set! box nm)
+             (pe-bind-dyn-ptree! cenv params)
+             ($let ((br (pe-eval cenv body (+ depth 1))))
+               (ref-set! pe-hoisted-defs
+                         (cons (list '$define! nm (list '$lambda params (pe-res->ast br)))
+                               (deref! pe-hoisted-defs)))
+               nm)))))
 
   ($defn! pe-val->ast (v)
     ($let ((otag (pe-obj-tag v)))
@@ -435,14 +436,17 @@
                         (cons 'dyn (list '$define! '_ (pe-res->ast rr))))))
                 ((sym? lhs)
                  ($let ((rr (pe-eval senv rhs (+ depth 1))))
+                   ($when ($and (= (car rr) 'static) (= (pe-obj-tag (cdr rr)) '%clos))
+                     ($let ((t4 (cdr (cdr (cdr (cdr (cdr (cdr rr))))))))
+                       ($when ($and (pair? t4) (not (deref! (car t4))))
+                         (ref-set! (car t4) lhs))))
                    ($if (pe-env-isolated? senv)
                         ($if (= (car rr) 'dyn)
-                             ($let ((nm (pe-fresh-lift)))
-                               ($begin
-                                 (ref-set! pe-hoisted-defs
-                                           (cons (list '$define! nm (cdr rr)) (deref! pe-hoisted-defs)))
-                                 (pe-env-def! senv lhs (cons 'dyn nm))
-                                 (cons 'static ())))
+                             ($let ((nm (pe-fresh-lift lhs)))
+                               (ref-set! pe-hoisted-defs
+                                         (cons (list '$define! nm (cdr rr)) (deref! pe-hoisted-defs)))
+                               (pe-env-def! senv lhs (cons 'dyn nm))
+                               (cons 'static ()))
                              ($begin
                                (pe-env-def! senv lhs rr)
                                (cons 'static ())))
@@ -466,9 +470,8 @@
                                (cons 'dyn (list '$define! lhs (pe-res->ast rr))))))))))
                 (true
                  ($let ((rr (pe-eval senv rhs (+ depth 1))))
-                   ($begin
-                     (pe-bind-dyn-ptree! senv lhs)
-                     (cons 'dyn (list '$define! lhs (pe-res->ast rr)))))))))
+                   (pe-bind-dyn-ptree! senv lhs)
+                   (cons 'dyn (list '$define! lhs (pe-res->ast rr))))))))
 
            ((= hd '$vau)
             (cons 'static (list '%vau senv (car args) (cadr args) (caddr args))))
@@ -477,12 +480,11 @@
             ($let ((params (car args))
                    (body (cadr args)))
               ($if (pe-env-isolated? senv)
-                   (cons 'static (list '%clos senv params body (ref! false)))
+                   (cons 'static (list '%clos senv params body (ref! false) (ref! false)))
                    ($let ((cenv (pe-mk-env senv)))
-                     ($begin
-                       (pe-bind-dyn-ptree! cenv params)
-                       ($let ((br (pe-eval cenv body (+ depth 1))))
-                         (cons 'dyn (list '$lambda params (pe-res->ast br)))))))))
+                     (pe-bind-dyn-ptree! cenv params)
+                     ($let ((br (pe-eval cenv body (+ depth 1))))
+                       (cons 'dyn (list '$lambda params (pe-res->ast br))))))))
 
            ((= hd '$let)
             ($let* ((bindings (car args))
@@ -563,8 +565,8 @@
                 (true
                  ($let ((ars (pe-eval-list senv args (+ depth 1))))
                    ($if ($and (sym? hd)
-                              ($and (not (sym-in-list? hd (deref! redefined-syms)))
-                                    (pe-all-static? ars)))
+                              (not (member? hd (deref! redefined-syms)))
+                              (pe-all-static? ars))
                         ($let ((folded (pe-apply-pure hd (map cdr ars))))
                           ($if folded
                                folded

@@ -53,11 +53,6 @@
   ($define! direct-fns     (ref! ()))
   ($define! redefined-syms (ref! ()))
 
-  ($defn! sym-in-list? (s xs)
-    ($if (null? xs)
-         false
-         ($if (= s (car xs)) true (sym-in-list? s (cdr xs)))))
-
   ($defn! lookup-assoc (s xs)
     ($if (null? xs)
          false
@@ -86,7 +81,7 @@
       ((null? ps) true)
       ((pair? ps)
        ($let ((p (car ps)))
-         ($if ($and (sym? p) ($and (!= p '_) (not (sym-in-list? p seen))))
+         ($if ($and (sym? p) ($and (!= p '_) (not (member? p seen))))
               (simple-params? (cdr ps) (cons p seen))
               false)))
       (true false)))
@@ -140,7 +135,7 @@
                           ($and ($or (= (car args) '_) (sym? (car args)))
                                 (fast-body? (cadr args))))))
              ((= hd 'env) false)
-             (($and (sym? hd) (sym-in-list? hd (deref! dyn-vaus))) false)
+             (($and (sym? hd) (member? hd (deref! dyn-vaus))) false)
              ((iife-fast? hd args) true)
              (true ($and (fast-body? hd) (fast-list? args)))))))
 
@@ -232,11 +227,11 @@
              ((= hd '$begin)
               ($if (null? args) false (has-self-tail? self-name (last-elem args))))
              ((= hd '$let)
-              ($if (sym-in-list? self-name (map car (car args)))
+              ($if (member? self-name (map car (car args)))
                    false
                    (has-self-tail? self-name (cadr args))))
              ((iife-fast? hd args)
-              ($if (sym-in-list? self-name (cadr hd))
+              ($if (member? self-name (cadr hd))
                    false
                    (has-self-tail? self-name (caddr hd))))
              (true false)))))
@@ -324,14 +319,14 @@
   ($define! unboxed-fns (ref! ()))
 
   ($defn! int-bin-op? (s)
-    ($if (sym-in-list? s (deref! redefined-syms))
+    ($if (member? s (deref! redefined-syms))
          false
-         ($or (= s '+) ($or (= s '-) ($or (= s '*) (= s '/))))))
+         ($or (= s '+) (= s '-) (= s '*) (= s '/))))
 
   ($defn! int-cmp-op? (s)
-    ($if (sym-in-list? s (deref! redefined-syms))
+    ($if (member? s (deref! redefined-syms))
          false
-         ($or (= s '=) ($or (= s '<) ($or (= s '<=) ($or (= s '>) (= s '>=)))))))
+         ($or (= s '=) (= s '<) (= s '<=) (= s '>) (= s '>=))))
 
   ($defn! int-cmp-c (s)
     ($cond
@@ -372,7 +367,7 @@
   ($defn! int-expr? (self-name arity params e)
     ($cond
       ((int? e) ($and (<= e 9000000000000000000) (>= e -9000000000000000000)))
-      ((sym? e) (sym-in-list? e params))
+      ((sym? e) (member? e params))
       ((pair? e)
        ($let ((hd (car e))
               (args (cdr e)))
@@ -489,7 +484,7 @@
          ()
          ($let ((e (car entries)))
            ($begin
-             ($unless (sym-in-list? (car e) (deref! redefined-syms))
+             ($unless (member? (car e) (deref! redefined-syms))
                (ref-set! direct-fns
                  (cons (list (car e) (sym->string (cadr e)) (caddr e) false)
                        (deref! direct-fns))))
@@ -625,18 +620,8 @@
   ($define! unboxed-flt-fns (ref! ()))
 
   ($defn! flt-un-op? (s)
-    ($if (sym-in-list? s (deref! redefined-syms))
-         false
-         ($or (= s 'neg)
-              ($or (= s 'abs)
-                   ($or (= s 'sqrt)
-                        ($or (= s 'sin)
-                             ($or (= s 'cos)
-                                  ($or (= s 'tan)
-                                       ($or (= s 'exp)
-                                            ($or (= s 'log)
-                                                 ($or (= s 'floor)
-                                                      ($or (= s 'ceil) (= s 'round)))))))))))))
+    ($and (not (member? s (deref! redefined-syms)))
+          (member? s '(neg abs sqrt sin cos tan exp log floor ceil round))))
 
   ($defn! flt-un-c (s)
     ($cond
@@ -689,7 +674,7 @@
     ($cond
       ((float? e) true)
       ((int? e) ($and (<= e 9000000000000000) (>= e -9000000000000000)))
-      ((sym? e) (sym-in-list? e params))
+      ((sym? e) (member? e params))
       ((pair? e)
        ($let ((hd (car e))
               (args (cdr e)))
@@ -1070,7 +1055,7 @@
            (($and (= hd 'env) (null? args))
             "v_env(_env)")
 
-           (($and (sym? hd) (sym-in-list? hd (deref! dyn-vaus)))
+           (($and (sym? hd) (member? hd (deref! dyn-vaus)))
             (string-append "rt_apply_dyn(_env, rt_env_get(_env, " (c-str-lit (sym->string hd)) "), " (gen-datum args) ")"))
 
            ;; Unified static direct call path (handles BOTH user functions and all built-in primitives!)
@@ -1078,11 +1063,11 @@
             ($if (lookup-assoc hd (deref! cur-locals))
                  (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")")
                  ($if ($and (= hd 'text)
-                            ($and (not (sym-in-list? 'text (deref! redefined-syms)))
-                                  ($and (= (length args) 1)
-                                        ($and (pair? (car args))
-                                              ($and (= (car (car args)) '$quote)
-                                                    (is-char-list? (cadr (car args))))))))
+                            (not (member? 'text (deref! redefined-syms)))
+                            (= (length args) 1)
+                            (pair? (car args))
+                            (= (car (car args)) '$quote)
+                            (is-char-list? (cadr (car args))))
                       (string-append "v_text_cstr(" (c-str-lit (cadr (car args))) ")")
                       ($let ((df (lookup-direct-entry hd (length args) (deref! direct-fns))))
                         ($if df
