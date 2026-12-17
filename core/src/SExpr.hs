@@ -13,7 +13,6 @@ module SExpr
     mkSym,
     underscoreId,
     bumpDefVersion,
-    bumpSetVersion,
     getSymVersion,
     getDefVersion,
     Env (..),
@@ -25,7 +24,6 @@ module SExpr
     mkTable,
     emptyFrame,
     frameInsert,
-    frameUpdate,
     frameLookup,
     envSymbols,
     Eval (..),
@@ -126,11 +124,6 @@ bumpDefVersion :: Int -> IO ()
 bumpDefVersion !sid = do
   atomicModifyIORef' symVersionsRef $ \m -> (IntMap.insertWith (+) sid 1 m, ())
   atomicModifyIORef' defVersionsRef $ \m -> (IntMap.insertWith (+) sid 1 m, ())
-
-{-# INLINE bumpSetVersion #-}
-bumpSetVersion :: Int -> IO ()
-bumpSetVersion !sid =
-  atomicModifyIORef' symVersionsRef $ \m -> (IntMap.insertWith (+) sid 1 m, ())
 
 {-# INLINE getSymVersion #-}
 getSymVersion :: Int -> IO Int
@@ -278,7 +271,6 @@ data CExprIO
   = CIOLit !SExpr
   | CIOLocal0
   | CIOLexGet !Frame !Int
-  | CIOSet !Frame !Int !CExprIO
   | CIOBegin !CExprIO !CExprIO
   | CIOIfEq !CExprIO !CExprIO !CExprIO !CExprIO
   | CIOAddInt !CExprIO !Int
@@ -315,7 +307,6 @@ data Op
   | OpIf
   | OpBegin
   | OpDef
-  | OpSet
   | OpComptime
   | OpCallCC
   | OpCont !(SExpr -> IO EvalResult)
@@ -423,29 +414,6 @@ frameInsert !k !v (F3 k1 v1 k2 v2 k3 v3)
 frameInsert !k !v (FTable arr m)
   | k >= 0 && k < tableSize = FTable (tableSet k v arr) m
   | otherwise = FTable arr (IntMap.insert k v m)
-
-frameUpdate :: Int -> SExpr -> FrameData -> Maybe FrameData
-frameUpdate _ _ FEmpty = Nothing
-frameUpdate !k !v (F1 k1 _)
-  | k == k1 = Just (F1 k v)
-  | otherwise = Nothing
-frameUpdate !k !v (F2 k1 v1 k2 v2)
-  | k == k1 = Just (F2 k v k2 v2)
-  | k == k2 = Just (F2 k1 v1 k v)
-  | otherwise = Nothing
-frameUpdate !k !v (F3 k1 v1 k2 v2 k3 v3)
-  | k == k1 = Just (F3 k v k2 v2 k3 v3)
-  | k == k2 = Just (F3 k1 v1 k v k3 v3)
-  | k == k3 = Just (F3 k1 v1 k2 v2 k v)
-  | otherwise = Nothing
-frameUpdate k@(I# k#) !v (FTable arr m)
-  | 1# <- k# >=# 0#,
-    1# <- k# <# 64# =
-      case indexSmallArray# arr k# of
-        (# SVal _ #) -> Just (FTable (tableSet k v arr) m)
-        (# SEmpty #) -> Nothing
-  | IntMap.member k m = Just (FTable arr (IntMap.insert k v m))
-  | otherwise = Nothing
 
 frameKeys :: FrameData -> [Int]
 frameKeys FEmpty = []

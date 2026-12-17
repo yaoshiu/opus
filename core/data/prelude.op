@@ -313,7 +313,7 @@
 
   ($define! $set-attr!
     ($vau (obj name val) env
-          ((env obj) (@ $set! name (@ $quote (env val))))))
+          ((env obj) (@ $define! name (@ $quote (env val))))))
 
   ($define! $class
     ($vau (parent . body) env

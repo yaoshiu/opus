@@ -334,23 +334,6 @@ static Val rt_env_define(Env *e, const char *name, Val val) {
     return v_nil();
 }
 
-static Val rt_env_set(Env *e, const char *name, Val val) {
-    const char *k = rt_intern(name);
-    for (Env *cur = e; cur; cur = cur->parent) {
-        pthread_mutex_lock(&cur->mu);
-        for (Binding *b = cur->head; b; b = b->next) {
-            if (b->name == k) {
-                b->val = val;
-                pthread_mutex_unlock(&cur->mu);
-                return val;
-            }
-        }
-        pthread_mutex_unlock(&cur->mu);
-    }
-    fprintf(stderr, "RuntimeError: '%s' not found in $set!\n", name);
-    exit(1);
-}
-
 static Val rt_env_get(Env *e, const char *name) {
     const char *k = rt_intern(name);
     for (Env *cur = e; cur; cur = cur->parent) {
@@ -480,11 +463,6 @@ static Val rt_eval(Env *env, Val expr) {
                     Val lhs = v_car(args);
                     Val rhs = rt_eval(env, v_car(v_cdr(args)));
                     return rt_bind_ptree(env, lhs, rhs);
-                }
-                if (strcmp(s, "$set!") == 0) {
-                    Val lhs = v_car(args);
-                    Val rhs = rt_eval(env, v_car(v_cdr(args)));
-                    return rt_env_set(env, lhs.as.sym, rhs);
                 }
                 if (strcmp(s, "$vau") == 0) {
                     return v_vau(env, v_car(args), v_car(v_cdr(args)), v_car(v_cdr(v_cdr(args))));

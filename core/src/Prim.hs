@@ -192,7 +192,6 @@ wrapGeneral op = SOp $ ctor $ \args -> evalArgs args >>= apply op
     ctor = case op of
       SOp (OpIO _) -> OpIO
       SOp OpDef -> OpIO
-      SOp OpSet -> OpIO
       SOp OpCallCC -> OpIO
       SOp (OpCont _) -> OpIO
       _ -> Op
@@ -647,7 +646,6 @@ roundPrim x = do
 primitives :: [(Text, SExpr)]
 primitives =
   [ ("$define!", SOp OpDef),
-    ("$set!", SOp OpSet),
     ("$if", SOp OpIf),
     ("$vau", SOp $ OpVauCtor $ ternary vau),
     ("wrap", unaryApp wrap),

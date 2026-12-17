@@ -242,11 +242,10 @@
              (pe-count-defs-go args tbl)))))
 
   ($defn! pe-immutable-sym? (s)
-    ($and (not (sym-in-list? s (deref! mutated-syms)))
-          ($let ((tbl (deref! pe-def-counts)))
-            ($if tbl
-                 (<= ($if (dict-has?! tbl s) (dict-get! tbl s) 0) 1)
-                 false))))
+    ($let ((tbl (deref! pe-def-counts)))
+      ($if tbl
+           (<= ($if (dict-has?! tbl s) (dict-get! tbl s) 0) 1)
+           false)))
 
   ($defn! pe-flatten-begin (es acc)
     ($if (null? es)
@@ -467,10 +466,6 @@
                    ($begin
                      (pe-bind-dyn-ptree! senv lhs)
                      (cons 'dyn (list '$define! lhs (pe-res->ast rr)))))))))
-
-           ((= hd '$set!)
-            ($let ((rr (pe-eval senv (cadr args) (+ depth 1))))
-              (cons 'dyn (list '$set! (car args) (pe-res->ast rr)))))
 
            ((= hd '$vau)
             (cons 'static (list '%vau senv (car args) (cadr args) (caddr args))))

@@ -51,7 +51,6 @@
   ($define! dyn-vaus       (ref! ()))
   ($define! cur-locals     (ref! ()))
   ($define! direct-fns     (ref! ()))
-  ($define! mutated-syms   (ref! ()))
   ($define! redefined-syms (ref! ()))
 
   ($defn! sym-in-list? (s xs)
@@ -66,19 +65,17 @@
               (cdr (car xs))
               (lookup-assoc s (cdr xs)))))
 
-  ($defn! collect-mutated! (e)
+  ($defn! collect-redefined! (e)
     ($if (not (pair? e))
          ()
          ($let ((hd (car e))
                 (args (cdr e)))
            ($begin
-             ($when ($and (= hd '$set!) ($and (pair? args) (sym? (car args))))
-               (ref-set! mutated-syms (cons (car args) (deref! mutated-syms))))
              ($when ($and ($or (= hd '$define!) (= hd '$defn!))
                           ($and (pair? args) (sym? (car args))))
                (ref-set! redefined-syms (cons (car args) (deref! redefined-syms))))
-             (collect-mutated! hd)
-             (collect-mutated! args)))))
+             (collect-redefined! hd)
+             (collect-redefined! args)))))
 
   ($defn! fresh-fn-name ()
     ($let ((n (atomic-add! fn-counter 1)))
@@ -142,10 +139,6 @@
                     ($and (pair? (cdr args))
                           ($and ($or (= (car args) '_) (sym? (car args)))
                                 (fast-body? (cadr args))))))
-             ((= hd '$set!)
-              ($and (pair? args)
-                    ($and (pair? (cdr args))
-                          ($and (sym? (car args)) (fast-body? (cadr args))))))
              ((= hd 'env) false)
              (($and (sym? hd) (sym-in-list? hd (deref! dyn-vaus))) false)
              ((iife-fast? hd args) true)
@@ -512,9 +505,8 @@
                ($let ((lhs (cadr st))
                       (rhs (caddr st)))
                  ($when ($and (sym? lhs)
-                              ($and (not (sym-in-list? lhs (deref! mutated-syms)))
-                                    ($and (not (lookup-assoc lhs (deref! pre-fn-names)))
-                                          ($and (pair? rhs) (= (car rhs) '$lambda)))))
+                              ($and (not (lookup-assoc lhs (deref! pre-fn-names)))
+                                    ($and (pair? rhs) (= (car rhs) '$lambda))))
                    ($let ((params (cadr rhs))
                           (body (caddr rhs)))
                      ($when ($and (simple-params? params ()) (fast-body? body))
@@ -831,13 +823,11 @@
                    (uname (string-append fname "_u"))
                    (flname (string-append fname "_f"))
                    (unboxed? ($and (> arity 0)
-                                   ($and (not (sym-in-list? self-name (deref! mutated-syms)))
-                                         (int-expr? self-name arity params body))))
+                                   (int-expr? self-name arity params body)))
                    (unboxed-flt? ($and (not unboxed?)
                                        ($and (> arity 0)
-                                             ($and (not (sym-in-list? self-name (deref! mutated-syms)))
-                                                   ($and (has-float-hint? body)
-                                                         (flt-expr? self-name arity params body))))))
+                                             ($and (has-float-hint? body)
+                                                   (flt-expr? self-name arity params body)))))
                    (cparams (gen-c-params arity 0))
                    (proto (string-append
                             ($if unboxed?
@@ -850,7 +840,7 @@
                             "static Val " fname "(Env *_penv, Val _args);\n")))
              ($begin
                ;; Register direct-call & unboxed entries BEFORE compiling body so recursive calls use fast paths!
-               ($when ($and top-level? ($and (sym? self-name) (not (sym-in-list? self-name (deref! mutated-syms)))))
+               ($when ($and top-level? (sym? self-name))
                  ($begin
                    ($unless pre-fn
                      (ref-set! direct-fns (cons (list self-name dname arity true) (deref! direct-fns))))
@@ -1049,12 +1039,6 @@
                            (string-append "rt_env_define(_env, " (c-str-lit (sym->string lhs)) ", " (gen-expr rhs) ")"))))
                 (true
                  (string-append "rt_bind_ptree(_env, " (gen-datum lhs) ", " (gen-expr rhs) ")")))))
-
-           ((= hd '$set!)
-            ($let ((loc (lookup-assoc (car args) (deref! cur-locals))))
-              ($if loc
-                   (string-append "({ " loc " = " (gen-expr (cadr args)) "; v_nil(); })")
-                   (string-append "rt_env_set(_env, " (c-str-lit (sym->string (car args))) ", " (gen-expr (cadr args)) ")"))))
 
            ((= hd '$vau)
             (string-append "v_vau(_env, " (gen-datum (car args)) ", " (gen-datum (cadr args)) ", " (gen-datum (caddr args)) ")"))

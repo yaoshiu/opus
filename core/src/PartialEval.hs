@@ -87,19 +87,16 @@ sexprToList SNil = Just []
 sexprToList (SPair h t) = (h :) <$> sexprToList t
 sexprToList _ = Nothing
 
--- | Collect symbols mutated by $set! or defined more than once, so they cannot be treated as immutable constants.
+-- | Collect symbols defined more than once, so they cannot be treated as immutable constants.
 collectMutableSyms :: SExpr -> IntSet.IntSet
 collectMutableSyms root =
-  let (setSyms, defCounts) = go root (IntSet.empty, IntMap.empty)
-      multiDefs = IntMap.keysSet (IntMap.filter (> (1 :: Int)) defCounts)
-   in IntSet.union setSyms multiDefs
+  let defCounts = go root IntMap.empty
+   in IntMap.keysSet (IntMap.filter (> (1 :: Int)) defCounts)
   where
-    go (SPair (SSym (Sym _ "$set!")) (SPair (SSym (Sym sid _)) rest)) (s, d) =
-      go rest (IntSet.insert sid s, d)
-    go (SPair (SSym (Sym _ "$define!")) (SPair (SSym (Sym sid _)) rest)) (s, d) =
-      go rest (s, IntMap.insertWith (+) sid 1 d)
-    go (SPair (SSym (Sym _ "$defn!")) (SPair (SSym (Sym sid _)) rest)) (s, d) =
-      go rest (s, IntMap.insertWith (+) sid 1 d)
+    go (SPair (SSym (Sym _ "$define!")) (SPair (SSym (Sym sid _)) rest)) d =
+      go rest (IntMap.insertWith (+) sid 1 d)
+    go (SPair (SSym (Sym _ "$defn!")) (SPair (SSym (Sym sid _)) rest)) d =
+      go rest (IntMap.insertWith (+) sid 1 d)
     go (SPair h t) acc = go t (go h acc)
     go _ acc = acc
 
@@ -150,7 +147,7 @@ bindParamSpec (PTreeSpec ptree) args loc0 = bindPTree ptree args loc0
     bindPTree _ _ _ = Nothing
 
 -- | Run tag-based effect-tracked partial evaluation on an Opus AST in the given environment.
--- Only native IO/state primitives carry an effect tag (OpIO/OpDef/OpSet/OpCallCC);
+-- Only native IO/state primitives carry an effect tag (OpIO/OpDef/OpCallCC);
 -- taint propagates strictly through values and calls — zero naming heuristics!
 partialEval :: Env -> SExpr -> IO SExpr
 partialEval env ast = do
@@ -340,18 +337,12 @@ peDispatch fuelRef muts env locals depth headExpr name opVal argsExpr origExpr =
     Just [] -> pure (Static SNil)
     Just stmts -> peBegin fuelRef muts env locals depth stmts
 
-  -- $define! / $set!: preserve side effect, partially evaluate RHS!
+  -- $define!: preserve side effect, partially evaluate RHS!
   SOp OpDef -> case argsExpr of
     SPair lhs (SPair rhs SNil) -> do
       prhs <- peExpr fuelRef muts env locals (depth + 1) rhs
       rhsAst <- reifyIO prhs
       pure $ Dynamic (listToSExpr [mkSym "$define!", lhs, rhsAst])
-    _ -> pure (Dynamic origExpr)
-  SOp OpSet -> case argsExpr of
-    SPair lhs (SPair rhs SNil) -> do
-      prhs <- peExpr fuelRef muts env locals (depth + 1) rhs
-      rhsAst <- reifyIO prhs
-      pure $ Dynamic (listToSExpr [mkSym "$set!", lhs, rhsAst])
     _ -> pure (Dynamic origExpr)
 
   -- Pure binary primitives (+, -, *, /, cons, =, <)
@@ -690,8 +681,6 @@ peBegin fuelRef muts env locals depth stmts = go locals [] stmts
                   Nothing -> IntMap.insert sid (Dynamic sym) locs
               _ -> IntMap.insert sid (Dynamic sym) locs
       | otherwise = IntMap.insert sid (Dynamic sym) locs
-    propagateDef locs (Dynamic (SPair (SSym (Sym _ "$set!")) (SPair sym@(SSym (Sym sid _)) _))) =
-      IntMap.insert sid (Dynamic sym) locs
     propagateDef locs _ = locs
 
     extractStaticRhs v@(SInt _) = Just v

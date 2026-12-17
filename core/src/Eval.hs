@@ -10,7 +10,6 @@ module Eval
     eval',
     evalFast,
     runEval,
-    updateEnv,
     apply,
     countLen,
     inspectFunctionIR,
@@ -69,11 +68,9 @@ import SExpr
     Slot (..),
     Sym (..),
     bumpDefVersion,
-    bumpSetVersion,
     envFrame,
     frameInsert,
     frameLookup,
-    frameUpdate,
     getDefVersion,
     getSymVersion,
     mkSym,
@@ -689,14 +686,6 @@ compileCExprIO staticParent params selfCache expr0 = do
             mb <- go symDeps defDeps isTail b
             pure $ CIOBegin <$> ma <*> mb
           _ -> pure Nothing
-        Just (SOp OpSet) -> case args of
-          SPair (SSym (Sym tsid _)) (SPair valExpr SNil) | not (isLocal0 tsid) -> do
-            recDep defDeps tsid
-            mFrame <- lookupEnvFrame tsid staticParent
-            case mFrame of
-              Nothing -> pure Nothing
-              Just f -> fmap (CIOSet f tsid) <$> go symDeps defDeps False valExpr
-          _ -> pure Nothing
         Just (SOp OpIf) -> case args of
           SPair (SPair (SSym (Sym eqSid _)) (SPair a (SPair b SNil))) (SPair t (SPair f SNil)) -> do
             recDep symDeps eqSid
@@ -738,20 +727,6 @@ evalCIO0 = go
       case frameLookup sid fd of
         Just v -> pure (Right v)
         Nothing -> pure $ Left $ RuntimeError "unbound lexical slot"
-    go (CIOSet frameRef sid e) = do
-      rv <- go e
-      case rv of
-        Left err -> pure (Left err)
-        Right v -> do
-          ok <- atomicModifyIORef' frameRef $ \fd ->
-            case frameUpdate sid v fd of
-              Just fd' -> (fd', True)
-              Nothing -> (fd, False)
-          if ok
-            then do
-              bumpSetVersion sid
-              pure (Right v)
-            else pure $ Left $ RuntimeError "unbound lexical slot"
     go (CIOBegin a b) = do
       ra <- go a
       case ra of
@@ -784,20 +759,6 @@ evalCIO1 !root = go root
       case frameLookup sid fd of
         Just v -> pure (Right v)
         Nothing -> pure $ Left $ RuntimeError "unbound lexical slot"
-    go (CIOSet frameRef sid e) !v0 = do
-      rv <- go e v0
-      case rv of
-        Left err -> pure (Left err)
-        Right v -> do
-          ok <- atomicModifyIORef' frameRef $ \fd ->
-            case frameUpdate sid v fd of
-              Just fd' -> (fd', True)
-              Nothing -> (fd, False)
-          if ok
-            then do
-              bumpSetVersion sid
-              pure (Right v)
-            else pure $ Left $ RuntimeError "unbound lexical slot"
     go (CIOBegin a b) !v0 = do
       ra <- go a v0
       case ra of
@@ -2077,12 +2038,6 @@ apply' (SOp OpDef) args env k = case args of
   SPair sym (SPair _ SNil) ->
     pure $ Left $ TypeError $ renderVal True sym <> " not a symbol"
   _ -> arityErr 2 args
-apply' (SOp OpSet) args env k = case args of
-  SPair (SSym sym) (SPair valExpr SNil) ->
-    evalFast valExpr env $ \val -> unEval (updateEnv sym val) env k
-  SPair sym (SPair _ SNil) ->
-    pure $ Left $ TypeError $ renderVal True sym <> " not a symbol"
-  _ -> arityErr 2 args
 apply' (SOp OpCallCC) args env k = case args of
   SPair opExpr SNil ->
     evalFast opExpr env $ \op ->
@@ -2197,30 +2152,6 @@ apply' op _ _ _ = pure $ Left $ TypeError $ renderVal True op <> " not an operat
 {-# INLINE apply #-}
 apply :: SExpr -> SExpr -> Eval SExpr
 apply op args = Eval $ \env k -> apply' op args env k
-
-updateEnv :: Sym -> SExpr -> Eval SExpr
-updateEnv (Sym sid txt) val = Eval $ \env k -> go env k
-  where
-    go (EnvRoot frameRef) k = do
-      ok <- atomicModifyIORef' frameRef $ \fd ->
-        case frameUpdate sid val fd of
-          Just fd' -> (fd', True)
-          Nothing -> (fd, False)
-      if ok
-        then do
-          bumpSetVersion sid
-          k val
-        else pure $ Left $ RuntimeError $ "'" <> txt <> "' not found"
-    go (EnvChild p frameRef) k = do
-      ok <- atomicModifyIORef' frameRef $ \fd ->
-        case frameUpdate sid val fd of
-          Just fd' -> (fd', True)
-          Nothing -> (fd, False)
-      if ok
-        then do
-          bumpSetVersion sid
-          k val
-        else go p k
 
 eval' :: SExpr -> Env -> (SExpr -> IO EvalResult) -> IO EvalResult
 eval' (SSym (Sym sid txt)) env k = IO $ \s ->
