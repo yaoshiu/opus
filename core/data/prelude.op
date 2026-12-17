@@ -175,6 +175,15 @@
                  (env (@ $let (list (car bindings))
                          (@ $let* (cdr bindings) b)))))))
 
+  ($define! $loop
+    ($vau (name bindings . body) env
+          (env
+            (@ $let ()
+               (@ $define! name
+                  (@ $lambda (map car bindings)
+                     ($if (null? (cdr body)) (car body) (cons $begin body))))
+               (cons name (map cadr bindings))))))
+
   ($define! $defn!
     ($vau (name params . body) env
           (env (@ $define! name

@@ -618,6 +618,16 @@
                                             (cons '$begin (cdr (car cs)))))
                           ($match-clauses v (cdr cs))))
               (ref! false))))
+        (pe-env-def! root '$loop-cars
+          (cons 'static
+            (list '%clos root '(bs)
+              '($if (null? bs) () (cons (car (car bs)) ($loop-cars (cdr bs))))
+              (ref! false))))
+        (pe-env-def! root '$loop-cadrs
+          (cons 'static
+            (list '%clos root '(bs)
+              '($if (null? bs) () (cons (cadr (car bs)) ($loop-cadrs (cdr bs))))
+              (ref! false))))
         (pe-eval root
           '($begin
              ($define! $defn!
@@ -630,6 +640,14 @@
                  ($if (null? bs)
                       (e ($if (null? (cdr body)) (car body) (cons '$begin body)))
                       (e (list '$let (list (car bs)) (cons '$let* (cons (cdr bs) body)))))))
+             ($define! $loop
+               ($vau (nm bs . body) e
+                 (e (list (list '$lambda ()
+                                (list '$begin
+                                      (list '$define! nm
+                                            (list '$lambda ($loop-cars bs)
+                                                  ($if (null? (cdr body)) (car body) (cons '$begin body))))
+                                      (cons nm ($loop-cadrs bs))))))))
              ($define! $cond
                ($vau clauses e
                  ($if (null? clauses)
