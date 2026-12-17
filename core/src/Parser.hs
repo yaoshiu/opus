@@ -117,20 +117,35 @@ single = sc *> expr <* eof
 preprocessIndent :: Text -> Text
 preprocessIndent input =
   let rawLines = T.lines input
-      codeLines = collectLines False [] rawLines
+      codeLines = collectLines False False [] rawLines
    in go [] [] codeLines
   where
-    collectLines _ acc [] = reverse acc
-    collectLines True ((ind, prev) : restAcc) (raw : rest) =
+    hasLineCont t =
+      t == "\\" || " \\" `T.isSuffixOf` t || "\t\\" `T.isSuffixOf` t
+
+    stripLineCont t = T.stripEnd (T.init t)
+
+    collectLines _ _ acc [] = reverse acc
+    collectLines True _ ((ind, prev) : restAcc) (raw : rest) =
       let (cleaned, stillInStr) = scanLine True raw
-       in collectLines stillInStr ((ind, prev <> "\n" <> cleaned) : restAcc) rest
-    collectLines _ acc (raw : rest) =
+       in collectLines stillInStr False ((ind, prev <> "\n" <> cleaned) : restAcc) rest
+    collectLines _ cont acc (raw : rest) =
       let (noComment, inStrAfter) = scanLine False raw
-          trimmed = T.stripEnd (T.dropWhile (== ' ') noComment)
+          trimmed0 = T.stripEnd (T.dropWhile (== ' ') noComment)
           ind = T.length (T.takeWhile (== ' ') noComment)
-       in if T.null trimmed
-            then collectLines False acc rest
-            else collectLines inStrAfter ((ind, trimmed) : acc) rest
+       in if T.null trimmed0
+            then collectLines False cont acc rest
+            else
+              let nextCont = not inStrAfter && hasLineCont trimmed0
+                  body = if nextCont then stripLineCont trimmed0 else trimmed0
+               in case (cont, acc) of
+                    (True, (pInd, prev) : restAcc) ->
+                      let merged = if T.null body then prev else prev <> " " <> body
+                       in collectLines inStrAfter nextCont ((pInd, merged) : restAcc) rest
+                    _ ->
+                      if T.null body
+                        then collectLines inStrAfter nextCont acc rest
+                        else collectLines inStrAfter nextCont ((ind, body) : acc) rest
 
     go stack acc [] =
       let closes = T.replicate (length stack) ")"
