@@ -371,11 +371,11 @@
             (body (caddr info))
             (tail3 (cdr (cdr (cdr info))))
             (box-nm (deref! (car tail3)))
-            (hint-nm ($if (pair? (cdr tail3)) (deref! (cadr tail3)) false))
-            (self-nm ($if (sym? box-nm) box-nm ($if (sym? hint-nm) hint-nm false))))
+            (hint-nm ($if (pair? (cdr tail3)) (deref! (cadr tail3)) false)))
       ($if ($and (< depth 256)
                  (<= (pe-ast-size body) 16)
-                 ($or (not self-nm) (= (pe-count-occ self-nm body) 0))
+                 ($or (not (sym? box-nm)) (= (pe-count-occ box-nm body) 0))
+                 ($or (not (sym? hint-nm)) (= (pe-count-occ hint-nm body) 0))
                  (pe-inline-params? params ars ()))
            ($let* ((cenv (pe-mk-env def-senv))
                    (bp (pe-bind-inline! cenv params ars body ()))
@@ -650,9 +650,7 @@
 
   ($define! pe-prelude-skip-syms
     '($quote env raw-root! list @ $lambda car cdr cadr null? unwrap $let child *module-cache* root
-      not <= neg newline! displayln! pmap != > >= abs min max mod even? odd? caddr nth
-      length reverse append range filter foldl foldr any? all? zip take drop member?
-      string-join with-lock! pfor-each!))
+      <= >= > != neg abs min max mod even? odd?))
 
   ($define! pe-genesis-prims
     '($if $let $begin $define! $lambda $vau $quote $raw-import! wrap env
@@ -663,18 +661,12 @@
       (pe-env-def! senv (car syms) (cons 'static (cons '%prim (car syms))))
       (pe-seed-prims! senv (cdr syms))))
 
-  ($defn! pe-pin-clos! (senv syms)
-    ($when (pair? syms)
-      ($let* ((sym (car syms))
-              (hit (pe-env-get senv sym)))
-        ($when ($and hit ($and (= (car hit) 'static) (= (pe-obj-tag (cdr hit)) '%clos)))
-          (ref-set! (car (cdr (cdr (cdr (cdr (cdr hit)))))) sym)))
-      (pe-pin-clos! senv (cdr syms))))
-
   ($defn! pe-load-prelude-stmts! (senv stmts)
     ($when (pair? stmts)
       ($let ((st (car stmts)))
-        ($when ($and (pair? st) ($and (= (car st) '$define!) (sym? (cadr st))))
+        ($when ($and (pair? st)
+                     ($and ($or (= (car st) '$define!) (= (car st) '$defn!))
+                           (sym? (cadr st))))
           ($unless (member? (cadr st) pe-prelude-skip-syms)
             (pe-eval senv st 0))))
       (pe-load-prelude-stmts! senv (cdr stmts))))
@@ -687,7 +679,6 @@
       (pe-env-def! pre 'list (cons 'static (@ '%clos pre 'xs 'xs (ref! 'list))))
       (pe-env-def! pre '@    (cons 'static (@ '%clos pre 'xs 'xs (ref! '@))))
       (pe-load-prelude-stmts! pre (cdr *prelude-ast*))
-      (pe-pin-clos! pre '(map for-each! cadr id))
       (ref-set! pe-hoisted-defs ())
       ($let ((root (pe-mk-nonisolated-env pre)))
         (ref-set! pe-root-env root)

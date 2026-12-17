@@ -269,19 +269,24 @@
         ($if (null? lst) acc (go (cdr lst) (cons (car lst) acc))))
       ($lambda (lst) (go lst ()))))
 
-  ($defn! append (a b)
-    ($match a
-      (() b)
-      ((h . t) (cons h (append t b)))))
+  ($define! append
+    ($let ()
+      ($defn! rev-onto (a b)
+        ($if (null? a) b (rev-onto (cdr a) (cons (car a) b))))
+      ($lambda (a b) (rev-onto (reverse a) b))))
 
   ($defn! range (n)
     ($loop go ((k n) (acc ()))
       ($if (<= k 0) acc (go (- k 1) (cons (- k 1) acc)))))
 
-  ($defn! filter (pred lst)
-    ($match lst
-      (() ())
-      ((h . t) ($if (pred h) (cons h (filter pred t)) (filter pred t)))))
+  ($define! filter
+    ($let ()
+      ($defn! go (pred lst acc)
+        ($if (null? lst)
+             (reverse acc)
+             ($let ((h (car lst)))
+               (go pred (cdr lst) ($if (pred h) (cons h acc) acc)))))
+      ($lambda (pred lst) (go pred lst ()))))
 
   ($defn! foldl (func acc lst)
     ($match lst
@@ -313,12 +318,13 @@
       (((ha . ta) (hb . tb)) (cons (@ ha hb) (zip ta tb)))
       (_ ())))
 
-  ($defn! take (n lst)
-    ($if (<= n 0)
-         ()
-         ($match lst
-           (() ())
-           ((h . t) (cons h (take (- n 1) t))))))
+  ($define! take
+    ($let ()
+      ($defn! go (n lst acc)
+        ($if ($or (<= n 0) (null? lst))
+             (reverse acc)
+             (go (- n 1) (cdr lst) (cons (car lst) acc))))
+      ($lambda (n lst) (go n lst ()))))
 
   ($defn! drop (n lst)
     ($if (<= n 0)
