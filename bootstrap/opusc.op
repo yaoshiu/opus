@@ -5,8 +5,8 @@
   ($raw-import! bootstrap/opusc/parser.op)
   ($raw-import! bootstrap/opusc/peval.op)
   ($raw-import! bootstrap/opusc/codegen.op)
+  ($raw-import! bootstrap/opusc/lift.op)
 
-  ;; ============================================================
   ;; ============================================================
   ;; 5. Standalone Self-Hosted Driver (build / run / repl / <in> <out>)
   ;; ============================================================
@@ -39,7 +39,7 @@
             (ast0 (expand-imports (car (parse-expr src)))))
       ($begin
         (collect-redefined! ast0)
-        ($let ((ast (peval-program ast0)))
+        ($let ((ast (lambda-lift-program (peval-program ast0))))
           ($begin
             (ref-set! redefined-syms ())
             (collect-redefined! ast)
@@ -72,7 +72,7 @@
             (src (maybe-indent in-path raw-src))
             (ast0 (expand-imports (car (parse-expr src)))))
       ($begin
-        (collect-mutated! ast0)
+        (collect-redefined! ast0)
         ($let ((ast (peval-program ast0))
                (renv (child (env))))
           (renv ast)))))

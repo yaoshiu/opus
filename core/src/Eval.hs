@@ -71,7 +71,6 @@ import SExpr
     envFrame,
     frameInsert,
     frameLookup,
-    getDefVersion,
     getSymVersion,
     mkSym,
     renderVal,
@@ -651,14 +650,12 @@ compileCExpr staticParent params selfCache isTail0 expr0 = do
   deps <- readIORef depsRef
   pure (deps, res)
 
-compileCExprIO :: Env -> [Int] -> AppCache -> SExpr -> IO ([Int], [Int], Maybe CExprIO)
+compileCExprIO :: Env -> [Int] -> AppCache -> SExpr -> IO ([Int], Maybe CExprIO)
 compileCExprIO staticParent params selfCache expr0 = do
-  symDepsRef <- newIORef []
-  defDepsRef <- newIORef []
-  res <- go symDepsRef defDepsRef True expr0
-  symDeps <- readIORef symDepsRef
-  defDeps <- readIORef defDepsRef
-  pure (symDeps, defDeps, res)
+  depsRef <- newIORef []
+  res <- go depsRef True expr0
+  deps <- readIORef depsRef
+  pure (deps, res)
   where
     recDep ref sid = modifyIORef' ref (\ds -> if sid `elem` ds then ds else sid : ds)
 
@@ -666,57 +663,56 @@ compileCExprIO staticParent params selfCache expr0 = do
       [p0] -> sid == p0
       _ -> False
 
-    go _ _ _ (SInt n) = pure $ Just (CIOLit (SInt n))
-    go _ _ _ (SNum n) = pure $ Just (CIOLit (SNum n))
-    go _ _ _ (SBool b) = pure $ Just (CIOLit (SBool b))
-    go _ _ _ SNil = pure $ Just (CIOLit SNil)
-    go _ defDeps _ (SSym (Sym sid _))
+    go _ _ (SInt n) = pure $ Just (CIOLit (SInt n))
+    go _ _ (SNum n) = pure $ Just (CIOLit (SNum n))
+    go _ _ (SBool b) = pure $ Just (CIOLit (SBool b))
+    go _ _ SNil = pure $ Just (CIOLit SNil)
+    go deps _ (SSym (Sym sid _))
       | isLocal0 sid = pure $ Just CIOLocal0
       | otherwise = do
-          recDep defDeps sid
+          recDep deps sid
           mFrame <- lookupEnvFrame sid staticParent
           pure $ (\f -> CIOLexGet f sid) <$> mFrame
-    go symDeps defDeps isTail (SPair (SSym (Sym sid _)) args) = do
-      recDep symDeps sid
+    go deps isTail (SPair (SSym (Sym sid _)) args) = do
+      recDep deps sid
       mOp <- lookupEnvIO sid staticParent
       case mOp of
         Just (SOp OpBegin) -> case args of
           SPair a (SPair b SNil) -> do
-            ma <- go symDeps defDeps False a
-            mb <- go symDeps defDeps isTail b
+            ma <- go deps False a
+            mb <- go deps isTail b
             pure $ CIOBegin <$> ma <*> mb
           _ -> pure Nothing
         Just (SOp OpIf) -> case args of
           SPair (SPair (SSym (Sym eqSid _)) (SPair a (SPair b SNil))) (SPair t (SPair f SNil)) -> do
-            recDep symDeps eqSid
+            recDep deps eqSid
             mEq <- lookupEnvIO eqSid staticParent
             case mEq of
               Just (SOp (OpBin BEq)) -> do
-                ma <- go symDeps defDeps False a
-                mb <- go symDeps defDeps False b
-                mt <- go symDeps defDeps isTail t
-                mf <- go symDeps defDeps isTail f
+                ma <- go deps False a
+                mb <- go deps False b
+                mt <- go deps isTail t
+                mf <- go deps isTail f
                 pure $ CIOIfEq <$> ma <*> mb <*> mt <*> mf
               _ -> pure Nothing
           _ -> pure Nothing
         Just (SOp (OpBin BAdd)) -> case args of
-          SPair l (SPair (SInt k) SNil) -> fmap (`CIOAddInt` k) <$> go symDeps defDeps False l
+          SPair l (SPair (SInt k) SNil) -> fmap (`CIOAddInt` k) <$> go deps False l
           _ -> pure Nothing
         Just (SOp (OpBin BSub)) -> case args of
-          SPair l (SPair (SInt k) SNil) -> fmap (`CIOSubInt` k) <$> go symDeps defDeps False l
+          SPair l (SPair (SInt k) SNil) -> fmap (`CIOSubInt` k) <$> go deps False l
           _ -> pure Nothing
         Just (SOp (OpApp0 sp0 e0 c0)) | c0 /= selfCache -> case args of
           SNil -> do
-            (s0, d0, mIO0) <- compileCExprIO sp0 [] c0 e0
-            mapM_ (recDep symDeps) s0
-            mapM_ (recDep defDeps) d0
+            (d0, mIO0) <- compileCExprIO sp0 [] c0 e0
+            mapM_ (recDep deps) d0
             pure $ (\ce -> CIOCall0 (evalCIO0 ce)) <$> mIO0
           _ -> pure Nothing
         Just (SOp (OpApp1 _ _ _ c1)) | c1 == selfCache && isTail -> case args of
-          SPair a1 SNil -> fmap CIOSelfTail1 <$> go symDeps defDeps False a1
+          SPair a1 SNil -> fmap CIOSelfTail1 <$> go deps False a1
           _ -> pure Nothing
         _ -> pure Nothing
-    go _ _ _ _ = pure Nothing
+    go _ _ _ = pure Nothing
 
 evalCIO0 :: CExprIO -> IO EvalResult
 evalCIO0 = go
@@ -1421,12 +1417,6 @@ symDepsValid ((sid, ver) : rest) = do
   cur <- getSymVersion sid
   if cur == ver then symDepsValid rest else pure False
 
-defDepsValid :: [(Int, Int)] -> IO Bool
-defDepsValid [] = pure True
-defDepsValid ((sid, ver) : rest) = do
-  cur <- getDefVersion sid
-  if cur == ver then defDepsValid rest else pure False
-
 tier2HookRef :: IORef (Maybe (Int -> CExpr -> Text -> IO (Maybe CompiledOp)))
 tier2HookRef = unsafePerformIO $ newIORef Nothing
 {-# NOINLINE tier2HookRef #-}
@@ -1442,45 +1432,41 @@ getCompiled staticParent params expr cacheRef = do
   mEntry <- readIORef cacheRef
   case mEntry of
     Just entry -> do
-      ok1 <- symDepsValid (ceSymDeps entry)
-      if ok1
+      ok <- symDepsValid (ceSymDeps entry)
+      if ok
         then do
-          ok2 <- defDepsValid (ceDefDeps entry)
-          if ok2
-            then do
-              case ceTier2Pending entry of
-                Nothing -> pure (ceCompiled entry)
-                Just (arity, cexpr, ir, hotRef, startedRef) -> do
-                  n <- readIORef hotRef
-                  let !n' = n + 1
-                  writeIORef hotRef n'
-                  when (n' == tier2Threshold) $ do
-                    already <- atomicModifyIORef' startedRef (\b -> (True, b))
-                    when (not already) $ do
-                      mHook <- readIORef tier2HookRef
-                      case mHook of
-                        Nothing -> pure ()
-                        Just compileTier2 -> do
-                          let sDeps = ceSymDeps entry
-                          _ <- forkIO $ do
-                            mOp <- compileTier2 arity cexpr ir
-                            case mOp of
-                              Nothing -> pure ()
-                              Just tier2Op -> do
-                                stillValid <- symDepsValid sDeps
-                                when stillValid $
-                                  writeIORef cacheRef $
-                                    Just (CacheEntry sDeps [] (Just tier2Op) 2 Nothing)
-                          pure ()
-                  pure (ceCompiled entry)
-            else recompile
+          case ceTier2Pending entry of
+            Nothing -> pure (ceCompiled entry)
+            Just (arity, cexpr, ir, hotRef, startedRef) -> do
+              n <- readIORef hotRef
+              let !n' = n + 1
+              writeIORef hotRef n'
+              when (n' == tier2Threshold) $ do
+                already <- atomicModifyIORef' startedRef (\b -> (True, b))
+                when (not already) $ do
+                  mHook <- readIORef tier2HookRef
+                  case mHook of
+                    Nothing -> pure ()
+                    Just compileTier2 -> do
+                      let sDeps = ceSymDeps entry
+                      _ <- forkIO $ do
+                        mOp <- compileTier2 arity cexpr ir
+                        case mOp of
+                          Nothing -> pure ()
+                          Just tier2Op -> do
+                            stillValid <- symDepsValid sDeps
+                            when stillValid $
+                              writeIORef cacheRef $
+                                Just (CacheEntry sDeps (Just tier2Op) 2 Nothing)
+                      pure ()
+              pure (ceCompiled entry)
         else recompile
     Nothing -> recompile
   where
     recompile = do
       if hasDup params
         then do
-          writeIORef cacheRef (Just (CacheEntry [] [] Nothing 0 Nothing))
+          writeIORef cacheRef (Just (CacheEntry [] Nothing 0 Nothing))
           pure Nothing
         else do
           (depIds, mCExpr) <- compileCExpr staticParent params cacheRef True expr
@@ -1496,22 +1482,21 @@ getCompiled staticParent params expr cacheRef = do
                   startedRef <- newIORef False
                   pure (Just (arity, cexpr, ir, hotRef, startedRef))
                 _ -> pure Nothing
-              writeIORef cacheRef (Just (CacheEntry sDeps [] compiled 1 pending))
+              writeIORef cacheRef (Just (CacheEntry sDeps compiled 1 pending))
               pure compiled
             Nothing
               | length params <= 1 -> do
-                  (sIds, dIds, mCIO) <- compileCExprIO staticParent params cacheRef expr
+                  (sIds, mCIO) <- compileCExprIO staticParent params cacheRef expr
                   sDeps <- traverse (\sid -> (,) sid <$> getSymVersion sid) sIds
-                  dDeps <- traverse (\sid -> (,) sid <$> getDefVersion sid) dIds
                   let compiled = case (params, mCIO) of
                         ([], Just cio) -> Just (CIOOp0 (evalCIO0 cio))
                         ([_], Just cio) -> Just (CIOOp1 (evalCIO1 cio))
                         _ -> Nothing
-                  writeIORef cacheRef (Just (CacheEntry sDeps dDeps compiled 0 Nothing))
+                  writeIORef cacheRef (Just (CacheEntry sDeps compiled 0 Nothing))
                   pure compiled
               | otherwise -> do
                   sDeps <- traverse (\sid -> (,) sid <$> getSymVersion sid) depIds
-                  writeIORef cacheRef (Just (CacheEntry sDeps [] Nothing 0 Nothing))
+                  writeIORef cacheRef (Just (CacheEntry sDeps Nothing 0 Nothing))
                   pure Nothing
     hasDup [a, b] = a == b
     hasDup [a, b, c] = a == b || a == c || b == c
@@ -2202,9 +2187,8 @@ getFunctionTier fn = case fn of
       case mEntry of
         Nothing -> pure $ Right (mkSym "uncompiled")
         Just entry -> do
-          ok1 <- symDepsValid (ceSymDeps entry)
-          ok2 <- defDepsValid (ceDefDeps entry)
-          if not (ok1 && ok2)
+          ok <- symDepsValid (ceSymDeps entry)
+          if not ok
             then pure $ Right (mkSym "stale")
             else case (ceTier entry, ceCompiled entry) of
               (2, Just _) -> pure $ Right (mkSym "tier2-llvm")

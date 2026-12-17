@@ -187,7 +187,7 @@ llvmCompilePrim fn = do
         Left msg -> throwError $ RuntimeError msg
         Right soPath -> liftIO $ do
           compiled <- loadCompiledOp arity cexpr soPath
-          writeIORef cacheRef (Just (CacheEntry symDeps [] (Just compiled) 2 Nothing))
+          writeIORef cacheRef (Just (CacheEntry symDeps (Just compiled) 2 Nothing))
           pure fn
 
 llvmAsmPrim :: SExpr -> Eval SExpr

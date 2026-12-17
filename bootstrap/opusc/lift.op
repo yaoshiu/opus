@@ -1,0 +1,444 @@
+;; lift.op - General Lambda Lifting Pass for opusc
+;; Lifts local $define!/$defn! lambdas (including mutually recursive local
+;; function groups!) to top-level functions with explicit captured free-variable
+;; parameters, unlocking direct calls, musttail mutual TCO, and zero-env fast bodies.
+
+($begin
+  ($define! ll-counter (ref! 0))
+  ($define! ll-lifted  (ref! ()))
+
+  ($defn! ll-fresh-sym ()
+    (string->sym (string-append "__ll_fn_" (show (atomic-add! ll-counter 1)))))
+
+  ($defn! ll-param-syms (ps)
+    ($cond
+      ((null? ps) ())
+      ((sym? ps) ($if (= ps '_) () (list ps)))
+      ((pair? ps) (append (ll-param-syms (car ps)) (ll-param-syms (cdr ps))))
+      (true ())))
+
+  ($defn! ll-any-in? (xs ys)
+    ($if (null? xs)
+         false
+         ($if (sym-in-list? (car xs) ys)
+              true
+              (ll-any-in? (cdr xs) ys))))
+
+  ($defn! ll-safe-list? (xs)
+    ($if (null? xs)
+         true
+         ($if (pair? xs)
+              ($and (ll-safe-body? (car xs)) (ll-safe-list? (cdr xs)))
+              true)))
+
+  ($defn! ll-safe-body? (e)
+    ($if (not (pair? e))
+         true
+         ($let ((hd (car e))
+                (args (cdr e)))
+           ($cond
+             ((= hd '$quote) true)
+             ((= hd 'env) false)
+             ((= hd '$vau) false)
+             ((= hd '$async!) false)
+             (true ($and (ll-safe-body? hd) (ll-safe-list? args)))))))
+
+  ($defn! ll-collect-fvs-list (xs bound scope acc)
+    ($if (null? xs)
+         acc
+         ($if (pair? xs)
+              (ll-collect-fvs-list (cdr xs) bound scope
+                (ll-collect-fvs (car xs) bound scope acc))
+              acc)))
+
+  ($defn! ll-collect-fvs-begin (stmts bound scope acc)
+    ($if (null? stmts)
+         acc
+         ($let ((st (car stmts))
+                (rest (cdr stmts)))
+           ($if ($and (pair? st) (= (car st) '$define!))
+                ($let* ((lhs (cadr st))
+                        (rhs (caddr st))
+                        (acc1 (ll-collect-fvs rhs bound scope acc))
+                        (bound1 (append (ll-param-syms lhs) bound)))
+                  (ll-collect-fvs-begin rest bound1 scope acc1))
+                (ll-collect-fvs-begin rest bound scope
+                  (ll-collect-fvs st bound scope acc))))))
+
+  ($defn! ll-collect-fvs-let (bs bound scope acc)
+    ($if (null? bs)
+         acc
+         (ll-collect-fvs-let (cdr bs) bound scope
+           (ll-collect-fvs (cadr (car bs)) bound scope acc))))
+
+  ($defn! ll-collect-fvs (e bound scope acc)
+    ($cond
+      ((sym? e)
+       ($if ($and (sym-in-list? e scope)
+                  ($and (not (sym-in-list? e bound))
+                        (not (sym-in-list? e acc))))
+            (cons e acc)
+            acc))
+      ((pair? e)
+       ($let ((hd (car e))
+              (args (cdr e)))
+         ($cond
+           ((= hd '$quote) acc)
+           ((= hd '$lambda)
+            (ll-collect-fvs (cadr args) (append (ll-param-syms (car args)) bound) scope acc))
+           ((= hd '$let)
+            ($let* ((bs (car args))
+                    (acc1 (ll-collect-fvs-let bs bound scope acc))
+                    (bvars (map car bs)))
+              (ll-collect-fvs (cadr args) (append bvars bound) scope acc1)))
+           ((= hd '$begin)
+            (ll-collect-fvs-begin args bound scope acc))
+           ((= hd '$define!)
+            (ll-collect-fvs (cadr args) bound scope acc))
+           (true
+            (ll-collect-fvs-list args bound scope
+              (ll-collect-fvs hd bound scope acc))))))
+      (true acc)))
+
+  ;; Check that every free occurrence of fn-sym in e is a direct call (fn-sym a1 ... ak) with k == arity.
+  ($defn! ll-only-called-list? (fn-sym arity xs)
+    ($if (null? xs)
+         true
+         ($if (pair? xs)
+              ($and (ll-only-called? fn-sym arity (car xs))
+                    (ll-only-called-list? fn-sym arity (cdr xs)))
+              true)))
+
+  ($defn! ll-only-called-begin? (fn-sym arity stmts)
+    ($if (null? stmts)
+         true
+         ($let ((st (car stmts))
+                (rest (cdr stmts)))
+           ($if ($and (pair? st) (= (car st) '$define!))
+                ($let ((lhs (cadr st))
+                       (rhs (caddr st)))
+                  ($and (ll-only-called? fn-sym arity rhs)
+                        ($if (sym-in-list? fn-sym (ll-param-syms lhs))
+                             true
+                             (ll-only-called-begin? fn-sym arity rest))))
+                ($and (ll-only-called? fn-sym arity st)
+                      (ll-only-called-begin? fn-sym arity rest))))))
+
+  ($defn! ll-only-called? (fn-sym arity e)
+    ($cond
+      ((sym? e) (!= e fn-sym))
+      ((pair? e)
+       ($let ((hd (car e))
+              (args (cdr e)))
+         ($cond
+           ((= hd '$quote) true)
+           ((= hd '$lambda)
+            ($if (sym-in-list? fn-sym (ll-param-syms (car args)))
+                 true
+                 (ll-only-called? fn-sym arity (cadr args))))
+           ((= hd '$let)
+            ($let ((bs (car args)))
+              ($and (ll-only-called-list? fn-sym arity (map cadr bs))
+                    ($if (sym-in-list? fn-sym (map car bs))
+                         true
+                         (ll-only-called? fn-sym arity (cadr args))))))
+           ((= hd '$begin)
+            (ll-only-called-begin? fn-sym arity args))
+           ((= hd '$define!)
+            (ll-only-called? fn-sym arity (cadr args)))
+           ((= hd fn-sym)
+            ($and (= (length args) arity)
+                  (ll-only-called-list? fn-sym arity args)))
+           (true
+            ($and (ll-only-called? fn-sym arity hd)
+                  (ll-only-called-list? fn-sym arity args))))))
+      (true true)))
+
+  ;; Conservative check: does e bind any symbol in fvs?
+  ($defn! ll-shadows-list? (fvs xs)
+    ($if (null? xs)
+         false
+         ($if (pair? xs)
+              ($or (ll-shadows-any? fvs (car xs))
+                   (ll-shadows-list? fvs (cdr xs)))
+              false)))
+
+  ($defn! ll-shadows-any? (fvs e)
+    ($if (not (pair? e))
+         false
+         ($let ((hd (car e))
+                (args (cdr e)))
+           ($cond
+             ((= hd '$quote) false)
+             ((= hd '$lambda)
+              ($or (ll-any-in? fvs (ll-param-syms (car args)))
+                   (ll-shadows-any? fvs (cadr args))))
+             ((= hd '$let)
+              ($or (ll-any-in? fvs (map car (car args)))
+                   ($or (ll-shadows-list? fvs (map cadr (car args)))
+                        (ll-shadows-any? fvs (cadr args)))))
+             ((= hd '$define!)
+              ($or (ll-any-in? fvs (ll-param-syms (car args)))
+                   (ll-shadows-any? fvs (cadr args))))
+             (true
+              ($or (ll-shadows-any? fvs hd)
+                   (ll-shadows-list? fvs args)))))))
+
+  ($defn! ll-filter-map (shadowed env-map)
+    ($if (null? env-map)
+         ()
+         ($if (sym-in-list? (car (car env-map)) shadowed)
+              (ll-filter-map shadowed (cdr env-map))
+              (cons (car env-map) (ll-filter-map shadowed (cdr env-map))))))
+
+  ($defn! ll-rewrite-list (env-map xs)
+    ($if (null? xs)
+         ()
+         ($if (pair? xs)
+              (cons (ll-rewrite env-map (car xs))
+                    (ll-rewrite-list env-map (cdr xs)))
+              xs)))
+
+  ($defn! ll-rewrite-begin (env-map stmts)
+    ($if (null? stmts)
+         ()
+         ($let ((st (car stmts))
+                (rest (cdr stmts)))
+           ($if ($and (pair? st) (= (car st) '$define!))
+                ($let* ((lhs (cadr st))
+                        (rhs (ll-rewrite env-map (caddr st)))
+                        (env-map1 (ll-filter-map (ll-param-syms lhs) env-map)))
+                  (cons (list '$define! lhs rhs)
+                        (ll-rewrite-begin env-map1 rest)))
+                (cons (ll-rewrite env-map st)
+                      (ll-rewrite-begin env-map rest))))))
+
+  ($defn! ll-rewrite-let-binds (env-map bs)
+    ($if (null? bs)
+         ()
+         (cons (list (car (car bs)) (ll-rewrite env-map (cadr (car bs))))
+               (ll-rewrite-let-binds env-map (cdr bs)))))
+
+  ($defn! ll-rewrite (env-map e)
+    ($if (null? env-map)
+         e
+         ($cond
+           ((sym? e)
+            ($let ((entry (lookup-assoc e env-map)))
+              ($if ($and entry (null? (cadr entry)))
+                   (car entry)
+                   e)))
+           ((pair? e)
+            ($let ((hd (car e))
+                   (args (cdr e)))
+              ($cond
+                ((= hd '$quote) e)
+                ((= hd '$lambda)
+                 ($let ((em1 (ll-filter-map (ll-param-syms (car args)) env-map)))
+                   (list '$lambda (car args) (ll-rewrite em1 (cadr args)))))
+                ((= hd '$let)
+                 ($let* ((bs (car args))
+                         (bs1 (ll-rewrite-let-binds env-map bs))
+                         (em1 (ll-filter-map (map car bs) env-map)))
+                   (list '$let bs1 (ll-rewrite em1 (cadr args)))))
+                ((= hd '$begin)
+                 (cons '$begin (ll-rewrite-begin env-map args)))
+                ((= hd '$define!)
+                 (list '$define! (car args) (ll-rewrite env-map (cadr args))))
+                ((sym? hd)
+                 ($let ((entry (lookup-assoc hd env-map)))
+                   ($if ($and entry (= (length args) (caddr entry)))
+                        (cons (car entry)
+                              (append (cadr entry) (ll-rewrite-list env-map args)))
+                        (cons hd (ll-rewrite-list env-map args)))))
+                (true
+                 (cons (ll-rewrite env-map hd) (ll-rewrite-list env-map args))))))
+           (true e))))
+
+  ($defn! ll-liftable-def? (st seen)
+    ($and (pair? st)
+          ($and (= (car st) '$define!)
+                ($let ((lhs (cadr st))
+                       (rhs (caddr st)))
+                  ($and (sym? lhs)
+                        ($and (!= lhs '_)
+                              ($and (not (sym-in-list? lhs seen))
+                                    ($and (pair? rhs)
+                                          ($and (= (car rhs) '$lambda)
+                                                ($and (simple-params? (cadr rhs) ())
+                                                      (ll-safe-body? (caddr rhs))))))))))))
+
+  ($defn! ll-take-group (stmts seen acc)
+    ($if ($and (pair? stmts) (ll-liftable-def? (car stmts) seen))
+         ($let* ((st (car stmts))
+                 (lhs (cadr st))
+                 (rhs (caddr st)))
+           (ll-take-group (cdr stmts)
+                          (cons lhs seen)
+                          (cons (list lhs (cadr rhs) (caddr rhs)) acc)))
+         (cons (reverse acc) stmts)))
+
+  ($defn! ll-group-fvs (group group-names scope acc)
+    ($if (null? group)
+         (reverse acc)
+         ($let* ((g (car group))
+                 (ps (cadr g))
+                 (body (caddr g))
+                 (acc1 (ll-collect-fvs body (append ps group-names) scope acc)))
+           (ll-group-fvs (cdr group) group-names scope acc1))))
+
+  ($defn! ll-group-calls-ok? (group all-bodies rest)
+    ($if (null? group)
+         true
+         ($let* ((g (car group))
+                 (fn-sym (car g))
+                 (arity (length (cadr g))))
+           ($and (ll-only-called-list? fn-sym arity all-bodies)
+                 ($and (ll-only-called-list? fn-sym arity rest)
+                       (ll-group-calls-ok? (cdr group) all-bodies rest))))))
+
+  ($defn! ll-group-params-disjoint? (fvs group)
+    ($if (null? group)
+         true
+         ($and (not (ll-any-in? fvs (cadr (car group))))
+               (ll-group-params-disjoint? fvs (cdr group)))))
+
+  ($defn! ll-build-env-map (group fvs)
+    ($if (null? group)
+         ()
+         ($let* ((g (car group))
+                 (old-sym (car g))
+                 (arity (length (cadr g)))
+                 (new-sym (ll-fresh-sym)))
+           (cons (cons old-sym (list new-sym fvs arity))
+                 (ll-build-env-map (cdr group) fvs)))))
+
+  ($defn! ll-emit-lifted-group! (group env-map fvs)
+    ($if (null? group)
+         ()
+         ($let* ((g (car group))
+                 (old-sym (car g))
+                 (ps (cadr g))
+                 (body (caddr g))
+                 (entry (lookup-assoc old-sym env-map))
+                 (new-sym (car entry))
+                 (new-ps (append fvs ps))
+                 (body1 (ll-rewrite env-map body))
+                 (body2 (ll-transform body1 new-ps)))
+           ($begin
+             (ref-set! ll-lifted
+               (cons (list '$define! new-sym (list '$lambda new-ps body2))
+                     (deref! ll-lifted)))
+             (ll-emit-lifted-group! (cdr group) env-map fvs)))))
+
+  ($defn! ll-lift-begin (stmts scope)
+    ($if (null? stmts)
+         ()
+         ($let* ((split (ll-take-group stmts () ()))
+                 (group (car split))
+                 (rest (cdr split)))
+           ($if (null? group)
+                ($let ((st (car stmts)))
+                  ($if ($and (pair? st) (= (car st) '$define!))
+                       ($let* ((lhs (cadr st))
+                               (rhs1 (ll-transform (caddr st) scope))
+                               (scope1 (append (ll-param-syms lhs) scope)))
+                         (cons (list '$define! lhs rhs1)
+                               (ll-lift-begin (cdr stmts) scope1)))
+                       (cons (ll-transform st scope)
+                             (ll-lift-begin (cdr stmts) scope))))
+                ($let* ((group-names (map car group))
+                        (fvs (ll-group-fvs group group-names scope ()))
+                        (all-bodies (map caddr group))
+                        (can-lift?
+                          ($and (pair? rest)
+                                ($if (null? fvs)
+                                     true
+                                     ($and (ll-group-params-disjoint? fvs group)
+                                           ($and (not (ll-shadows-list? fvs all-bodies))
+                                                 ($and (not (ll-shadows-list? fvs rest))
+                                                       (ll-group-calls-ok? group all-bodies rest))))))))
+                  ($if can-lift?
+                       ($let ((env-map (ll-build-env-map group fvs)))
+                         ($begin
+                           (ll-emit-lifted-group! group env-map fvs)
+                           (ll-lift-begin (ll-rewrite-list env-map rest) scope)))
+                       ($let* ((st (car stmts))
+                               (lhs (cadr st))
+                               (rhs1 (ll-transform (caddr st) scope))
+                               (scope1 (append (ll-param-syms lhs) scope)))
+                         (cons (list '$define! lhs rhs1)
+                               (ll-lift-begin (cdr stmts) scope1)))))))))
+
+  ($defn! ll-transform-list (xs scope)
+    ($if (null? xs)
+         ()
+         ($if (pair? xs)
+              (cons (ll-transform (car xs) scope)
+                    (ll-transform-list (cdr xs) scope))
+              xs)))
+
+  ($defn! ll-transform-let-binds (bs scope)
+    ($if (null? bs)
+         ()
+         (cons (list (car (car bs)) (ll-transform (cadr (car bs)) scope))
+               (ll-transform-let-binds (cdr bs) scope))))
+
+  ($defn! ll-transform (e scope)
+    ($if (not (pair? e))
+         e
+         ($let ((hd (car e))
+                (args (cdr e)))
+           ($cond
+             ((= hd '$quote) e)
+             ((= hd '$begin)
+              ($let ((stmts1 (ll-lift-begin args scope)))
+                ($if ($and (pair? stmts1) (null? (cdr stmts1)))
+                     (car stmts1)
+                     (cons '$begin stmts1))))
+             ((= hd '$lambda)
+              (list '$lambda (car args)
+                    (ll-transform (cadr args) (append (ll-param-syms (car args)) scope))))
+             ((= hd '$let)
+              ($let* ((bs (car args))
+                      (bs1 (ll-transform-let-binds bs scope))
+                      (scope1 (append (map car bs) scope)))
+                (list '$let bs1 (ll-transform (cadr args) scope1))))
+             ((= hd '$define!)
+              (list '$define! (car args) (ll-transform (cadr args) scope)))
+             (true
+              (cons (ll-transform hd scope) (ll-transform-list args scope)))))))
+
+  ($defn! ll-lift-top-stmts (stmts acc)
+    ($if (null? stmts)
+         (reverse acc)
+         ($let ((st (car stmts))
+                (rest (cdr stmts)))
+           ($begin
+             (ref-set! ll-lifted ())
+             ($let* ((st1
+                       ($if ($and (pair? st)
+                                  ($and (= (car st) '$define!)
+                                        ($and (pair? (caddr st))
+                                              (= (car (caddr st)) '$lambda))))
+                            ($let ((lhs (cadr st))
+                                   (lam (caddr st)))
+                              (list '$define! lhs
+                                    (list '$lambda (cadr lam)
+                                          (ll-transform (caddr lam) (ll-param-syms (cadr lam))))))
+                            (ll-transform st ())))
+                     (lifted (reverse (deref! ll-lifted))))
+               (ll-lift-top-stmts rest (cons st1 (append (reverse lifted) acc))))))))
+
+  ($defn! lambda-lift-program (ast)
+    ($begin
+      (ref-set! ll-counter 0)
+      (ref-set! ll-lifted ())
+      ($if ($and (pair? ast) (= (car ast) '$begin))
+           (cons '$begin (ll-lift-top-stmts (cdr ast) ()))
+           ($let ((ast1 (ll-transform ast ()))
+                  (lifted (reverse (deref! ll-lifted))))
+             ($if (null? lifted)
+                  ast1
+                  (cons '$begin (append lifted (list ast1))))))))
+)

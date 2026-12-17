@@ -14,7 +14,6 @@ module SExpr
     underscoreId,
     bumpDefVersion,
     getSymVersion,
-    getDefVersion,
     Env (..),
     envFrame,
     Frame,
@@ -115,23 +114,14 @@ symVersionsRef :: IORef (IntMap.IntMap Int)
 symVersionsRef = unsafePerformIO $ newIORef IntMap.empty
 {-# NOINLINE symVersionsRef #-}
 
-defVersionsRef :: IORef (IntMap.IntMap Int)
-defVersionsRef = unsafePerformIO $ newIORef IntMap.empty
-{-# NOINLINE defVersionsRef #-}
-
 {-# INLINE bumpDefVersion #-}
 bumpDefVersion :: Int -> IO ()
-bumpDefVersion !sid = do
+bumpDefVersion !sid =
   atomicModifyIORef' symVersionsRef $ \m -> (IntMap.insertWith (+) sid 1 m, ())
-  atomicModifyIORef' defVersionsRef $ \m -> (IntMap.insertWith (+) sid 1 m, ())
 
 {-# INLINE getSymVersion #-}
 getSymVersion :: Int -> IO Int
 getSymVersion !sid = IntMap.findWithDefault 0 sid <$> readIORef symVersionsRef
-
-{-# INLINE getDefVersion #-}
-getDefVersion :: Int -> IO Int
-getDefVersion !sid = IntMap.findWithDefault 0 sid <$> readIORef defVersionsRef
 
 data OpusVec = OpusVec !Int (MutableArray# RealWorld SExpr)
 
@@ -291,7 +281,6 @@ data CompiledOp
 
 data CacheEntry = CacheEntry
   { ceSymDeps :: ![(Int, Int)],
-    ceDefDeps :: ![(Int, Int)],
     ceCompiled :: !(Maybe CompiledOp),
     ceTier :: !Int,
     ceTier2Pending :: !(Maybe (Int, CExpr, Text, IORef Int, IORef Bool))
