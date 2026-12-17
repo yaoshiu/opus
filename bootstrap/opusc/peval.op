@@ -17,7 +17,7 @@
     ($let ((n (+ (deref! pe-lift-counter) 1)))
       (ref-set! pe-lift-counter n)
       (string->sym
-        (string-append ($if (sym? hint) (string-append (sym->string hint) "$") "__lift_")
+        (string-append ($if (sym? hint) (string-append (sym->string hint) "$p") "__pe_lift_")
                        (show n)))))
 
   ($defn! pe-fresh-tmp ()
