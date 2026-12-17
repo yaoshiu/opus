@@ -8,21 +8,8 @@
 ;;   5. Real non-blocking epoll HTTP server handling 50 concurrent clients!
 
 $begin
-  $define! A ($import examples/async.opi)
-  $define! run!      (A run!)
-  $define! go!       (A go!)
-  $define! yield!    (A yield!)
-  $define! sleep-ms! (A sleep-ms!)
-  $define! achan!    (A chan!)
-  $define! asend!    (A send!)
-  $define! arecv!    (A recv!)
-  $define! async-map (A async-map)
-  $define! listen!   (A listen!)
-  $define! accept!   (A accept!)
-  $define! connect!  (A connect!)
-  $define! recv-str! (A recv-str!)
-  $define! send-str! (A send-str!)
-  $define! close!    (A close!)
+  $import examples/async.opi (run! go! yield! sleep-ms! async-map (chan! achan!) (send! asend!) (recv! arecv!))
+  $import examples/async.opi (listen! accept! connect! recv-str! send-str! close!)
 
   ;; 1. Concurrent timers
   $let ((t0 (now-ms!)))

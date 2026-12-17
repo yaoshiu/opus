@@ -1,10 +1,7 @@
 ;; examples/effects_demo.opi — 5 Killer Algebraic Effect Patterns in Native AOT Opus!
 
 $begin
-  $define! Eff ($import examples/effects.opi)
-  $define! $handle (Eff $handle)
-  $define! perform! (Eff perform!)
-  $define! run-with-handler (Eff run-with-handler)
+  $import examples/effects.opi ($handle perform! run-with-handler)
 
   ;; 1. Exceptions (abort without calling resume)
   $define! r1

@@ -6,9 +6,7 @@
 ;; channels, or non-blocking TCP I/O.
 
 $module
-  $define! Eff ($import examples/effects.opi)
-  $define! reset! (Eff reset!)
-  $define! shift! (Eff shift!)
+  $import examples/effects.opi (reset! shift!)
 
   ;; Scheduler state (single-threaded cooperative M:1 runtime — zero locks!)
   $define! *epfd*   (ref! -1)

@@ -57,14 +57,22 @@
   ($define! *module-cache* ($comptime! (dict!)))
 
   ($define! $import
-    ($vau (sym) _
-      ($comptime!
-        ($if (dict-has?! *module-cache* sym)
-             (dict-get! *module-cache* sym)
-             ($let ((mod ($let ((module (child raw-root!)))
-                           (module (@ $raw-import! sym)))))
-               (dict-set! *module-cache* sym mod)
-               mod)))))
+    ($vau (sym . rest) env
+      ($let ((mod ($comptime!
+                    ($if (dict-has?! *module-cache* sym)
+                         (dict-get! *module-cache* sym)
+                         ($let ((m ($let ((module (child raw-root!)))
+                                     (module (@ $raw-import! sym)))))
+                           (dict-set! *module-cache* sym m)
+                           m)))))
+        ($if (null? rest)
+             mod
+             (env (cons '$begin
+                        (map ($lambda (spec)
+                               ($let ((orig  ($if (pair? spec) (car spec) spec))
+                                      (alias ($if (pair? spec) (cadr spec) spec)))
+                                 (@ '$define! alias (@ mod orig))))
+                             (car rest))))))))
 
   ($define! $export
     ($vau exports private
