@@ -80,15 +80,19 @@
               (cdr (car xs))
               (lookup-assoc s (cdr xs)))))
 
+  ($defn! def-head-sym (x)
+    ($if (pair? x) (def-head-sym (car x)) x))
+
   ($defn! collect-redefined! (e)
     ($if (not (pair? e))
          ()
          ($let ((hd (car e))
                 (args (cdr e)))
            ($begin
-             ($when ($and ($or (= hd '$define!) (= hd '$defn!))
-                          ($and (pair? args) (sym? (car args))))
-               (ref-set! redefined-syms (cons (car args) (deref! redefined-syms))))
+             ($when ($and ($or (= hd '$define!) (= hd '$defn!)) (pair? args))
+               ($let ((s (def-head-sym (car args))))
+                 ($when (sym? s)
+                   (ref-set! redefined-syms (cons s (deref! redefined-syms))))))
              (collect-redefined! hd)
              (collect-redefined! args)))))
 

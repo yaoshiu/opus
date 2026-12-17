@@ -194,17 +194,20 @@
         (($and (= s 'dict-set!) (= n 3)) ($begin (dict-set! (car vals) (cadr vals) (caddr vals)) (cons 'static ())))
         (true (try-apply-pure s vals)))))
 
+  ($defn! pe-def-head (x)
+    ($if (pair? x) (pe-def-head (car x)) x))
+
   ($defn! pe-count-defs-go (e tbl)
     ($if (not (pair? e))
          ()
          ($let ((hd (car e))
                 (args (cdr e)))
            ($begin
-             ($when ($and ($or (= hd '$define!) (= hd '$defn!))
-                          ($and (pair? args) (sym? (car args))))
-               ($let* ((s (car args))
-                       (cur ($if (dict-has?! tbl s) (dict-get! tbl s) 0)))
-                 (dict-set! tbl s (+ cur 1))))
+             ($when ($and ($or (= hd '$define!) (= hd '$defn!)) (pair? args))
+               ($let ((s (pe-def-head (car args))))
+                 ($when (sym? s)
+                   ($let ((cur ($if (dict-has?! tbl s) (dict-get! tbl s) 0)))
+                     (dict-set! tbl s (+ cur 1))))))
              (pe-count-defs-go hd tbl)
              (pe-count-defs-go args tbl)))))
 

@@ -41,13 +41,38 @@
 
   ($define! cadr ($lambda (lst) (car (cdr lst))))
 
+  ($define! let-norm
+    ($lambda (b)
+      (($lambda (lhs rhs)
+         ($if (pair? lhs)
+              (let-norm (@ (car lhs) (@ '$lambda (cdr lhs) rhs)))
+              (@ lhs rhs)))
+       (car b)
+       ($if (null? (cdr (cdr b))) (cadr b) (cons '$begin (cdr b))))))
+
   ($define! $let
     ($vau (bindings . body) env
-          (env
-            (cons
-              (@ '$lambda (map car bindings)
-                 ($if (null? (cdr body)) (car body) (cons '$begin body)))
-              (map cadr bindings)))))
+      (($lambda (nb)
+         (env
+           (cons
+             (@ '$lambda (map car nb)
+                ($if (null? (cdr body)) (car body) (cons '$begin body)))
+             (map cadr nb))))
+       (map let-norm bindings))))
+
+  ;; Definition-site isomorphism:
+  ;;   ($define! x val)           -> bind value
+  ;;   ($define! (f x y) body...) -> define function (supports currying ((add x) y))
+  ;;   ($define! (f) body...)     -> define zero-arg thunk
+  ($define! raw-def! $define!)
+  ($define! $define!
+    ($vau (lhs . body) env
+      ($if (pair? lhs)
+           (env (cons $define!
+                      (cons (car lhs)
+                            (@ (@ '$lambda (cdr lhs)
+                                  ($if (null? (cdr body)) (car body) (cons '$begin body)))))))
+           (env (@ raw-def! lhs (car body))))))
 
   ;; true and false are built-in boolean literals in the parser.
 
@@ -210,17 +235,20 @@
                     (match-clauses '__mv clauses))))))
 
   ;; First-class $module with $pub: pure Kernel environment override (zero AST walking!)
+  ($define! (def-head x) ($if (pair? x) (def-head (car x)) x))
+
   ($define! $module
     ($vau body env
       ($let* ((priv (child env))
               (pub  (child raw-root!))
               (pub-exec (child priv)))
-        (pub-exec (@ $define! '$define!
-                     ($vau (lhs rhs) _
-                       ($begin
-                         (priv (@ $define! lhs rhs))
-                         (pub  (@ $define! lhs (@ priv (@ $quote lhs))))))))
-        (priv (@ $define! '$pub
+        (pub-exec (@ raw-def! '$define!
+                     ($vau (lhs . body) _
+                       ($let ((nm (def-head lhs)))
+                         ($begin
+                           (priv (cons $define! (cons lhs body)))
+                           (pub  (@ raw-def! nm (@ priv (@ $quote nm)))))))))
+        (priv (@ raw-def! '$pub
                  ($vau pstmts _
                    (pub-exec (cons $begin pstmts)))))
         (priv (cons $begin body))

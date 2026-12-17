@@ -42,11 +42,12 @@
   (displayln! (string-append "4. Concurrency      = " msg ", mvar=" (show mv-val)
                              ", future-idempotent=" (show (= r1 r2)) ", fib(100)=" (show r1)))
 
-  ;; 4. Kernel PTree recursive destructuring
-  ($define! ((a b) . rest) '((10 20) 30 40))
-  ($defn! add-pair ((x y)) (+ x y))
-  (displayln! (string-append "5. PTree destruct   = " (show (+ a b)) ", rest=" (show rest)
-                             ", add-pair=" (show (add-pair '(17 25)))))
+  ;; 4. Kernel PTree destructuring ($match + isomorphic $define! function params)
+  ($define! (add-pair (x y)) (+ x y))
+  ($match '((10 20) 30 40)
+    (((a b) . rest)
+     (displayln! (string-append "5. PTree destruct   = " (show (+ a b)) ", rest=" (show rest)
+                                ", add-pair=" (show (add-pair '(17 25)))))))
 
   ;; 5. Runtime dynamic $vau + first-class (env) fallback (survives peval! via IO-dependent symbol!)
   ($define! secret-val 777)
