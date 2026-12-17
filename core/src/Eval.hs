@@ -27,8 +27,6 @@ where
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (readMVar)
 import Control.Monad (when)
-import Control.Monad.Except (throwError)
-import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Text (Text)
@@ -406,28 +404,166 @@ hasLetOrLocal (CSelfTail2 a b) = hasLetOrLocal a || hasLetOrLocal b
 hasLetOrLocal (CSelfTail3 a b c) = hasLetOrLocal a || hasLetOrLocal b || hasLetOrLocal c
 hasLetOrLocal _ = False
 
--- | Generic compile-time partial evaluation of AST-rewriting $vau macros.
+data MEVal = MEStatic !SExpr | MEResid !SExpr
+
+-- | Generic compile-time partial evaluation of $vau operatives.
+-- Evaluates pure static computations concretely, treats (env ast) as producing
+-- a residual AST node, and lifts $if / $begin over residual conditions.
 tryMacroExpand :: Env -> ParamSpec -> Int -> SExpr -> SExpr -> IO (Maybe SExpr)
 tryMacroExpand vauParent vauSpec envSid vauBody args = do
-  capturedRef <- newIORef (0 :: Int, Nothing :: Maybe SExpr)
-  sentinelRef <- newIORef (SNil :: SExpr)
-  let sentinel = SRef sentinelRef
-      captureEnvOp = SOp $ Op $ \envArgs -> case envArgs of
-        SPair ast SNil -> do
-          ast' <- eval ast
-          liftIO $ modifyIORef' capturedRef (\(c, _) -> (c + 1, Just ast'))
-          pure sentinel
-        _ -> throwError $ ArityError 1 0
+  envTagRef <- newIORef (SNil :: SExpr)
+  let envTag = SRef envTagRef
+
+      isSelfEval :: SExpr -> Bool
+      isSelfEval (SInt _) = True
+      isSelfEval (SNum _) = True
+      isSelfEval (SFloat _) = True
+      isSelfEval (SBool _) = True
+      isSelfEval SNil = True
+      isSelfEval (SChar _) = True
+      isSelfEval (SOp _) = True
+      isSelfEval (SText _) = True
+      isSelfEval _ = False
+
+      meToAst :: MEVal -> Maybe SExpr
+      meToAst (MEResid a) = Just a
+      meToAst (MEStatic v) = if isSelfEval v then Just v else Nothing
+
+      bindMany :: [(Int, SExpr)] -> FrameData -> FrameData
+      bindMany [] fd = fd
+      bindMany ((k, v) : rest) fd = bindMany rest (frameInsert k v fd)
+
+      meEval :: Int -> Env -> SExpr -> IO (Maybe MEVal)
+      meEval d _ _ | d > 32 = pure Nothing
+      meEval _ _ expr | isSelfEval expr = pure (Just (MEStatic expr))
+      meEval _ e (SSym (Sym sid _)) = fmap MEStatic <$> lookupEnvIO sid e
+      meEval d e (SPair hd rest) = do
+        mHd <- meEval (d + 1) e hd
+        case mHd of
+          Nothing -> pure Nothing
+          Just (MEResid _) -> pure Nothing
+          Just (MEStatic (SRef r)) | r == envTagRef -> case rest of
+            SPair astExpr SNil -> do
+              mAst <- meEval (d + 1) e astExpr
+              case mAst of
+                Just (MEStatic targetAst) -> pure (Just (MEResid targetAst))
+                _ -> pure Nothing
+            _ -> pure Nothing
+          Just (MEStatic (SOp OpIf)) -> case rest of
+            SPair c (SPair t (SPair f SNil)) -> do
+              mC <- meEval (d + 1) e c
+              case mC of
+                Nothing -> pure Nothing
+                Just (MEStatic (SBool False)) -> meEval (d + 1) e f
+                Just (MEStatic _) -> meEval (d + 1) e t
+                Just (MEResid cAst) -> do
+                  mT <- meEval (d + 1) e t
+                  mF <- meEval (d + 1) e f
+                  pure $ do
+                    tAst <- mT >>= meToAst
+                    fAst <- mF >>= meToAst
+                    Just (MEResid (SPair (SOp OpIf) (SPair cAst (SPair tAst (SPair fAst SNil)))))
+            _ -> pure Nothing
+          Just (MEStatic (SOp OpBegin)) -> meEvalBegin (d + 1) e rest []
+          Just (MEStatic (SOp (OpVau vp vs (Just es) vb))) -> do
+            mExp <- tryMacroExpand vp vs es vb rest
+            case mExp of
+              Just expanded -> meEval (d + 1) e expanded
+              Nothing -> pure Nothing
+          Just (MEStatic (SOp (OpVau vp vs Nothing vb))) ->
+            case bindSpec vs rest of
+              Left _ -> pure Nothing
+              Right fd -> do
+                lf <- newIORef fd
+                meEval (d + 1) (EnvChild vp lf) vb
+          Just (MEStatic opVal@(SOp (OpVauCtor _))) -> do
+            r <- runEval e (apply opVal rest)
+            case r of
+              Right v -> pure (Just (MEStatic v))
+              Left _ -> pure Nothing
+          Just (MEStatic (SOp (OpIO _))) -> pure Nothing
+          Just (MEStatic (SOp OpDef)) -> pure Nothing
+          Just (MEStatic (SOp OpCallCC)) -> pure Nothing
+          Just (MEStatic (SOp (OpApp0 p b _))) -> case rest of
+            SNil -> meEval (d + 1) p b
+            _ -> pure Nothing
+          Just (MEStatic (SOp (OpApp1 p s0 b _))) -> do
+            mArgs <- meEvalArgs (d + 1) e rest
+            case mArgs of
+              Just (SPair v0 SNil) -> do
+                lf <- newIORef (frameInsert s0 v0 FEmpty)
+                meEval (d + 1) (EnvChild p lf) b
+              _ -> pure Nothing
+          Just (MEStatic (SOp (OpApp2 p s0 s1 b _))) -> do
+            mArgs <- meEvalArgs (d + 1) e rest
+            case mArgs of
+              Just (SPair v0 (SPair v1 SNil)) -> do
+                lf <- newIORef (bindMany [(s0, v0), (s1, v1)] FEmpty)
+                meEval (d + 1) (EnvChild p lf) b
+              _ -> pure Nothing
+          Just (MEStatic (SOp (OpApp3 p s0 s1 s2 b _))) -> do
+            mArgs <- meEvalArgs (d + 1) e rest
+            case mArgs of
+              Just (SPair v0 (SPair v1 (SPair v2 SNil))) -> do
+                lf <- newIORef (bindMany [(s0, v0), (s1, v1), (s2, v2)] FEmpty)
+                meEval (d + 1) (EnvChild p lf) b
+              _ -> pure Nothing
+          Just (MEStatic (SOp (OpAppN p sids _ b _))) -> do
+            mArgs <- meEvalArgs (d + 1) e rest
+            case mArgs >>= sexprToList of
+              Just vals | length vals == length sids -> do
+                lf <- newIORef (bindMany (zip sids vals) FEmpty)
+                meEval (d + 1) (EnvChild p lf) b
+              _ -> pure Nothing
+          Just (MEStatic opVal@(SOp _)) -> do
+            mArgs <- meEvalArgs (d + 1) e rest
+            case mArgs of
+              Just staticArgs -> do
+                r <- runEval e (apply opVal staticArgs)
+                case r of
+                  Right v -> pure (Just (MEStatic v))
+                  Left _ -> pure Nothing
+              Nothing -> pure Nothing
+          Just (MEStatic _) -> pure Nothing
+      meEval _ _ _ = pure Nothing
+
+      meEvalArgs :: Int -> Env -> SExpr -> IO (Maybe SExpr)
+      meEvalArgs _ _ SNil = pure (Just SNil)
+      meEvalArgs d e (SPair x xs) = do
+        mx <- meEval d e x
+        case mx of
+          Just (MEStatic vx) -> do
+            mxs <- meEvalArgs d e xs
+            pure (SPair vx <$> mxs)
+          _ -> pure Nothing
+      meEvalArgs _ _ _ = pure Nothing
+
+      meEvalBegin :: Int -> Env -> SExpr -> [SExpr] -> IO (Maybe MEVal)
+      meEvalBegin _ _ SNil [] = pure (Just (MEStatic SNil))
+      meEvalBegin _ _ SNil revAcc =
+        pure (Just (MEResid (SPair (SOp OpBegin) (foldr SPair SNil (reverse revAcc)))))
+      meEvalBegin d e (SPair x SNil) revAcc = do
+        mx <- meEval d e x
+        case (revAcc, mx) of
+          ([], Just v) -> pure (Just v)
+          (_, Just v) -> pure $ do
+            a <- meToAst v
+            Just (MEResid (SPair (SOp OpBegin) (foldr SPair SNil (reverse (a : revAcc)))))
+          _ -> pure Nothing
+      meEvalBegin d e (SPair x xs) revAcc = do
+        mx <- meEval d e x
+        case mx of
+          Just (MEStatic _) -> meEvalBegin d e xs revAcc
+          Just (MEResid a) -> meEvalBegin d e xs (a : revAcc)
+          Nothing -> pure Nothing
+      meEvalBegin _ _ _ _ = pure Nothing
+
   case bindSpec vauSpec args of
     Left _ -> pure Nothing
     Right fd -> do
-      localFrame <- newIORef (frameInsert envSid captureEnvOp fd)
-      res <- runEval (EnvChild vauParent localFrame) (eval vauBody)
-      case res of
-        Right (SRef r) | r == sentinelRef -> do
-          (cnt, mAst) <- readIORef capturedRef
-          pure $ if cnt == 1 then mAst else Nothing
-        _ -> pure Nothing
+      localFrame <- newIORef (frameInsert envSid envTag fd)
+      mRes <- meEval 0 (EnvChild vauParent localFrame) vauBody
+      pure (mRes >>= meToAst)
 
 sexprToList :: SExpr -> Maybe [SExpr]
 sexprToList SNil = Just []

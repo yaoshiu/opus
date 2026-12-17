@@ -90,26 +90,24 @@
             (unwrap public))))
 
   ($define! $and
-    ($let ()
-      ($define! expand-and
-        ($lambda (xs)
-          ($if (null? xs)
-               true
-               ($if (null? (cdr xs))
-                    (car xs)
-                    (@ $if (car xs) (expand-and (cdr xs)) false)))))
-      ($vau args env (env (expand-and args)))))
+    ($vau args env
+      ($if (null? args)
+           true
+           ($if (null? (cdr args))
+                (env (car args))
+                ($if (env (car args))
+                     (env (cons $and (cdr args)))
+                     false)))))
 
   ($define! $or
-    ($let ()
-      ($define! expand-or
-        ($lambda (xs)
-          ($if (null? xs)
-               false
-               ($if (null? (cdr xs))
-                    (car xs)
-                    (@ $if (car xs) true (expand-or (cdr xs)))))))
-      ($vau args env (env (expand-or args)))))
+    ($vau args env
+      ($if (null? args)
+           false
+           ($if (null? (cdr args))
+                (env (car args))
+                ($if (env (car args))
+                     true
+                     (env (cons $or (cdr args))))))))
 
   ($define! id ($lambda (x) x))
 
@@ -135,15 +133,12 @@
   ;; Control flow & syntax sugar (fexprs)
 
   ($define! $cond
-    ($let ()
-      ($define! expand-cond
-        ($lambda (cs)
-          ($if (null? cs)
-               ()
-               (@ $if (car (car cs))
-                      (cadr (car cs))
-                      (expand-cond (cdr cs))))))
-      ($vau clauses env (env (expand-cond clauses)))))
+    ($vau clauses env
+      ($if (null? clauses)
+           ()
+           ($if (env (car (car clauses)))
+                (env (cadr (car clauses)))
+                (env (cons $cond (cdr clauses)))))))
 
   ($define! $when
     ($vau (cond . body) env
@@ -368,9 +363,7 @@
     ($vau (obj name val) env
           ((env obj) (@ $define! name (@ $quote (env val))))))
 
-  ($define! $set-attr!
-    ($vau (obj name val) env
-          ((env obj) (@ $define! name (@ $quote (env val))))))
+  ($define! $set-attr! $def-attr!)
 
   ($define! $class
     ($vau (parent . body) env
@@ -380,7 +373,7 @@
             (cls (@ $define! '__id__ (ref! ())))
             ($unless sup
               (cls '($define! init ($lambda (_ . _) ()))))
-            (for-each! ($lambda (expr) (cls expr)) body)
+            (cls (cons $begin body))
             cls)))
 
   ($define! new!
