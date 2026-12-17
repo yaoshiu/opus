@@ -117,6 +117,188 @@
              (map ($lambda (t) (t))
                   (map ($lambda (x) (spawn! ($lambda () (func x)))) lst))))
 
+  ;; Control flow & syntax sugar (fexprs)
+
+  ($define! $cond
+    ($vau clauses env
+          (($lambda (go)
+             ($begin
+               ($define! loop
+                 ($lambda (cs)
+                   ($if (null? cs)
+                        ()
+                        ($if (env (car (car cs)))
+                             (env (cadr (car cs)))
+                             (loop (cdr cs))))))
+               (loop clauses)))
+           ())))
+
+  ($define! $when
+    ($vau (cond . body) env
+          ($if (env cond)
+               (env (cons $begin body))
+               ())))
+
+  ($define! $unless
+    ($vau (cond . body) env
+          ($if (env cond)
+               ()
+               (env (cons $begin body)))))
+
+  ($define! $let*
+    ($vau (bindings body) env
+          ($if (null? bindings)
+               (env body)
+               (env (@ $let (list (car bindings))
+                       (@ $let* (cdr bindings) body))))))
+
+  ($define! $defn!
+    ($vau (name params . body) env
+          (env (@ $define! name
+                  (@ $lambda params
+                     ($if (null? (cdr body))
+                          (car body)
+                          (cons $begin body)))))))
+
+  ;; Comparison & math
+
+  ($define! != ($lambda (a b) (not (= a b))))
+  ($define! > ($lambda (a b) (< b a)))
+  ($define! >= ($lambda (a b) (<= b a)))
+  ($define! abs ($lambda (x) ($if (< x 0) (neg x) x)))
+  ($define! min ($lambda (a b) ($if (< a b) a b)))
+  ($define! max ($lambda (a b) ($if (< a b) b a)))
+  ($define! mod ($lambda (a b) (- a (* (/ a b) b))))
+  ($define! even? ($lambda (n) (= (mod n 2) 0)))
+  ($define! odd? ($lambda (n) (!= (mod n 2) 0)))
+
+  ;; Lists & higher-order utilities
+
+  ($define! caddr ($lambda (lst) (car (cdr (cdr lst)))))
+
+  ($define! nth
+    ($lambda (lst n)
+             ($if (= n 0)
+                  (car lst)
+                  (nth (cdr lst) (- n 1)))))
+
+  ($define! length
+    (($lambda ()
+       ($begin
+         ($define! go
+           ($lambda (lst acc)
+             ($if (null? lst) acc (go (cdr lst) (+ acc 1)))))
+         ($lambda (lst) (go lst 0))))))
+
+  ($define! reverse
+    (($lambda ()
+       ($begin
+         ($define! go
+           ($lambda (lst acc)
+             ($if (null? lst) acc (go (cdr lst) (cons (car lst) acc)))))
+         ($lambda (lst) (go lst ()))))))
+
+  ($define! append
+    ($lambda (a b)
+             ($if (null? a)
+                  b
+                  (cons (car a) (append (cdr a) b)))))
+
+  ($define! range
+    (($lambda ()
+       ($begin
+         ($define! go
+           ($lambda (n acc)
+             ($if (<= n 0) acc (go (- n 1) (cons (- n 1) acc)))))
+         ($lambda (n) (go n ()))))))
+
+  ($define! filter
+    ($lambda (pred lst)
+             ($if (null? lst)
+                  ()
+                  ($if (pred (car lst))
+                       (cons (car lst) (filter pred (cdr lst)))
+                       (filter pred (cdr lst))))))
+
+  ($define! foldl
+    ($lambda (func acc lst)
+             ($if (null? lst)
+                  acc
+                  (foldl func (func acc (car lst)) (cdr lst)))))
+
+  ($define! foldr
+    ($lambda (func acc lst)
+             ($if (null? lst)
+                  acc
+                  (func (car lst) (foldr func acc (cdr lst))))))
+
+  ($define! for-each!
+    ($lambda (func lst)
+             ($if (null? lst)
+                  ()
+                  ($begin
+                    (func (car lst))
+                    (for-each! func (cdr lst))))))
+
+  ($define! any?
+    ($lambda (pred lst)
+             ($if (null? lst)
+                  false
+                  ($if (pred (car lst))
+                       true
+                       (any? pred (cdr lst))))))
+
+  ($define! all?
+    ($lambda (pred lst)
+             ($if (null? lst)
+                  true
+                  ($if (pred (car lst))
+                       (all? pred (cdr lst))
+                       false))))
+
+  ($define! zip
+    ($lambda (a b)
+             ($if ($or (null? a) (null? b))
+                  ()
+                  (cons (list (car a) (car b))
+                        (zip (cdr a) (cdr b))))))
+
+  ($define! take
+    ($lambda (n lst)
+             ($if ($or (<= n 0) (null? lst))
+                  ()
+                  (cons (car lst) (take (- n 1) (cdr lst))))))
+
+  ($define! drop
+    ($lambda (n lst)
+             ($if ($or (<= n 0) (null? lst))
+                  lst
+                  (drop (- n 1) (cdr lst)))))
+
+  ;; Concurrency helpers
+
+  ($define! $async!
+    ($vau body env
+          (spawn! ($lambda ()
+                    (env ($if (null? (cdr body))
+                              (car body)
+                              (cons $begin body)))))))
+
+  ($define! with-lock!
+    ($lambda (lock thunk)
+             ($begin
+               (take! lock)
+               ($let ((res (thunk)))
+                 ($begin
+                   (put! lock true)
+                   res)))))
+
+  ($define! pfor-each!
+    ($lambda (func lst)
+             ($begin
+               (pmap func lst)
+               ())))
+
   ($define! root (child raw-root!))
 
   root)

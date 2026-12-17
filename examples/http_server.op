@@ -2,98 +2,90 @@
 ;; Usage: opus examples/http_server.op [port]
 
 ($begin
-  ($define! crlf (string-append (show (int->char 13)) (show (int->char 10))))
+  ($define! crlf "\r\n")
 
   ;; Fast O(n) tail-recursive Fibonacci (compiled to unboxed/OSR native loop!)
-  ($define! fib-iter
-    ($lambda (n a b)
-      ($if (= n 0) a (fib-iter (- n 1) b (+ a b)))))
-  ($define! fib ($lambda (n) (fib-iter n 0 1)))
+  ($defn! fib-iter (n a b)
+    ($if (= n 0) a (fib-iter (- n 1) b (+ a b))))
+  ($defn! fib (n) (fib-iter n 0 1))
 
   ;; Shared server state
   ($define! start-ms (now-ms!))
   ($define! req-count (ref! 0))
 
   ;; Parse optional port from CLI args
-  ($define! args (cli-args!))
   ($define! port
-    ($if (null? args)
-         8080
-         ($let ((p (string->int (car args))))
-           ($if p p 8080))))
+    ($let ((args (cli-args!)))
+      ($if (null? args)
+           8080
+           ($let ((p (string->int (car args))))
+             ($if p p 8080)))))
 
   ;; Build an HTTP/1.1 response
-  ($define! http-resp
-    ($lambda (status content-type body)
-      (string-append
-        "HTTP/1.1 " status crlf
-        "Content-Type: " content-type crlf
-        "Content-Length: " (show (string-length body)) crlf
-        "Connection: close" crlf
-        "X-Powered-By: Opus-JIT" crlf
-        crlf
-        body)))
+  ($defn! http-resp (status content-type body)
+    (string-append
+      "HTTP/1.1 " status crlf
+      "Content-Type: " content-type crlf
+      "Content-Length: " (show (string-length body)) crlf
+      "Connection: close" crlf
+      "X-Powered-By: Opus-JIT" crlf
+      crlf
+      body))
 
   ;; Route handler
-  ($define! route
-    ($lambda (path req-id)
-      ($if (= path "/ping")
-           (http-resp "200 OK" "text/plain" "pong")
-           ($if (= path "/stats")
-                (http-resp
-                  "200 OK"
-                  "application/json"
-                  (string-append
-                    "{\"requests\":" (show req-id)
-                    ",\"cpus\":" (show (num-cpus!))
-                    ",\"uptime_ms\":" (show (- (now-ms!) start-ms))
-                    "}"))
-                ($if (= path "/")
-                     (http-resp
-                       "200 OK"
-                       "text/html; charset=utf-8"
-                       (string-append
-                         "<h1>Opus Multi-Core HTTP Server</h1>"
-                         "<p>Requests served: <b>" (show req-id) "</b></p>"
-                         "<p>CPU cores: <b>" (show (num-cpus!)) "</b></p>"
-                         "<p>Uptime: <b>" (show (- (now-ms!) start-ms)) "ms</b></p>"
-                         "<p>Try <a href=\"/fib/100\">/fib/100</a>, "
-                         "<a href=\"/stats\">/stats</a>, or "
-                         "<a href=\"/ping\">/ping</a></p>"))
-                     ($if (string-starts-with? "/fib/" path)
-                          ($let ((parts (string-split "/" path)))
-                            ($let ((n-str (car (cdr (cdr parts)))))
-                              ($let ((n (string->int n-str)))
-                                ($if ($and n ($and (<= 0 n) (<= n 10000)))
-                                     (http-resp
-                                       "200 OK"
-                                       "application/json"
-                                       (string-append
-                                         "{\"n\":" (show n)
-                                         ",\"fib\":" (show (fib n))
-                                         ",\"req\":" (show req-id)
-                                         "}"))
-                                     (http-resp "400 Bad Request" "application/json"
-                                                "{\"error\":\"n must be 0..10000\"}")))))
-                          (http-resp "404 Not Found" "text/plain"
-                                     (string-append "Not Found: " path))))))))
+  ($defn! route (path req-id)
+    ($cond
+      ((= path "/ping")
+       (http-resp "200 OK" "text/plain" "pong"))
+
+      ((= path "/stats")
+       (http-resp "200 OK" "application/json"
+         (string-append
+           "{\"requests\":" (show req-id)
+           ",\"cpus\":" (show (num-cpus!))
+           ",\"uptime_ms\":" (show (- (now-ms!) start-ms))
+           "}")))
+
+      ((= path "/")
+       (http-resp "200 OK" "text/html; charset=utf-8"
+         (string-append
+           "<h1>Opus Multi-Core HTTP Server</h1>"
+           "<p>Requests served: <b>" (show req-id) "</b></p>"
+           "<p>CPU cores: <b>" (show (num-cpus!)) "</b></p>"
+           "<p>Uptime: <b>" (show (- (now-ms!) start-ms)) "ms</b></p>"
+           "<p>Try <a href=\"/fib/100\">/fib/100</a>, "
+           "<a href=\"/stats\">/stats</a>, or "
+           "<a href=\"/ping\">/ping</a></p>")))
+
+      ((string-starts-with? "/fib/" path)
+       ($let* ((parts (string-split "/" path))
+               (n (string->int (caddr parts))))
+         ($if ($and n ($and (<= 0 n) (<= n 10000)))
+              (http-resp "200 OK" "application/json"
+                (string-append
+                  "{\"n\":" (show n)
+                  ",\"fib\":" (show (fib n))
+                  ",\"req\":" (show req-id)
+                  "}"))
+              (http-resp "400 Bad Request" "application/json"
+                         "{\"error\":\"n must be 0..10000\"}"))))
+
+      (true
+       (http-resp "404 Not Found" "text/plain"
+                  (string-append "Not Found: " path)))))
 
   ;; Per-connection green thread handler
-  ($define! handle-client
-    ($lambda (sock)
-      ($begin
-        ($define! raw (tcp-recv! sock 4096))
-        ($if (= raw ())
-             ()
-             ($let ((lines (string-split crlf raw)))
-               ($let ((req-line (car lines)))
-                 ($let ((parts (string-split " " req-line)))
-                   ($if (null? (cdr parts))
-                        (tcp-send! sock (http-resp "400 Bad Request" "text/plain" "Bad Request"))
-                        ($let ((path (cadr parts))
-                               (req-id (atomic-add! req-count 1)))
-                          (tcp-send! sock (route path req-id))))))))
-        (tcp-close! sock))))
+  ($defn! handle-client (sock)
+    ($define! raw (tcp-recv! sock 4096))
+    ($unless (null? raw)
+      ($let* ((lines (string-split crlf raw))
+              (parts (string-split " " (car lines))))
+        ($if (null? (cdr parts))
+             (tcp-send! sock (http-resp "400 Bad Request" "text/plain" "Bad Request"))
+             ($let ((path (cadr parts))
+                    (req-id (atomic-add! req-count 1)))
+               (tcp-send! sock (route path req-id))))))
+    (tcp-close! sock))
 
   ;; Main accept loop
   ($define! listener (tcp-listen! "127.0.0.1" port))
@@ -101,11 +93,9 @@
                              (show port)
                              " (" (show (num-cpus!)) " CPU cores)"))
 
-  ($define! accept-loop
-    ($lambda ()
-      ($begin
-        ($define! client (tcp-accept! listener))
-        (spawn! ($lambda () (handle-client client)))
-        (accept-loop))))
+  ($defn! accept-loop ()
+    ($define! client (tcp-accept! listener))
+    ($async! (handle-client client))
+    (accept-loop))
 
   (accept-loop))
