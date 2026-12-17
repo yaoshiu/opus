@@ -2134,6 +2134,72 @@ static Val p_now_ms(Env *e, Val a) {
     return v_int((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
+/* Direct-call un-consed wrappers for unified direct-fns table (zero rt_env_get!) */
+static inline Val rt_now_ms(void) { return p_now_ms(NULL, v_nil()); }
+static inline Val rt_newline(void) { return p_newline(NULL, v_nil()); }
+static inline Val rt_dict_new(void) { return p_dict_new(NULL, v_nil()); }
+static inline Val rt_cli_args(void) { return p_cli_args(NULL, v_nil()); }
+static inline Val rt_num_cpus(void) { return p_num_cpus(NULL, v_nil()); }
+static inline Val rt_read_line(void) { return p_read_line(NULL, v_nil()); }
+static inline Val rt_display(Val x) { return p_display(NULL, v_cons(x, v_nil())); }
+static inline Val rt_displayln(Val x) { return p_displayln(NULL, v_cons(x, v_nil())); }
+static inline Val rt_show(Val x) { return p_show(NULL, v_cons(x, v_nil())); }
+static inline Val rt_ref(Val x) { return p_ref(NULL, v_cons(x, v_nil())); }
+static inline Val rt_deref(Val r) { return r.as.ref->val; }
+static inline Val rt_ref_set(Val r, Val v) { r.as.ref->val = v; return v_nil(); }
+static inline Val rt_atomic_add(Val r, Val d) { return p_atomic_add(NULL, v_cons(r, v_cons(d, v_nil()))); }
+static inline Val rt_neq(Val a, Val b) { return v_bool(!v_eq(a, b)); }
+static inline Val rt_mod(Val a, Val b) { return p_mod(NULL, v_cons(a, v_cons(b, v_nil()))); }
+static inline Val rt_neg(Val x) { return x.tag == T_FLOAT ? v_float(-x.as.f) : (x.tag == T_INT ? v_int(-x.as.i) : p_neg(NULL, v_cons(x, v_nil()))); }
+static inline Val rt_abs(Val x) { return x.tag == T_FLOAT ? v_float(fabs(x.as.f)) : p_abs(NULL, v_cons(x, v_nil())); }
+static inline Val rt_min(Val a, Val b) { return p_min(NULL, v_cons(a, v_cons(b, v_nil()))); }
+static inline Val rt_max(Val a, Val b) { return p_max(NULL, v_cons(a, v_cons(b, v_nil()))); }
+static inline Val rt_even(Val x) { return p_even(NULL, v_cons(x, v_nil())); }
+static inline Val rt_odd(Val x) { return p_odd(NULL, v_cons(x, v_nil())); }
+static inline Val rt_sqrt(Val x) { return v_float(sqrt(v_to_double(x))); }
+static inline Val rt_sin(Val x) { return v_float(sin(v_to_double(x))); }
+static inline Val rt_cos(Val x) { return v_float(cos(v_to_double(x))); }
+static inline Val rt_tan(Val x) { return v_float(tan(v_to_double(x))); }
+static inline Val rt_exp(Val x) { return v_float(exp(v_to_double(x))); }
+static inline Val rt_log(Val x) { return v_float(log(v_to_double(x))); }
+static inline Val rt_pow(Val a, Val b) { return v_float(pow(v_to_double(a), v_to_double(b))); }
+static inline Val rt_floor(Val x) { return v_int((int64_t)floor(v_to_double(x))); }
+static inline Val rt_ceil(Val x) { return v_int((int64_t)ceil(v_to_double(x))); }
+static inline Val rt_round(Val x) { return v_int((int64_t)llround(v_to_double(x))); }
+static inline Val rt_int2float(Val x) { return v_float(v_to_double(x)); }
+static inline Val rt_float2int(Val x) { return v_int((int64_t)v_to_double(x)); }
+static inline Val rt_cadr(Val x) { return v_car(v_cdr(x)); }
+static inline Val rt_caddr(Val x) { return v_car(v_cdr(v_cdr(x))); }
+static inline Val rt_pairq(Val x) { return v_bool(x.tag == T_PAIR); }
+static inline Val rt_symq(Val x) { return v_bool(x.tag == T_SYM); }
+static inline Val rt_intq(Val x) { return v_bool(x.tag == T_INT || x.tag == T_BIGINT); }
+static inline Val rt_floatq(Val x) { return v_bool(x.tag == T_FLOAT); }
+static inline Val rt_charq(Val x) { return v_bool(x.tag == T_CHAR); }
+static inline Val rt_boolq(Val x) { return v_bool(x.tag == T_BOOL); }
+static inline Val rt_textq(Val x) { return v_bool(x.tag == T_TEXT); }
+static inline Val rt_sym2str(Val x) { return v_str(x.as.sym); }
+static inline Val rt_str2sym(Val x) { return p_str2sym(NULL, v_cons(x, v_nil())); }
+static inline Val rt_char2int(Val x) { return v_int(x.as.c); }
+static inline Val rt_int2char(Val x) { return v_char((int32_t)x.as.i); }
+static inline Val rt_reverse(Val x) { return p_reverse(NULL, v_cons(x, v_nil())); }
+static inline Val rt_length(Val x) { return p_length(NULL, v_cons(x, v_nil())); }
+static inline Val rt_append(Val a, Val b) { return p_append(NULL, v_cons(a, v_cons(b, v_nil()))); }
+static inline Val rt_str_len(Val x) { return p_str_len(NULL, v_cons(x, v_nil())); }
+static inline Val rt_str2int(Val x) { return p_str2int(NULL, v_cons(x, v_nil())); }
+static inline Val rt_str2float(Val x) { return p_str2float(NULL, v_cons(x, v_nil())); }
+static inline Val rt_str_starts_with(Val a, Val b) { return p_str_starts_with(NULL, v_cons(a, v_cons(b, v_nil()))); }
+static inline Val rt_str_split(Val a, Val b) { return p_str_split(NULL, v_cons(a, v_cons(b, v_nil()))); }
+static inline Val rt_str_append2(Val a, Val b) { return p_str_append(NULL, v_cons(a, v_cons(b, v_nil()))); }
+static inline Val rt_str_append3(Val a, Val b, Val c) { return p_str_append(NULL, v_cons(a, v_cons(b, v_cons(c, v_nil())))); }
+static inline Val rt_vec_new(Val n, Val init) { return p_vec_new(NULL, v_cons(n, v_cons(init, v_nil()))); }
+static inline Val rt_dict_len(Val d) { return v_int((int64_t)d.as.dict->len); }
+static inline Val rt_dict_del(Val d, Val k) { return p_dict_del(NULL, v_cons(d, v_cons(k, v_nil()))); }
+static inline Val rt_getenv(Val k) { return p_getenv(NULL, v_cons(k, v_nil())); }
+static inline Val rt_read_file(Val p) { return p_read_file(NULL, v_cons(p, v_nil())); }
+static inline Val rt_write_file(Val p, Val c) { return p_write_file(NULL, v_cons(p, v_cons(c, v_nil()))); }
+static inline Val rt_file_exists(Val p) { return p_file_exists(NULL, v_cons(p, v_nil())); }
+static inline Val rt_exit(Val c) { return p_exit(NULL, v_cons(c, v_nil())); }
+
 static Env *rt_init(int argc, char **argv) {
 #ifdef OPUS_USE_GC
     GC_INIT();
