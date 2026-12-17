@@ -298,6 +298,52 @@
        (cadr target))
       (true false)))
 
+  ($defn! pe-ast-size (e)
+    ($if (not (pair? e))
+         1
+         (+ (pe-ast-size (car e)) (pe-ast-size (cdr e)))))
+
+  ($defn! pe-count-occ (s e)
+    ($cond
+      ((sym? e) ($if (= e s) 1 0))
+      ((not (pair? e)) 0)
+      ((= (car e) '$quote) 0)
+      (true (+ (pe-count-occ s (car e)) (pe-count-occ s (cdr e))))))
+
+  ($defn! pe-atomic-dyn? (r)
+    ($if (= (car r) 'static)
+         true
+         ($let ((a (cdr r)))
+           ($or (sym? a) ($or (int? a) ($or (float? a) ($or (bool? a) (null? a))))))))
+
+  ($defn! pe-inline-args-safe? (ps ars body)
+    ($if (null? ps)
+         true
+         ($let ((p (car ps))
+                (ar (car ars)))
+           ($if ($or (pe-atomic-dyn? ar) (<= (pe-count-occ p body) 1))
+                (pe-inline-args-safe? (cdr ps) (cdr ars) body)
+                false))))
+
+  ($defn! pe-bind-inline-args! (cenv ps ars)
+    ($if (null? ps)
+         ()
+         ($begin
+           (pe-env-def! cenv (car ps) (car ars))
+           (pe-bind-inline-args! cenv (cdr ps) (cdr ars)))))
+
+  ($defn! pe-try-inline-clos (def-senv params body ars depth)
+    ($if ($and (< depth 24)
+               ($and (<= (pe-ast-size body) 16)
+                     ($and (simple-params? params ())
+                           ($and (= (length params) (length ars))
+                                 (pe-inline-args-safe? params ars body)))))
+         ($let ((cenv (pe-mk-env def-senv)))
+           ($begin
+             (pe-bind-inline-args! cenv params ars)
+             (pe-eval cenv body (+ depth 1))))
+         false))
+
   ($defn! pe-eval (senv e depth)
     ($cond
       ((> depth 512) (cons 'dyn e))
@@ -482,20 +528,21 @@
                          (params (cadr info))
                          (body (caddr info))
                          (ars (pe-eval-list senv args (+ depth 1))))
-                   ($if ($and (= (length params) 1) ($and (= (length ars) 1) (= body (car params))))
-                        (car ars)
-                        ($if (pe-all-static? ars)
-                             ($let ((cenv (pe-mk-env def-senv)))
-                               ($if (pe-bind-ptree! cenv params (map cdr ars))
-                                    ($let ((br (pe-eval cenv body (+ depth 1))))
-                                      ($if (= (car br) 'static)
-                                           br
-                                           ($let ((nm (pe-lift-clos info depth)))
-                                             (cons 'dyn (cons nm (map pe-res->ast ars))))))
-                                    ($let ((nm (pe-lift-clos info depth)))
-                                      (cons 'dyn (cons nm (map pe-res->ast ars))))))
-                             ($let ((nm (pe-lift-clos info depth)))
-                               (cons 'dyn (cons nm (map pe-res->ast ars))))))))
+                   ($if (pe-all-static? ars)
+                        ($let ((cenv (pe-mk-env def-senv)))
+                          ($if (pe-bind-ptree! cenv params (map cdr ars))
+                               ($let ((br (pe-eval cenv body (+ depth 1))))
+                                 ($if (= (car br) 'static)
+                                      br
+                                      ($let ((nm (pe-lift-clos info depth)))
+                                        (cons 'dyn (cons nm (map pe-res->ast ars))))))
+                               ($let ((nm (pe-lift-clos info depth)))
+                                 (cons 'dyn (cons nm (map pe-res->ast ars))))))
+                        ($let ((inlined (pe-try-inline-clos def-senv params body ars depth)))
+                          ($if inlined
+                               inlined
+                               ($let ((nm (pe-lift-clos info depth)))
+                                 (cons 'dyn (cons nm (map pe-res->ast ars)))))))))
 
                 ;; Unwrapped static environment (from `unwrap`): evaluates form unevaluated in target-senv
                 (($and (= hotag '%uenv) (= (length args) 1))
