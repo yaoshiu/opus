@@ -7,7 +7,7 @@ module Prim (primEnv) where
 
 import Control.Concurrent (forkIO, getNumCapabilities, threadDelay)
 import Control.Concurrent.Chan (newChan, readChan, writeChan)
-import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, readMVar, takeMVar, tryTakeMVar)
+import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, takeMVar, tryTakeMVar)
 import Control.Exception (SomeException, catch)
 import Control.Monad.Except (MonadError (..))
 import Control.Monad.Reader (MonadIO (..), MonadReader (..))
@@ -178,14 +178,6 @@ spawnPrim fn = do
     putMVar mv res
   pure $ SThread mv
 
-joinPrim :: SExpr -> Eval SExpr
-joinPrim (SThread mv) = do
-  res <- liftIO $ readMVar mv
-  case res of
-    Left err -> throwError err
-    Right v -> pure v
-joinPrim x = throwError $ TypeError $ "join! expects a thread, got " <> renderVal True x
-
 sleepPrim :: SExpr -> Eval SExpr
 sleepPrim (SInt ms) = do
   liftIO $ threadDelay (max 0 ms * 1000)
@@ -240,7 +232,7 @@ refPrim val = SRef <$> liftIO (newIORef val)
 
 derefPrim :: SExpr -> Eval SExpr
 derefPrim (SRef r) = liftIO $ readIORef r
-derefPrim x = throwError $ TypeError $ "deref expects a ref, got " <> renderVal True x
+derefPrim x = throwError $ TypeError $ "deref! expects a ref, got " <> renderVal True x
 
 refSetPrim :: SExpr -> SExpr -> Eval SExpr
 refSetPrim (SRef r) val = liftIO $ atomicModifyIORef' r (\_ -> (val, val))
@@ -342,19 +334,18 @@ primitives =
     ("$begin", SOp OpBegin),
     -- Concurrency
     ("spawn!", unaryApp spawnPrim),
-    ("join!", unaryApp joinPrim),
     ("sleep!", unaryApp sleepPrim),
-    ("num-cpus", nullaryApp numCpusPrim),
-    ("chan", nullaryApp chanPrim),
+    ("num-cpus!", nullaryApp numCpusPrim),
+    ("chan!", nullaryApp chanPrim),
     ("send!", binaryApp sendPrim),
     ("recv!", unaryApp recvPrim),
-    ("mvar", unaryApp mvarPrim),
-    ("mvar-empty", nullaryApp mvarEmptyPrim),
+    ("mvar!", unaryApp mvarPrim),
+    ("mvar-empty!", nullaryApp mvarEmptyPrim),
     ("take!", unaryApp takePrim),
     ("try-take!", unaryApp tryTakePrim),
     ("put!", binaryApp putPrim),
-    ("ref", unaryApp refPrim),
-    ("deref", unaryApp derefPrim),
+    ("ref!", unaryApp refPrim),
+    ("deref!", unaryApp derefPrim),
     ("ref-set!", binaryApp refSetPrim),
     ("atomic-add!", binaryApp atomicAddPrim),
     -- Time & Strings

@@ -114,7 +114,7 @@
 
   ($define! pmap
     ($lambda (func lst)
-             (map join!
+             (map ($lambda (t) (t))
                   (map ($lambda (x) (spawn! ($lambda () (func x)))) lst))))
 
   ($define! root (child raw-root!))

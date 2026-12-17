@@ -12,10 +12,10 @@
 
   ;; Shared server state
   ($define! start-ms (now-ms!))
-  ($define! req-count (ref 0))
+  ($define! req-count (ref! 0))
 
   ;; Parse optional port from CLI args
-  ($define! args (cli-args))
+  ($define! args (cli-args!))
   ($define! port
     ($if (null? args)
          8080
@@ -45,7 +45,7 @@
                   "application/json"
                   (string-append
                     "{\"requests\":" (show req-id)
-                    ",\"cpus\":" (show (num-cpus))
+                    ",\"cpus\":" (show (num-cpus!))
                     ",\"uptime_ms\":" (show (- (now-ms!) start-ms))
                     "}"))
                 ($if (= path "/")
@@ -55,7 +55,7 @@
                        (string-append
                          "<h1>Opus Multi-Core HTTP Server</h1>"
                          "<p>Requests served: <b>" (show req-id) "</b></p>"
-                         "<p>CPU cores: <b>" (show (num-cpus)) "</b></p>"
+                         "<p>CPU cores: <b>" (show (num-cpus!)) "</b></p>"
                          "<p>Uptime: <b>" (show (- (now-ms!) start-ms)) "ms</b></p>"
                          "<p>Try <a href=\"/fib/100\">/fib/100</a>, "
                          "<a href=\"/stats\">/stats</a>, or "
@@ -99,7 +99,7 @@
   ($define! listener (tcp-listen! "127.0.0.1" port))
   (displayln! (string-append "Opus HTTP server listening on http://127.0.0.1:"
                              (show port)
-                             " (" (show (num-cpus)) " CPU cores)"))
+                             " (" (show (num-cpus!)) " CPU cores)"))
 
   ($define! accept-loop
     ($lambda ()

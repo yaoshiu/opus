@@ -11,7 +11,7 @@
 
   ($define! tasks (list 8 8 8 8 8 8 8 8))
 
-  (displayln! (string-append "CPUs available: " (show (num-cpus))))
+  (displayln! (string-append "CPUs available: " (show (num-cpus!))))
   (displayln! "Workload: 8 x ack(3, 8)")
 
   ;; Sequential map

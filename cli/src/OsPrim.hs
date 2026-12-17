@@ -277,7 +277,7 @@ appendFilePrim pathExpr contentExpr = do
 
 fileExistsPrim :: SExpr -> Eval SExpr
 fileExistsPrim pathExpr = do
-  path <- expectStr "file-exists?" pathExpr
+  path <- expectStr "file-exists?!" pathExpr
   liftIOCatch $ SBool <$> doesFileExist path
 
 listDirPrim :: SExpr -> Eval SExpr
@@ -287,7 +287,7 @@ listDirPrim pathExpr = do
 
 getenvPrim :: SExpr -> Eval SExpr
 getenvPrim nameExpr = do
-  name <- expectStr "getenv" nameExpr
+  name <- expectStr "getenv!" nameExpr
   mVal <- liftIO $ lookupEnv name
   pure $ case mVal of
     Just v -> strToSExpr v
@@ -349,10 +349,10 @@ osPrimitives scriptArgs =
   [ ("read-file!", unaryApp readFilePrim),
     ("write-file!", binaryApp writeFilePrim),
     ("append-file!", binaryApp appendFilePrim),
-    ("file-exists?", unaryApp fileExistsPrim),
+    ("file-exists?!", unaryApp fileExistsPrim),
     ("list-dir!", unaryApp listDirPrim),
-    ("getenv", unaryApp getenvPrim),
-    ("cli-args", nullaryApp $ pure $ foldr (SPair . strToSExpr) SNil scriptArgs),
+    ("getenv!", unaryApp getenvPrim),
+    ("cli-args!", nullaryApp $ pure $ foldr (SPair . strToSExpr) SNil scriptArgs),
     ("exec!", unaryApp execPrim),
     ("exit!", unaryApp exitPrim),
     ("tcp-listen!", binaryApp tcpListenPrim),

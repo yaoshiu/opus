@@ -16,6 +16,7 @@ module Eval
   )
 where
 
+import Control.Concurrent.MVar (readMVar)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.IntMap.Strict as IntMap
 import GHC.Exts
@@ -1772,6 +1773,12 @@ apply' (SOp (OpApp3 staticParent s1 s2 s3 expr cache)) args callerEnv k = case a
   _ -> arityErr 3 args
 apply' (SOp (OpVau staticParent spec mEnvName expr)) args env k =
   applyVau' staticParent spec mEnvName expr args env k
+apply' (SThread mv) SNil _ k = do
+  res <- readMVar mv
+  case res of
+    Left err -> pure (Left err)
+    Right v -> k v
+apply' (SThread _) args _ _ = arityErr 0 args
 apply' op _ _ _ = pure $ Left $ TypeError $ renderVal True op <> " not an operative"
 
 {-# INLINE apply #-}
