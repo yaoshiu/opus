@@ -43,12 +43,16 @@
                     (func (car lst))
                     (map func (cdr lst))))))
 
+  ($define! quote-all
+    ($lambda (xs)
+             ($if (null? xs)
+                  ()
+                  (cons (@ $quote (car xs)) (quote-all (cdr xs))))))
+
   ($define! unwrap
     ($lambda (app)
              ($vau args env
-                   (env (cons app
-                              (map ($lambda (x) (@ $quote x))
-                                   args))))))
+                   (env (cons app (quote-all args))))))
 
   ($define! cadr ($lambda (lst) (car (cdr lst))))
 
@@ -66,8 +70,9 @@
                            (parent (@ $let () (@ env)))))
 
   ($define! $import ($vau (sym) _
-                          ($let ((module (child raw-root!)))
-                            (module (@ $raw-import! sym)))))
+                          ($comptime!
+                            ($let ((module (child raw-root!)))
+                              (module (@ $raw-import! sym))))))
 
   ($define! $export
     ($vau exports private

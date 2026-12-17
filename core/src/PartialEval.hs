@@ -221,7 +221,16 @@ peExpr fuelRef muts env locals !depth expr@(SPair headExpr argsExpr)
             peIIFE fuelRef muts env locals depth lamHead lamParams lamBody argsExpr expr
           SPair (SSym (Sym _ "wrap")) (SPair (SPair (SSym (Sym _ "$vau")) (SPair lamParams (SPair _ (SPair lamBody SNil)))) SNil) ->
             peIIFEDirect fuelRef muts env locals depth lamParams lamBody argsExpr expr
-          _ -> peCallResidual fuelRef muts env locals depth headExpr argsExpr
+          _ -> do
+            pHead <- peExpr fuelRef muts env locals (depth + 1) headExpr
+            case pHead of
+              Static opVal@(SOp _) ->
+                peDispatch fuelRef muts env locals depth headExpr "" opVal argsExpr expr
+              StaticSym opVal@(SOp _) _ ->
+                peDispatch fuelRef muts env locals depth headExpr "" opVal argsExpr expr
+              _ -> do
+                hAst <- reifyIO pHead
+                peCallResidual fuelRef muts env locals depth hAst argsExpr
 peExpr _ _ _ _ _ other = pure (Dynamic other)
 
 -- | Partially evaluate an environment evaluation call `(env astExpr)` inside a $vau!
@@ -637,20 +646,33 @@ peBegin fuelRef muts env locals depth stmts = go locals [] stmts
     go locs acc [lastE] = do
       r <- peExpr fuelRef muts env locs (depth + 1) lastE
       wrapAcc (reverse acc) r
-    go locs acc (e : rest) = do
-      r <- peExpr fuelRef muts env locs (depth + 1) e
-      let locs' = propagateDef locs r
-      case r of
-        -- Pure discarded expression before final value -> dead code eliminated!
-        Static _ -> go locs' acc rest
-        StaticSym _ _ -> go locs' acc rest
-        StaticLambda _ _ _ _ _ -> go locs' acc rest
-        StaticEnv _ _ _ -> go locs' acc rest
-        Dynamic (SPair (SSym (Sym _ "$begin")) inner) ->
-          case sexprToList inner of
-            Just innerList -> go locs' (reverse innerList ++ acc) rest
-            Nothing -> go locs' (SPair (mkSym "$begin") inner : acc) rest
-        Dynamic ast -> go locs' (ast : acc) rest
+    go locs acc (e : rest) = case e of
+      SPair (SSym (Sym _ "$define!")) (SPair sym@(SSym (Sym sid _)) (SPair rhs SNil))
+        | not (IntSet.member sid muts) -> do
+            prhs <- peExpr fuelRef muts env locs (depth + 1) rhs
+            case prhs of
+              Static v@(SOp _) -> do
+                let locs' = IntMap.insert sid (Static v) locs
+                go locs' acc rest
+              _ -> do
+                rhsAst <- reifyIO prhs
+                let defAst = listToSExpr [mkSym "$define!", sym, rhsAst]
+                    locs' = propagateDef locs (Dynamic defAst)
+                go locs' (defAst : acc) rest
+      _ -> do
+        r <- peExpr fuelRef muts env locs (depth + 1) e
+        let locs' = propagateDef locs r
+        case r of
+          -- Pure discarded expression before final value -> dead code eliminated!
+          Static _ -> go locs' acc rest
+          StaticSym _ _ -> go locs' acc rest
+          StaticLambda _ _ _ _ _ -> go locs' acc rest
+          StaticEnv _ _ _ -> go locs' acc rest
+          Dynamic (SPair (SSym (Sym _ "$begin")) inner) ->
+            case sexprToList inner of
+              Just innerList -> go locs' (reverse innerList ++ acc) rest
+              Nothing -> go locs' (SPair (mkSym "$begin") inner : acc) rest
+          Dynamic ast -> go locs' (ast : acc) rest
 
     -- Propagate immutable $define! constants and lambdas to subsequent statements in the same $begin!
     propagateDef locs (Dynamic (SPair (SSym (Sym _ "$define!")) (SPair sym@(SSym (Sym sid _)) (SPair rhsAst SNil))))
