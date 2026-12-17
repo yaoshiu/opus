@@ -1,0 +1,149 @@
+;; examples/async_demo.opi — Colorless epoll Async Runtime Showcase!
+;;
+;; Demonstrates:
+;;   1. Concurrent timers (epoll timeout, ~60ms wall time for 160ms total sleep)
+;;   2. Lock-free Go-style coroutine channels (3-stage pipeline)
+;;   3. Colorless async-map (ordinary functions suspending transparently)
+;;   4. 10,000 coroutine switches benchmark on a single thread
+;;   5. Real non-blocking epoll HTTP server handling 50 concurrent clients!
+
+$begin
+  $define! A ($import examples/async.opi)
+  $define! run!      (A run!)
+  $define! go!       (A go!)
+  $define! yield!    (A yield!)
+  $define! sleep-ms! (A sleep-ms!)
+  $define! achan!    (A chan!)
+  $define! asend!    (A send!)
+  $define! arecv!    (A recv!)
+  $define! async-map (A async-map)
+  $define! listen!   (A listen!)
+  $define! accept!   (A accept!)
+  $define! connect!  (A connect!)
+  $define! recv-str! (A recv-str!)
+  $define! send-str! (A send-str!)
+  $define! close!    (A close!)
+
+  ;; 1. Concurrent timers
+  $let ((t0 (now-ms!)))
+    $define! order
+      run!
+        $lambda ()
+          $let ((done (ref! ())) (ch (achan!)))
+            for-each!
+              $lambda (ms)
+                go!
+                  $lambda ()
+                    $begin
+                      sleep-ms! ms
+                      ref-set! done (cons ms (deref! done))
+                      asend! ch ms
+              id '(60 20 40 10 30)
+            for-each! ($lambda (_) (arecv! ch)) '(1 2 3 4 5)
+            reverse (deref! done)
+    displayln! (string-append "1. Timers (160ms sum):   " (show order) " in " (show (- (now-ms!) t0)) "ms")
+
+  ;; 2. Lock-free coroutine channel pipeline: gen -> square -> sum
+  $define! total
+    run!
+      $lambda ()
+        $let ((c1 (achan!)) (c2 (achan!)))
+          go!
+            $lambda ()
+              $begin
+                for-each! ($lambda (x) (asend! c1 x)) (range 11)
+                asend! c1 'eof
+          go!
+            $lambda ()
+              $loop go ()
+                $let ((v (arecv! c1)))
+                  $if (= v 'eof)
+                    asend! c2 'eof
+                    $begin
+                      asend! c2 (* v v)
+                      go
+          $loop sum ((acc 0))
+            $let ((v (arecv! c2)))
+              $if (= v 'eof) acc (sum (+ acc v))
+  displayln! (string-append "2. Channel pipeline:     sum(0..10^2) = " (show total))
+
+  ;; 3. Colorless async-map (ordinary function calls sleep-ms! with no async/await!)
+  $let ((t0 (now-ms!)))
+    $define! res
+      run!
+        $lambda ()
+          async-map
+            $lambda (x)
+              $begin
+                sleep-ms! 25
+                * x 10
+            id '(1 2 3 4 5)
+    displayln! (string-append "3. Colorless async-map:  " (show res) " in " (show (- (now-ms!) t0)) "ms")
+
+  ;; 4. 10,000 coroutine switches benchmark (1000 fibers x 10 yields)
+  $let ((t0 (now-ms!)))
+    $define! switches
+      run!
+        $lambda ()
+          $let ((done (achan!)) (cnt (ref! 0)))
+            $loop spawn-n ((i 0))
+              $when (< i 1000)
+                go!
+                  $lambda ()
+                    $begin
+                      $loop y ((k 0))
+                        $when (< k 10)
+                          ref-set! cnt (+ (deref! cnt) 1)
+                          yield!
+                          y (+ k 1)
+                      asend! done 1
+                spawn-n (+ i 1)
+            $loop wait-n ((i 0))
+              $when (< i 1000)
+                arecv! done
+                wait-n (+ i 1)
+            deref! cnt
+    displayln! (string-append "4. 1000 fibers x 10 yld: " (show switches) " switches in " (show (- (now-ms!) t0)) "ms")
+
+  ;; 5. Real concurrent non-blocking epoll HTTP server + 50 concurrent clients
+  $let ((t0 (now-ms!)))
+    $define! ok-count
+      run!
+        $lambda ()
+          $let*
+            (lfd (listen! "127.0.0.1" 0))
+              port (tcp-port! lfd)
+              n-clients 50
+              done (achan!)
+            ;; Server accept loop fiber
+            go!
+              $lambda ()
+                $begin
+                  $loop accept-n ((i 0))
+                    $when (< i n-clients)
+                      $let ((cfd (accept! lfd)))
+                        go!
+                          $lambda ()
+                            $let ((req (recv-str! cfd 1024)))
+                              sleep-ms! 5
+                              send-str! cfd "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"
+                              close! cfd
+                        accept-n (+ i 1)
+                  close! lfd
+            ;; Spawn 50 concurrent HTTP client fibers
+            $loop launch ((i 0))
+              $when (< i n-clients)
+                go!
+                  $lambda ()
+                    $let ((fd (connect! "127.0.0.1" port)))
+                      send-str! fd (string-append "GET /req/" (show i) " HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                      $let ((resp (recv-str! fd 1024)))
+                        close! fd
+                        asend! done ($if (string-starts-with? "HTTP/1.1 200 OK" resp) 1 0)
+                launch (+ i 1)
+            ;; Collect all 50 responses
+            $loop collect ((i 0) (ok 0))
+              $if (= i n-clients)
+                id ok
+                collect (+ i 1) (+ ok (arecv! done))
+    displayln! (string-append "5. Epoll HTTP (50x5ms):  " (show ok-count) "/50 OK in " (show (- (now-ms!) t0)) "ms")

@@ -15,6 +15,9 @@
 #include <pthread.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
+#include <sys/epoll.h>
+#include <fcntl.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -1956,6 +1959,146 @@ static Val p_tcp_send(Env *e, Val a) {
 
 static Val p_tcp_close(Env *e, Val a) { (void)e; close((int)v_car(a).as.i); return v_nil(); }
 
+static Val p_fd_nonblock(Env *e, Val a) {
+    (void)e;
+    int fd = (int)v_car(a).as.i;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) rt_die("fd-nonblock!: fcntl failed");
+    return v_nil();
+}
+
+static Val p_tcp_port(Env *e, Val a) {
+    (void)e;
+    int fd = (int)v_car(a).as.i;
+    struct sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    if (getsockname(fd, (struct sockaddr *)&addr, &len) < 0) rt_die("tcp-port!: getsockname failed");
+    return v_int((int64_t)ntohs(addr.sin_port));
+}
+
+static Val p_epoll_create(Env *e, Val a) {
+    (void)e; (void)a;
+    int ep = epoll_create1(EPOLL_CLOEXEC);
+    if (ep < 0) rt_die("epoll-create!: failed");
+    return v_int(ep);
+}
+
+static Val p_epoll_add(Env *e, Val a) {
+    (void)e;
+    int ep = (int)v_car(a).as.i;
+    Val r1 = v_cdr(a);
+    int fd = (int)v_car(r1).as.i;
+    int mask = (int)v_car(v_cdr(r1)).as.i;
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.data.fd = fd;
+    if (mask & 1) ev.events |= EPOLLIN;
+    if (mask & 2) ev.events |= EPOLLOUT;
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev) < 0) {
+        if (errno == EEXIST) {
+            if (epoll_ctl(ep, EPOLL_CTL_MOD, fd, &ev) < 0) rt_die("epoll-add!: MOD failed");
+        } else {
+            rt_die("epoll-add!: ADD failed");
+        }
+    }
+    return v_nil();
+}
+
+static Val p_epoll_del(Env *e, Val a) {
+    (void)e;
+    int ep = (int)v_car(a).as.i;
+    int fd = (int)v_car(v_cdr(a)).as.i;
+    epoll_ctl(ep, EPOLL_CTL_DEL, fd, NULL);
+    return v_nil();
+}
+
+static Val p_epoll_wait(Env *e, Val a) {
+    (void)e;
+    int ep = (int)v_car(a).as.i;
+    int timeout = (int)v_car(v_cdr(a)).as.i;
+    struct epoll_event evs[64];
+    int n;
+    do {
+        n = epoll_wait(ep, evs, 64, timeout);
+    } while (n < 0 && errno == EINTR);
+    if (n <= 0) return v_nil();
+    Val res = v_nil();
+    for (int i = n - 1; i >= 0; i--) {
+        int m = 0;
+        if (evs[i].events & (EPOLLIN | EPOLLHUP | EPOLLERR)) m |= 1;
+        if (evs[i].events & (EPOLLOUT | EPOLLHUP | EPOLLERR)) m |= 2;
+        res = v_cons(v_cons(v_int(evs[i].data.fd), v_int(m)), res);
+    }
+    return res;
+}
+
+static Val p_tcp_accept_nb(Env *e, Val a) {
+    (void)e;
+    int lfd = (int)v_car(a).as.i;
+    int cfd = accept(lfd, NULL, NULL);
+    if (cfd < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return v_sym("would-block");
+        rt_die("tcp-accept-nb!: accept failed");
+    }
+    int fl = fcntl(cfd, F_GETFL, 0);
+    if (fl >= 0) fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+    return v_int(cfd);
+}
+
+static Val p_tcp_connect_nb(Env *e, Val a) {
+    (void)e;
+    char *host = v_to_cstr(v_car(a));
+    int port = (int)v_car(v_cdr(a)).as.i;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) { free(host); rt_die("tcp-connect-nb!: socket failed"); }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &addr.sin_addr) <= 0) { free(host); close(fd); rt_die("tcp-connect-nb!: bad host"); }
+    free(host);
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc == 0) return v_cons(v_int(fd), v_bool(1));
+    if (errno == EINPROGRESS) return v_cons(v_int(fd), v_bool(0));
+    close(fd);
+    rt_die("tcp-connect-nb!: connect failed");
+    return v_nil();
+}
+
+static Val p_tcp_recv_nb(Env *e, Val a) {
+    (void)e;
+    int fd = (int)v_car(a).as.i;
+    size_t maxn = (size_t)v_car(v_cdr(a)).as.i;
+    char *buf = (char *)malloc(maxn + 1);
+    ssize_t n = recv(fd, buf, maxn, 0);
+    if (n < 0) {
+        free(buf);
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return v_sym("would-block");
+        return v_nil();
+    }
+    if (n == 0) { free(buf); return v_nil(); }
+    buf[n] = '\0';
+    Val res = v_str(buf);
+    free(buf);
+    return res;
+}
+
+static Val p_tcp_send_nb(Env *e, Val a) {
+    (void)e;
+    int fd = (int)v_car(a).as.i;
+    char *data = v_to_cstr(v_car(v_cdr(a)));
+    size_t len = strlen(data);
+    ssize_t n = send(fd, data, len, MSG_NOSIGNAL);
+    free(data);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return v_sym("would-block");
+        return v_int(0);
+    }
+    return v_int((int64_t)n);
+}
+
 static Val p_getenv(Env *e, Val a) {
     (void)e;
     char *k = v_to_cstr(v_car(a));
@@ -2527,6 +2670,16 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "tcp-recv!", v_clos(p_tcp_recv, g));
     rt_env_define(g, "tcp-send!", v_clos(p_tcp_send, g));
     rt_env_define(g, "tcp-close!", v_clos(p_tcp_close, g));
+    rt_env_define(g, "fd-nonblock!", v_clos(p_fd_nonblock, g));
+    rt_env_define(g, "tcp-port!", v_clos(p_tcp_port, g));
+    rt_env_define(g, "epoll-create!", v_clos(p_epoll_create, g));
+    rt_env_define(g, "epoll-add!", v_clos(p_epoll_add, g));
+    rt_env_define(g, "epoll-del!", v_clos(p_epoll_del, g));
+    rt_env_define(g, "epoll-wait!", v_clos(p_epoll_wait, g));
+    rt_env_define(g, "tcp-accept-nb!", v_clos(p_tcp_accept_nb, g));
+    rt_env_define(g, "tcp-connect-nb!", v_clos(p_tcp_connect_nb, g));
+    rt_env_define(g, "tcp-recv-nb!", v_clos(p_tcp_recv_nb, g));
+    rt_env_define(g, "tcp-send-nb!", v_clos(p_tcp_send_nb, g));
     rt_env_define(g, "getenv!", v_clos(p_getenv, g));
     rt_env_define(g, "read-file!", v_clos(p_read_file, g));
     rt_env_define(g, "write-file!", v_clos(p_write_file, g));
