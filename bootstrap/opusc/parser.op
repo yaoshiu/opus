@@ -1,0 +1,273 @@
+;; bootstrap/opusc/parser.op - String builder, S-Expr parser, .opi preprocessor, and $raw-import! expander
+
+($begin
+  ;; ============================================================
+  ;; 1. Fast O(n) string builder (avoids O(n^2) string-append)
+  ;; ============================================================
+
+  ($defn! flatten-chars-rev (chunks acc)
+    ($if (null? chunks)
+         acc
+         ($let* ((s (car chunks))
+                 (rest (cdr chunks)))
+           (flatten-chars-rev rest (append s acc)))))
+
+  ($defn! join-chunks (rev-chunks)
+    (flatten-chars-rev rev-chunks ()))
+
+  ($defn! emit! (buf s)
+    (ref-set! buf (cons s (deref! buf))))
+
+  ;; ============================================================
+  ;; 2. S-Expression Lexer & Parser (pure Opus)
+  ;; ============================================================
+
+  ($defn! is-ws? (c)
+    ($let ((code (char->int c)))
+      ($or (= code 32)
+           ($or (= code 10)
+                ($or (= code 13) (= code 9))))))
+
+  ($defn! is-delim? (c)
+    ($or (is-ws? c)
+         ($or (= c #()
+              ($or (= c #))
+                   ($or (= c #")
+                        ($or (= c #;) (= c #')))))))
+
+  ($defn! skip-comment (cs)
+    ($if (null? cs)
+         ()
+         ($if (= (car cs) #\n)
+              (cdr cs)
+              (skip-comment (cdr cs)))))
+
+  ($defn! skip-ws (cs)
+    ($if (null? cs)
+         ()
+         ($cond
+           ((is-ws? (car cs)) (skip-ws (cdr cs)))
+           ((= (car cs) #;) (skip-ws (skip-comment (cdr cs))))
+           (true cs))))
+
+  ($defn! parse-escape (c)
+    ($cond
+      ((= c #n) (int->char 10))
+      ((= c #r) (int->char 13))
+      ((= c #t) (int->char 9))
+      ((= c #w) (int->char 32))
+      (true c)))
+
+  ($defn! parse-string-chars (cs acc)
+    ($if (null? cs)
+         (cons (reverse acc) ())
+         ($let ((c (car cs))
+                (rest (cdr cs)))
+           ($cond
+             ((= c #") (cons (reverse acc) rest))
+             ((= c #\\)
+              (parse-string-chars (cdr rest) (cons (parse-escape (car rest)) acc)))
+             (true
+              (parse-string-chars rest (cons c acc)))))))
+
+  ($defn! parse-atom-chars (cs acc)
+    ($if (null? cs)
+         (cons (reverse acc) ())
+         ($if (is-delim? (car cs))
+              (cons (reverse acc) cs)
+              (parse-atom-chars (cdr cs) (cons (car cs) acc)))))
+
+  ($defn! parse-char-lit (cs)
+    ($let ((c (car cs))
+           (rest (cdr cs)))
+      ($if (= c #\\)
+           (cons (parse-escape (car rest)) (cdr rest))
+           (cons c rest))))
+
+  ($defn! parse-list (cs acc)
+    ($let ((cs1 (skip-ws cs)))
+      ($cond
+        ((null? cs1) (cons (reverse acc) ()))
+        ((= (car cs1) #)) (cons (reverse acc) (cdr cs1)))
+        (true
+         ($let* ((r1 (parse-expr cs1))
+                 (item (car r1))
+                 (cs2 (skip-ws (cdr r1))))
+           ($if ($and (pair? cs2)
+                      ($and (= (car cs2) #.)
+                            ($or (null? (cdr cs2)) (is-delim? (cadr cs2)))))
+                ($let* ((r2 (parse-expr (skip-ws (cdr cs2))))
+                        (tail-item (car r2))
+                        (cs3 (skip-ws (cdr r2))))
+                  (cons (append (reverse (cons item acc)) tail-item) (cdr cs3)))
+                (parse-list cs2 (cons item acc))))))))
+
+  ($defn! parse-expr (cs0)
+    ($let ((cs (skip-ws cs0)))
+      ($let ((c (car cs))
+             (rest (cdr cs)))
+        ($cond
+          ((= c #()
+           (parse-list rest ()))
+          ((= c #')
+           ($let ((r (parse-expr rest)))
+             (cons (list '$quote (car r)) (cdr r))))
+          ((= c #")
+           ($let ((r (parse-string-chars rest ())))
+             (cons (list '$quote (car r)) (cdr r))))
+          ((= c ##)
+           (parse-char-lit rest))
+          (true
+           ($let* ((r (parse-atom-chars cs ()))
+                   (tok (car r))
+                   (rem (cdr r))
+                   (maybe-num (string->int tok)))
+             ($if ($and (int? maybe-num) (not (bool? maybe-num)))
+                  (cons maybe-num rem)
+                  ($let ((maybe-flt (string->float tok)))
+                    ($if (float? maybe-flt)
+                         (cons maybe-flt rem)
+                         (cons (string->sym tok) rem))))))))))
+
+  ;; ============================================================
+  ;; 2b. Strict Indentation Preprocessor (.opi / ;!indent)
+  ;; ============================================================
+
+  ($defn! split-lines-go (cs cur acc)
+    ($if (null? cs)
+         (reverse (cons (reverse cur) acc))
+         ($let ((c (car cs))
+                (rest (cdr cs)))
+           ($cond
+             ((= (char->int c) 10) (split-lines-go rest () (cons (reverse cur) acc)))
+             ((= (char->int c) 13) (split-lines-go rest cur acc))
+             (true (split-lines-go rest (cons c cur) acc))))))
+
+  ($defn! strip-line-comment (cs in-str esc)
+    ($if (null? cs)
+         ()
+         ($let ((c (car cs))
+                (rest (cdr cs)))
+           ($if in-str
+                ($cond
+                  (esc (cons c (strip-line-comment rest true false)))
+                  ((= c #\\) (cons c (strip-line-comment rest true true)))
+                  ((= c #") (cons c (strip-line-comment rest false false)))
+                  (true (cons c (strip-line-comment rest true false))))
+                ($cond
+                  (($and (= c ##) (pair? rest))
+                   ($if ($and (= (car rest) #\\) (pair? (cdr rest)))
+                        (cons c (cons (car rest) (cons (cadr rest) (strip-line-comment (cdr (cdr rest)) false false))))
+                        (cons c (cons (car rest) (strip-line-comment (cdr rest) false false)))))
+                  ((= c #") (cons c (strip-line-comment rest true false)))
+                  ((= c #;) ())
+                  (true (cons c (strip-line-comment rest false false))))))))
+
+  ($defn! count-spaces (cs n)
+    ($if ($and (pair? cs) (= (char->int (car cs)) 32))
+         (count-spaces (cdr cs) (+ n 1))
+         (cons n cs)))
+
+  ($defn! drop-leading-ws (cs)
+    ($if ($and (pair? cs) (is-ws? (car cs)))
+         (drop-leading-ws (cdr cs))
+         cs))
+
+  ($defn! trim-end (cs)
+    (reverse (drop-leading-ws (reverse cs))))
+
+  ($defn! repeat-char (n c acc)
+    ($if (<= n 0) acc (repeat-char (- n 1) c (cons c acc))))
+
+  ($defn! span-ge (ind stack n)
+    ($if ($and (pair? stack) (>= (car stack) ind))
+         (span-ge ind (cdr stack) (+ n 1))
+         (cons n stack)))
+
+  ($defn! collect-indent-lines (lines acc)
+    ($if (null? lines)
+         (reverse acc)
+         ($let* ((nc (strip-line-comment (car lines) false false))
+                 (sp (count-spaces nc 0))
+                 (ind (car sp))
+                 (body (trim-end (cdr sp))))
+           ($if (null? body)
+                (collect-indent-lines (cdr lines) acc)
+                (collect-indent-lines (cdr lines) (cons (cons ind body) acc))))))
+
+  ($defn! join-lines-rev (rev-lines acc)
+    ($if (null? rev-lines)
+         acc
+         (join-lines-rev (cdr rev-lines) (append (car rev-lines) (cons #\n acc)))))
+
+  ($defn! indent-go (stack acc lines)
+    ($if (null? lines)
+         ($if (null? acc)
+              ""
+              ($let ((closes (repeat-char (length stack) #) ())))
+                (join-lines-rev (cons (append (car acc) closes) (cdr acc)) ())))
+         ($let* ((item (car lines))
+                 (ind (car item))
+                 (body (cdr item))
+                 (sp (span-ge ind stack 0))
+                 (n-close (car sp))
+                 (stack2 (cdr sp))
+                 (closes (repeat-char n-close #) ()))
+                 (line (append (repeat-char ind #\w ()) (cons #( body)))
+                 (acc2 ($if (null? acc)
+                            (list line)
+                            (cons line (cons (append (car acc) closes) (cdr acc))))))
+           (indent-go (cons ind stack2) acc2 (cdr lines)))))
+
+  ($defn! preprocess-indent (src)
+    (indent-go () () (collect-indent-lines (split-lines-go src () ()) ())))
+
+  ($defn! list-prefix? (pre xs)
+    ($if (null? pre)
+         true
+         ($if ($and (pair? xs) (= (car pre) (car xs)))
+              (list-prefix? (cdr pre) (cdr xs))
+              false)))
+
+  ($defn! str-ends-with? (suf s)
+    (list-prefix? (reverse suf) (reverse s)))
+
+  ($defn! first-line-trim (src)
+    (trim-end (drop-leading-ws (car (split-lines-go src () ())))))
+
+  ($defn! maybe-indent (path src)
+    ($if ($or (str-ends-with? ".opi" path) (= (first-line-trim src) ";!indent"))
+         (preprocess-indent src)
+         src))
+
+
+  ($defn! is-char-list? (v)
+    ($if (null? v)
+         true
+         ($if (pair? v)
+              ($if (char? (car v)) (is-char-list? (cdr v)) false)
+              false)))
+
+  ($defn! expand-imports (e)
+    ($if (not (pair? e))
+         e
+         ($let ((hd (car e))
+                (args (cdr e)))
+           ($cond
+             ((= hd '$quote) e)
+             (($and (= hd '$raw-import!) ($and (pair? args) (null? (cdr args))))
+              ($let* ((target (car args))
+                      (path ($cond
+                              ((sym? target) (sym->string target))
+                              ((is-char-list? target) target)
+                              (($and (pair? target) ($and (= (car target) '$quote) (is-char-list? (cadr target))))
+                               (cadr target))
+                              (true false))))
+                ($if path
+                     ($let* ((raw (read-file! path))
+                             (src (maybe-indent path raw))
+                             (ast (car (parse-expr src))))
+                       (expand-imports ast))
+                     e)))
+             (true (cons (expand-imports hd) (expand-imports args)))))))
+)

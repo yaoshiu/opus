@@ -17,7 +17,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Void (Void)
 import Eval (eval, runEval)
-import Parser (preprocessIndent, single)
+import Parser (maybeIndent, single)
 import PartialEval (partialEval)
 import Prim (primEnv)
 import SExpr (Env (..), SExpr (..), Sym (..), asString, displayError, emptyFrame, envFrame, frameInsert, intern)
@@ -60,13 +60,6 @@ initialEnvWith extraPrims = do
     Success _ -> do
       globalFrame <- emptyFrame
       pure $ EnvChild stdlibEnv globalFrame
-
-maybeIndent :: String -> Text -> Text
-maybeIndent sourceName input =
-  let firstLine = T.strip (T.takeWhile (/= '\n') input)
-   in if ".opi" `T.isSuffixOf` T.pack sourceName || firstLine == ";!indent"
-        then preprocessIndent input
-        else input
 
 runLine :: Env -> String -> Text -> IO OpusResult
 runLine env sourceName input = do

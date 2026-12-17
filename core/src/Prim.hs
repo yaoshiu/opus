@@ -23,7 +23,7 @@ import Eval (apply, countLen, eval, evalFast, getFunctionTier, inspectFunctionIR
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Exts (Int (..), newArray#, readArray#, writeArray#)
 import GHC.IO (IO (..))
-import Parser (single)
+import Parser (maybeIndent, single)
 import PartialEval (partialEval)
 import SExpr
   ( BinOp (..),
@@ -225,8 +225,9 @@ show' arg = pure $ strToSExpr $ T.unpack $ renderVal False arg
 
 rawImport :: SExpr -> Eval SExpr
 rawImport (SSym (Sym _ filename)) = do
-  content <- liftIO $ TIO.readFile (T.unpack filename)
-  case parse single (T.unpack filename) content of
+  let path = T.unpack filename
+  content <- liftIO $ TIO.readFile path
+  case parse single path (maybeIndent path content) of
     Left err -> throwError $ RuntimeError (T.pack $ errorBundlePretty err)
     Right ast -> eval ast
 rawImport arg = throwError $ TypeError $ "import expects a filename, got " <> renderVal True arg

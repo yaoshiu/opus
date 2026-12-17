@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Parser (expr, single, preprocessIndent) where
+module Parser (expr, single, preprocessIndent, maybeIndent) where
 
 import Data.Char (isAlphaNum, isSpace)
 import Data.Text (Text)
@@ -153,3 +153,10 @@ preprocessIndent input =
         scan False _ ('"' : cs) = '"' : scan True False cs
         scan False _ (';' : _) = []
         scan False _ (c : cs) = c : scan False False cs
+
+maybeIndent :: String -> Text -> Text
+maybeIndent sourceName input =
+  let firstLine = T.strip (T.takeWhile (/= '\n') input)
+   in if ".opi" `T.isSuffixOf` T.pack sourceName || firstLine == ";!indent"
+        then preprocessIndent input
+        else input
