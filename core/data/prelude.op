@@ -78,51 +78,42 @@
              (dict-get! *module-cache* sym)
              ($let ((mod ($let ((module (child raw-root!)))
                            (module (@ $raw-import! sym)))))
-               ($begin
-                 (dict-set! *module-cache* sym mod)
-                 mod))))))
+               (dict-set! *module-cache* sym mod)
+               mod)))))
 
   ($define! $export
     ($vau exports private
           ($let ((public (child raw-root!)))
-            ($begin
-              (map ($lambda (sym)
-                            (public
-                              (@ $define! sym (private sym))))
-                   exports)
-              (unwrap public)))))
+            (map ($lambda (sym)
+                   (public (@ $define! sym (private sym))))
+                 exports)
+            (unwrap public))))
 
   ($define! $and
-    (($lambda ()
-       ($begin
-         ($define! expand-and
-           ($lambda (xs)
-             ($if (null? xs)
-                  true
-                  ($if (null? (cdr xs))
-                       (car xs)
-                       (@ $if (car xs) (expand-and (cdr xs)) false)))))
-         ($vau args env (env (expand-and args)))))))
+    ($let ()
+      ($define! expand-and
+        ($lambda (xs)
+          ($if (null? xs)
+               true
+               ($if (null? (cdr xs))
+                    (car xs)
+                    (@ $if (car xs) (expand-and (cdr xs)) false)))))
+      ($vau args env (env (expand-and args)))))
 
   ($define! $or
-    (($lambda ()
-       ($begin
-         ($define! expand-or
-           ($lambda (xs)
-             ($if (null? xs)
-                  false
-                  ($if (null? (cdr xs))
-                       (car xs)
-                       (@ $if (car xs) true (expand-or (cdr xs)))))))
-         ($vau args env (env (expand-or args)))))))
+    ($let ()
+      ($define! expand-or
+        ($lambda (xs)
+          ($if (null? xs)
+               false
+               ($if (null? (cdr xs))
+                    (car xs)
+                    (@ $if (car xs) true (expand-or (cdr xs)))))))
+      ($vau args env (env (expand-or args)))))
 
   ($define! id ($lambda (x) x))
 
-  ($define! not
-    ($lambda (x)
-             ($if x
-                  false
-                  true)))
+  ($define! not ($lambda (x) ($if x false true)))
 
   ($define! <= ($lambda (a b) ($or (= a b) (< a b))))
 
@@ -130,30 +121,29 @@
 
   ($define! newline! ($lambda () (display! #\n)))
 
-  ($define! displayln! ($lambda (expr)
-                                ($begin
-                                  (display! expr)
-                                  (newline!))))
+  ($define! displayln!
+    ($lambda (expr)
+      ($begin
+        (display! expr)
+        (newline!))))
 
   ($define! pmap
     ($lambda (func lst)
-             (map ($lambda (t) (t))
-                  (map ($lambda (x) (spawn! ($lambda () (func x)))) lst))))
+      (map ($lambda (t) (t))
+           (map ($lambda (x) (spawn! ($lambda () (func x)))) lst))))
 
   ;; Control flow & syntax sugar (fexprs)
 
   ($define! $cond
-    (($lambda ()
-       ($begin
-         ($define! expand-cond
-           ($lambda (cs)
-             ($if (null? cs)
-                  ()
-                  (@ $if (car (car cs))
-                         (cadr (car cs))
-                         (expand-cond (cdr cs))))))
-         ($vau clauses env
-               (env (expand-cond clauses)))))))
+    ($let ()
+      ($define! expand-cond
+        ($lambda (cs)
+          ($if (null? cs)
+               ()
+               (@ $if (car (car cs))
+                      (cadr (car cs))
+                      (expand-cond (cdr cs))))))
+      ($vau clauses env (env (expand-cond clauses)))))
 
   ($define! $when
     ($vau (cond . body) env
@@ -172,7 +162,7 @@
           ($let ((b ($if (null? (cdr body)) (car body) (cons $begin body))))
             ($if (null? bindings)
                  (env b)
-                 (env (@ $let (list (car bindings))
+                 (env (@ $let (@ (car bindings))
                          (@ $let* (cdr bindings) b)))))))
 
   ($define! $loop
@@ -192,182 +182,149 @@
                           (car body)
                           (cons $begin body)))))))
 
+  ;; Hygienic structural pattern matching (uses @ + first-class operatives!)
+  ($define! $match
+    ($let ()
+      ($defn! match-pred (v pat)
+        ($cond
+          ((= pat '_) true)
+          ((null? pat) (@ null? v))
+          (($or (bool? pat) (int? pat) (float? pat) (char? pat))
+           (@ = v pat))
+          (($and (pair? pat) (= (car pat) '$quote))
+           (@ = v pat))
+          ((sym? pat) true)
+          ((pair? pat)
+           (@ $and
+              (@ pair? v)
+              (match-pred (@ car v) (car pat))
+              (match-pred (@ cdr v) (cdr pat))))
+          (true false)))
+      ($defn! match-bind (v pat body)
+        ($cond
+          ((= pat '_) body)
+          ((null? pat) body)
+          (($or (bool? pat) (int? pat) (float? pat) (char? pat)) body)
+          (($and (pair? pat) (= (car pat) '$quote)) body)
+          ((sym? pat) (@ $let (@ (@ pat v)) body))
+          ((pair? pat)
+           (match-bind (@ car v) (car pat)
+                       (match-bind (@ cdr v) (cdr pat) body)))
+          (true body)))
+      ($defn! match-clauses (v cs)
+        ($if (null? cs)
+             ()
+             ($let* ((cl (car cs))
+                     (pat (car cl))
+                     (bexpr ($if (null? (cdr (cdr cl))) (cadr cl) (cons $begin (cdr cl)))))
+               (@ $if
+                  (match-pred v pat)
+                  (match-bind v pat bexpr)
+                  (match-clauses v (cdr cs))))))
+      ($vau (expr . clauses) env
+            (env (@ $let (@ (@ '__mv expr))
+                    (match-clauses '__mv clauses))))))
+
   ;; Comparison & math
 
-  ($define! != ($lambda (a b) (not (= a b))))
-  ($define! > ($lambda (a b) (< b a)))
-  ($define! >= ($lambda (a b) (<= b a)))
-  ($define! abs ($lambda (x) ($if (< x 0) (neg x) x)))
-  ($define! min ($lambda (a b) ($if (< a b) a b)))
-  ($define! max ($lambda (a b) ($if (< a b) b a)))
-  ($define! mod ($lambda (a b) (- a (* (/ a b) b))))
-  ($define! even? ($lambda (n) (= (mod n 2) 0)))
-  ($define! odd? ($lambda (n) (!= (mod n 2) 0)))
+  ($defn! != (a b) (not (= a b)))
+  ($defn! > (a b) (< b a))
+  ($defn! >= (a b) (<= b a))
+  ($defn! abs (x) ($if (< x 0) (neg x) x))
+  ($defn! min (a b) ($if (< a b) a b))
+  ($defn! max (a b) ($if (< a b) b a))
+  ($defn! mod (a b) (- a (* (/ a b) b)))
+  ($defn! even? (n) (= (mod n 2) 0))
+  ($defn! odd? (n) (!= (mod n 2) 0))
 
   ;; Lists & higher-order utilities
 
-  ($define! caddr ($lambda (lst) (car (cdr (cdr lst)))))
+  ($defn! caddr (lst) (car (cdr (cdr lst))))
 
-  ($define! nth
-    ($lambda (lst n)
-             ($if (= n 0)
-                  (car lst)
-                  (nth (cdr lst) (- n 1)))))
+  ($defn! nth (lst n)
+    ($if (= n 0) (car lst) (nth (cdr lst) (- n 1))))
 
+  ;; Keep length & reverse tight for Tier-1/Tier-2 JIT fast path
   ($define! length
-    (($lambda ()
-       ($begin
-         ($define! go
-           ($lambda (lst acc)
-             ($if (null? lst) acc (go (cdr lst) (+ acc 1)))))
-         ($lambda (lst) (go lst 0))))))
+    ($let ()
+      ($defn! go (lst acc)
+        ($if (null? lst) acc (go (cdr lst) (+ acc 1))))
+      ($lambda (lst) (go lst 0))))
 
   ($define! reverse
-    (($lambda ()
-       ($begin
-         ($define! go
-           ($lambda (lst acc)
-             ($if (null? lst) acc (go (cdr lst) (cons (car lst) acc)))))
-         ($lambda (lst) (go lst ()))))))
+    ($let ()
+      ($defn! go (lst acc)
+        ($if (null? lst) acc (go (cdr lst) (cons (car lst) acc))))
+      ($lambda (lst) (go lst ()))))
 
-  ($define! append
-    ($lambda (a b)
-             ($if (null? a)
-                  b
-                  (cons (car a) (append (cdr a) b)))))
+  ($defn! append (a b)
+    ($match a
+      (() b)
+      ((h . t) (cons h (append t b)))))
 
-  ($define! range
-    (($lambda ()
-       ($begin
-         ($define! go
-           ($lambda (n acc)
-             ($if (<= n 0) acc (go (- n 1) (cons (- n 1) acc)))))
-         ($lambda (n) (go n ()))))))
+  ($defn! range (n)
+    ($loop go ((k n) (acc ()))
+      ($if (<= k 0) acc (go (- k 1) (cons (- k 1) acc)))))
 
-  ($define! filter
-    ($lambda (pred lst)
-             ($if (null? lst)
-                  ()
-                  ($if (pred (car lst))
-                       (cons (car lst) (filter pred (cdr lst)))
-                       (filter pred (cdr lst))))))
+  ($defn! filter (pred lst)
+    ($match lst
+      (() ())
+      ((h . t) ($if (pred h) (cons h (filter pred t)) (filter pred t)))))
 
-  ($define! foldl
-    ($lambda (func acc lst)
-             ($if (null? lst)
-                  acc
-                  (foldl func (func acc (car lst)) (cdr lst)))))
+  ($defn! foldl (func acc lst)
+    ($match lst
+      (() acc)
+      ((h . t) (foldl func (func acc h) t))))
 
-  ($define! foldr
-    ($lambda (func acc lst)
-             ($if (null? lst)
-                  acc
-                  (func (car lst) (foldr func acc (cdr lst))))))
+  ($defn! foldr (func acc lst)
+    ($match lst
+      (() acc)
+      ((h . t) (func h (foldr func acc t)))))
 
-  ($define! for-each!
-    ($lambda (func lst)
-             ($if (null? lst)
-                  ()
-                  ($begin
-                    (func (car lst))
-                    (for-each! func (cdr lst))))))
+  ($defn! for-each! (func lst)
+    ($match lst
+      (() ())
+      ((h . t) (func h) (for-each! func t))))
 
-  ($define! any?
-    ($lambda (pred lst)
-             ($if (null? lst)
-                  false
-                  ($if (pred (car lst))
-                       true
-                       (any? pred (cdr lst))))))
+  ($defn! any? (pred lst)
+    ($match lst
+      (() false)
+      ((h . t) ($if (pred h) true (any? pred t)))))
 
-  ($define! all?
-    ($lambda (pred lst)
-             ($if (null? lst)
-                  true
-                  ($if (pred (car lst))
-                       (all? pred (cdr lst))
-                       false))))
+  ($defn! all? (pred lst)
+    ($match lst
+      (() true)
+      ((h . t) ($if (pred h) (all? pred t) false))))
 
-  ($define! zip
-    ($lambda (a b)
-             ($if ($or (null? a) (null? b))
-                  ()
-                  (cons (list (car a) (car b))
-                        (zip (cdr a) (cdr b))))))
+  ($defn! zip (a b)
+    ($match (@ a b)
+      (((ha . ta) (hb . tb)) (cons (@ ha hb) (zip ta tb)))
+      (_ ())))
 
-  ($define! take
-    ($lambda (n lst)
-             ($if ($or (<= n 0) (null? lst))
-                  ()
-                  (cons (car lst) (take (- n 1) (cdr lst))))))
+  ($defn! take (n lst)
+    ($if (<= n 0)
+         ()
+         ($match lst
+           (() ())
+           ((h . t) (cons h (take (- n 1) t))))))
 
-  ($define! drop
-    ($lambda (n lst)
-             ($if ($or (<= n 0) (null? lst))
-                  lst
-                  (drop (- n 1) (cdr lst)))))
+  ($defn! drop (n lst)
+    ($if (<= n 0)
+         lst
+         ($match lst
+           (() ())
+           ((_ . t) (drop (- n 1) t)))))
 
-  ($define! member?
-    ($lambda (x lst)
-             ($if (null? lst)
-                  false
-                  ($if (= x (car lst))
-                       true
-                       (member? x (cdr lst))))))
+  ($defn! member? (x lst)
+    ($match lst
+      (() false)
+      ((h . t) ($if (= x h) true (member? x t)))))
 
-  ($define! string-join
-    ($lambda (sep xs)
-             ($if (null? xs)
-                  ""
-                  ($if (null? (cdr xs))
-                       (car xs)
-                       (string-append (car xs) sep (string-join sep (cdr xs)))))))
-
-  ($define! $match
-    (($lambda ()
-       ($begin
-         ($define! match-pred
-           ($lambda (v pat)
-             ($cond
-               ((= pat '_) true)
-               ((null? pat) (list 'null? v))
-               (($or (bool? pat) (int? pat) (float? pat) (char? pat))
-                (list '= v pat))
-               (($and (pair? pat) (= (car pat) '$quote))
-                (list '= v pat))
-               ((sym? pat) true)
-               ((pair? pat)
-                (list '$and
-                      (list 'pair? v)
-                      (match-pred (list 'car v) (car pat))
-                      (match-pred (list 'cdr v) (cdr pat))))
-               (true false))))
-         ($define! match-bind
-           ($lambda (v pat body)
-             ($cond
-               ((= pat '_) body)
-               ((null? pat) body)
-               (($or (bool? pat) (int? pat) (float? pat) (char? pat)) body)
-               (($and (pair? pat) (= (car pat) '$quote)) body)
-               ((sym? pat) (list '$let (list (list pat v)) body))
-               ((pair? pat)
-                (match-bind (list 'car v) (car pat)
-                            (match-bind (list 'cdr v) (cdr pat) body)))
-               (true body))))
-         ($define! match-clauses
-           ($lambda (v cs)
-             ($if (null? cs)
-                  ()
-                  ($let* ((cl (car cs))
-                          (pat (car cl))
-                          (bexpr ($if (null? (cdr (cdr cl))) (cadr cl) (cons '$begin (cdr cl)))))
-                    (list '$if
-                          (match-pred v pat)
-                          (match-bind v pat bexpr)
-                          (match-clauses v (cdr cs)))))))
-         ($vau (expr . clauses) env
-               (env (list '$let (list (list '__mv expr))
-                          (match-clauses '__mv clauses))))))))
+  ($defn! string-join (sep xs)
+    ($match xs
+      (() "")
+      ((x) x)
+      ((x . rest) (string-append x sep (string-join sep rest)))))
 
   ;; Concurrency helpers
 
@@ -378,20 +335,15 @@
                               (car body)
                               (cons $begin body)))))))
 
-  ($define! with-lock!
-    ($lambda (lock thunk)
-             ($begin
-               (take! lock)
-               ($let ((res (thunk)))
-                 ($begin
-                   (put! lock true)
-                   res)))))
+  ($defn! with-lock! (lock thunk)
+    (take! lock)
+    ($let ((res (thunk)))
+      (put! lock true)
+      res))
 
-  ($define! pfor-each!
-    ($lambda (func lst)
-             ($begin
-               (pmap func lst)
-               ())))
+  ($defn! pfor-each! (func lst)
+    (pmap func lst)
+    ())
 
   ;; Prototype-based OOP built purely on first-class environments
 
@@ -407,24 +359,22 @@
     ($vau (parent . body) env
           ($let* ((sup ($if (null? parent) false (env parent)))
                   (cls (child ($if sup sup env))))
-            ($begin
-              (cls (@ $define! 'super sup))
-              (cls (@ $define! '__id__ (ref! ())))
-              ($unless sup
-                (cls '($define! init ($lambda (_ . _) ()))))
-              (for-each! ($lambda (expr) (cls expr)) body)
-              cls))))
+            (cls (@ $define! 'super sup))
+            (cls (@ $define! '__id__ (ref! ())))
+            ($unless sup
+              (cls '($define! init ($lambda (_ . _) ()))))
+            (for-each! ($lambda (expr) (cls expr)) body)
+            cls)))
 
   ($define! new!
     (wrap
       ($vau (cls . args) _
             ($let ((obj (child cls)))
-              ($begin
-                (obj (@ $define! '__class__ cls))
-                (obj (cons (obj 'init)
-                           (cons (@ $quote obj)
-                                 (map ($lambda (a) (@ $quote a)) args))))
-                obj)))))
+              (obj (@ $define! '__class__ cls))
+              (obj (cons (obj 'init)
+                         (cons (@ $quote obj)
+                               (map ($lambda (a) (@ $quote a)) args))))
+              obj))))
 
   ($define! $->
     ($vau (obj method . args) env
@@ -437,18 +387,13 @@
                  (sup (env 'super)))
             (env (cons (sup method) (cons (@ $quote s) args))))))
 
-  ($define! is-a?
-    ($lambda (obj cls)
-             (($lambda ()
-                ($begin
-                  ($define! target (cls '__id__))
-                  ($define! walk
-                    ($lambda (c)
-                      ($cond
-                        ((= c false) false)
-                        ((= (c '__id__) target) true)
-                        (true (walk (c 'super))))))
-                  (walk (obj '__class__)))))))
+  ($defn! is-a? (obj cls)
+    ($let ((target (cls '__id__)))
+      ($loop walk ((c (obj '__class__)))
+        ($cond
+          ((= c false) false)
+          ((= (c '__id__) target) true)
+          (true (walk (c 'super)))))))
 
   ($define! root (child raw-root!))
 
