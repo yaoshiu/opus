@@ -12,6 +12,15 @@
   ($define! pe-root-env (ref! ()))
   ($define! pe-def-counts (ref! false))
   ($define! pe-preexpanding (ref! false))
+  ($define! pe-lam-depth (ref! 0))
+  ($define! pe-static-stack (ref! ()))
+
+  ($defn! pe-reentered-in-lambda? (box cur-d stk)
+    ($if (null? stk)
+         false
+         ($if ($and (= box (car (car stk))) (> cur-d (cdr (car stk))))
+              true
+              (pe-reentered-in-lambda? box cur-d (cdr stk)))))
 
   ($defn! pe-fresh-lift (hint)
     ($let ((n (+ (deref! pe-lift-counter) 1)))
@@ -192,13 +201,19 @@
         (($and (= s '<=) ($and (= n 2) (pe-all-num? vals))) (cons 'static (<= (car vals) (cadr vals))))
         (($and (= s '>) ($and (= n 2) (pe-all-num? vals))) (cons 'static (> (car vals) (cadr vals))))
         (($and (= s '>=) ($and (= n 2) (pe-all-num? vals))) (cons 'static (>= (car vals) (cadr vals))))
-        (($and (= s 'not) (= n 1)) (cons 'static (not (car vals))))
+        (($and (= s 'mod) ($and (= n 2) ($and (int? (car vals)) ($and (int? (cadr vals)) (!= (cadr vals) 0)))))
+         (cons 'static (mod (car vals) (cadr vals))))
+        (($and (= s 'neg) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (neg (car vals))))
+        (($and (= s 'abs) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (abs (car vals))))
+        (($and (= s 'min) ($and (= n 2) (pe-all-num? vals))) (cons 'static (min (car vals) (cadr vals))))
+        (($and (= s 'max) ($and (= n 2) (pe-all-num? vals))) (cons 'static (max (car vals) (cadr vals))))
+        (($and (= s 'even?) ($and (= n 1) (int? (car vals)))) (cons 'static (even? (car vals))))
+        (($and (= s 'odd?) ($and (= n 1) (int? (car vals)))) (cons 'static (odd? (car vals))))
         (($and (= s 'cons) (= n 2)) (cons 'static (cons (car vals) (cadr vals))))
         (($and (= s 'car) ($and (= n 1) (pair? (car vals)))) (cons 'static (car (car vals))))
         (($and (= s 'cdr) ($and (= n 1) (pair? (car vals)))) (cons 'static (cdr (car vals))))
         (($and (= s 'cadr) ($and (= n 1) ($and (pair? (car vals)) (pair? (cdr (car vals)))))) (cons 'static (cadr (car vals))))
         (($and (= s 'null?) (= n 1)) (cons 'static (null? (car vals))))
-        (($and (= s 'append) (= n 2)) (cons 'static (append (car vals) (cadr vals))))
         (($and (= s 'pair?) (= n 1)) (cons 'static (pair? (car vals))))
         (($and (= s 'sym?) (= n 1)) (cons 'static (sym? (car vals))))
         (($and (= s 'int?) (= n 1)) (cons 'static (int? (car vals))))
@@ -533,9 +548,12 @@
                                      (pe-res->ast br)))
                                  body)))
                      (cons 'static (@ '%clos senv params ebody (ref! false) (ref! false))))
-                   ($let ((cenv (pe-mk-env senv)))
+                   ($let ((cenv (pe-mk-env senv))
+                          (prev-lam (deref! pe-lam-depth)))
                      (pe-bind-dyn-ptree! cenv params)
+                     (ref-set! pe-lam-depth (+ prev-lam 1))
                      ($let ((br (pe-eval cenv body (+ depth 1))))
+                       (ref-set! pe-lam-depth prev-lam)
                        (cons 'dyn (@ '$lambda params (pe-res->ast br))))))))
 
            ((= hd '$let)
@@ -549,7 +567,11 @@
                      ($begin
                        (pe-bind-let-vals! cenv vars vrs)
                        (pe-eval cenv body (+ depth 1))))
-                   (pe-eval senv (cons (@ '$lambda vars body) vals) (+ depth 1)))))
+                   ($let ((cenv (pe-mk-nonisolated-env senv)))
+                     (pe-bind-dyn-ptree! cenv vars)
+                     ($let ((br (pe-eval cenv body (+ depth 1))))
+                       (cons 'dyn (cons (@ '$lambda vars (pe-res->ast br))
+                                        (map pe-res->ast vrs))))))))
 
            (($and (= hd 'env) (null? args))
             (cons 'dyn e))
@@ -579,17 +601,22 @@
                          (def-senv (car info))
                          (params (cadr info))
                          (body (caddr info))
+                         (box (car (cdr (cdr (cdr info)))))
                          (ars (pe-eval-list senv args (+ depth 1))))
-                   ($if (pe-all-static? ars)
+                   ($if ($and (pe-all-static? ars)
+                              (not (pe-reentered-in-lambda? box (deref! pe-lam-depth) (deref! pe-static-stack))))
                         ($let ((cenv (pe-mk-env def-senv)))
                           ($if (pe-bind-ptree! cenv params (map cdr ars))
-                               ($let ((br (pe-eval cenv body (+ depth 1))))
-                                 ($if (= (car br) 'static)
-                                      br
-                                      ($if (deref! pe-preexpanding)
-                                           (cons 'dyn (cons hd (map pe-res->ast ars)))
-                                           ($let ((nm (pe-lift-clos info depth)))
-                                             (cons 'dyn (cons nm (map pe-res->ast ars)))))))
+                               ($let ((prev-stk (deref! pe-static-stack)))
+                                 (ref-set! pe-static-stack (cons (cons box (deref! pe-lam-depth)) prev-stk))
+                                 ($let ((br (pe-eval cenv body (+ depth 1))))
+                                   (ref-set! pe-static-stack prev-stk)
+                                   ($if (= (car br) 'static)
+                                        br
+                                        ($if (deref! pe-preexpanding)
+                                             (cons 'dyn (cons hd (map pe-res->ast ars)))
+                                             ($let ((nm (pe-lift-clos info depth)))
+                                               (cons 'dyn (cons nm (map pe-res->ast ars))))))))
                                ($if (deref! pe-preexpanding)
                                     (cons 'dyn (cons hd (map pe-res->ast ars)))
                                     ($let ((nm (pe-lift-clos info depth)))
@@ -649,12 +676,11 @@
     ($comptime! (car (parse-expr (read-file! "core/data/prelude.op")))))
 
   ($define! pe-prelude-skip-syms
-    '($quote env raw-root! list @ $lambda car cdr cadr null? unwrap $let child *module-cache* root
-      <= >= > != neg abs min max mod even? odd?))
+    '($quote env raw-root! list @ $lambda car cdr cadr null? unwrap $let child *module-cache* root))
 
   ($define! pe-genesis-prims
     '($if $let $begin $define! $lambda $vau $quote $raw-import! wrap env
-      cons car cdr cadr null? pair? = spawn!))
+      cons car cdr cadr null? pair? = != < <= > >= + - * / mod neg abs min max even? odd? spawn!))
 
   ($defn! pe-seed-prims! (senv syms)
     ($when (pair? syms)

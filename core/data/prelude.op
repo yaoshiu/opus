@@ -113,10 +113,6 @@
 
   ($define! not ($lambda (x) ($if x false true)))
 
-  ($define! <= ($lambda (a b) ($or (= a b) (< a b))))
-
-  ($define! neg ($lambda (x) (- 0 x)))
-
   ($define! newline! ($lambda () (display! #\n)))
 
   ($define! displayln!
@@ -236,18 +232,6 @@
                    (pub-exec (cons $begin pstmts)))))
         (priv (cons $begin body))
         (unwrap pub))))
-
-  ;; Comparison & math
-
-  ($defn! != (a b) (not (= a b)))
-  ($defn! > (a b) (< b a))
-  ($defn! >= (a b) (<= b a))
-  ($defn! abs (x) ($if (< x 0) (neg x) x))
-  ($defn! min (a b) ($if (< a b) a b))
-  ($defn! max (a b) ($if (< a b) b a))
-  ($defn! mod (a b) (- a (* (/ a b) b)))
-  ($defn! even? (n) (= (mod n 2) 0))
-  ($defn! odd? (n) (!= (mod n 2) 0))
 
   ;; Lists & higher-order utilities
 

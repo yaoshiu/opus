@@ -2246,7 +2246,6 @@ static inline Val rt_cli_args(void) { return p_cli_args(NULL, v_nil()); }
 static inline Val rt_num_cpus(void) { return p_num_cpus(NULL, v_nil()); }
 static inline Val rt_read_line(void) { return p_read_line(NULL, v_nil()); }
 static inline Val rt_display(Val x) { return p_display(NULL, v_cons(x, v_nil())); }
-static inline Val rt_displayln(Val x) { return p_displayln(NULL, v_cons(x, v_nil())); }
 static inline Val rt_show(Val x) { return p_show(NULL, v_cons(x, v_nil())); }
 static inline Val rt_ref(Val x) { return p_ref(NULL, v_cons(x, v_nil())); }
 static inline Val rt_deref(Val r) { return r.as.ref->val; }
@@ -2285,9 +2284,6 @@ static inline Val rt_sym2str(Val x) { return v_str(x.as.sym); }
 static inline Val rt_str2sym(Val x) { return p_str2sym(NULL, v_cons(x, v_nil())); }
 static inline Val rt_char2int(Val x) { return v_int(x.as.c); }
 static inline Val rt_int2char(Val x) { return v_char((int32_t)x.as.i); }
-static inline Val rt_reverse(Val x) { return p_reverse(NULL, v_cons(x, v_nil())); }
-static inline Val rt_length(Val x) { return p_length(NULL, v_cons(x, v_nil())); }
-static inline Val rt_append(Val a, Val b) { return p_append(NULL, v_cons(a, v_cons(b, v_nil()))); }
 static inline Val rt_str_len(Val x) { return p_str_len(NULL, v_cons(x, v_nil())); }
 static inline Val rt_str2int(Val x) { return p_str2int(NULL, v_cons(x, v_nil())); }
 static inline Val rt_str2float(Val x) { return p_str2float(NULL, v_cons(x, v_nil())); }

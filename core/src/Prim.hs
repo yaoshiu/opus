@@ -643,6 +643,46 @@ roundPrim x = do
   d <- toDouble "round" x
   pure $ SInt (round d)
 
+intOrNum :: Integer -> SExpr
+intOrNum n
+  | n >= toInteger (minBound :: Int) && n <= toInteger (maxBound :: Int) = SInt (fromInteger n)
+  | otherwise = SNum n
+
+neqPrim, lePrim, gtPrim, gePrim, minPrim, maxPrim, modPrim :: SExpr -> SExpr -> Eval SExpr
+neqPrim a b = pure $ SBool (a /= b)
+lePrim a b = pure $ SBool (a <= b)
+gtPrim a b = pure $ SBool (a > b)
+gePrim a b = pure $ SBool (a >= b)
+minPrim a b = pure $ if a < b then a else b
+maxPrim a b = pure $ if a < b then b else a
+modPrim (SInt _) (SInt 0) = throwError (RuntimeError "division by zero")
+modPrim (SInt a) (SInt b) = pure $ SInt (a `rem` b)
+modPrim (SNum _) (SNum 0) = throwError (RuntimeError "division by zero")
+modPrim (SNum a) (SNum b) = pure $ SNum (a `rem` b)
+modPrim (SInt a) (SNum b)
+  | b == 0 = throwError (RuntimeError "division by zero")
+  | otherwise = pure $ intOrNum (toInteger a `rem` b)
+modPrim (SNum a) (SInt b)
+  | b == 0 = throwError (RuntimeError "division by zero")
+  | otherwise = pure $ intOrNum (a `rem` toInteger b)
+modPrim a b = throwError $ TypeError $ "mod expects 2 integers, got " <> renderVal True a <> ", " <> renderVal True b
+
+negPrim, absPrim, evenQPrim, oddQPrim :: SExpr -> Eval SExpr
+negPrim (SInt n) = pure $ intOrNum (negate (toInteger n))
+negPrim (SNum n) = pure $ SNum (negate n)
+negPrim (SFloat d) = pure $ SFloat (negate d)
+negPrim x = throwError $ TypeError $ "neg expects a number, got " <> renderVal True x
+absPrim (SInt n) = pure $ intOrNum (abs (toInteger n))
+absPrim (SNum n) = pure $ SNum (abs n)
+absPrim (SFloat d) = pure $ SFloat (abs d)
+absPrim x = throwError $ TypeError $ "abs expects a number, got " <> renderVal True x
+evenQPrim (SInt n) = pure $ SBool (even n)
+evenQPrim (SNum n) = pure $ SBool (even n)
+evenQPrim x = throwError $ TypeError $ "even? expects an integer, got " <> renderVal True x
+oddQPrim (SInt n) = pure $ SBool (odd n)
+oddQPrim (SNum n) = pure $ SBool (odd n)
+oddQPrim x = throwError $ TypeError $ "odd? expects an integer, got " <> renderVal True x
+
 primitives :: [(Text, SExpr)]
 primitives =
   [ ("$define!", SOp OpDef),
@@ -653,11 +693,22 @@ primitives =
     ("-", SOp $ OpBin BSub),
     ("*", SOp $ OpBin BMul),
     ("/", SOp $ OpBin BDiv),
+    ("mod", binaryApp modPrim),
+    ("neg", unaryApp negPrim),
+    ("abs", unaryApp absPrim),
+    ("min", binaryApp minPrim),
+    ("max", binaryApp maxPrim),
+    ("even?", unaryApp evenQPrim),
+    ("odd?", unaryApp oddQPrim),
     ("cons", SOp $ OpBin BCons),
     ("display!", unaryIO display),
     ("show", unaryApp show'),
     ("=", SOp $ OpBin BEq),
+    ("!=", binaryApp neqPrim),
     ("<", SOp $ OpBin BLt),
+    ("<=", binaryApp lePrim),
+    (">", binaryApp gtPrim),
+    (">=", binaryApp gePrim),
     ("call/cc", SOp OpCallCC),
     ("$raw-import!", SOp $ OpIO $ unary rawImport),
     ("$comptime!", SOp OpComptime),
