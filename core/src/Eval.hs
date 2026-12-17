@@ -103,19 +103,6 @@ bindPTree (PPair pl pr) (SPair vl vr) !fd =
     Right fd' -> bindPTree pr vr fd'
 bindPTree (PPair _ _) v !_ = Left $ TypeError $ "pattern mismatch: expected pair, got " <> renderVal True v
 
-matchDefPattern :: SExpr -> SExpr -> Either EvalError [(Int, SExpr)]
-matchDefPattern (SSym (Sym sid _)) val
-  | sid == underscoreId = Right []
-  | otherwise = Right [(sid, val)]
-matchDefPattern SNil SNil = Right []
-matchDefPattern SNil val = Left $ TypeError $ "pattern mismatch: expected (), got " <> renderVal True val
-matchDefPattern (SPair pl pr) (SPair vl vr) = do
-  ls <- matchDefPattern pl vl
-  rs <- matchDefPattern pr vr
-  Right (ls ++ rs)
-matchDefPattern (SPair _ _) val = Left $ TypeError $ "pattern mismatch: expected pair, got " <> renderVal True val
-matchDefPattern pat _ = Left $ TypeError $ renderVal True pat <> " not a valid pattern"
-
 bindSpec :: ParamSpec -> SExpr -> Either EvalError FrameData
 bindSpec (PExact ps expected) args = go ps args FEmpty 0
   where
@@ -2152,20 +2139,6 @@ apply' (SOp OpDef) args env k = case args of
           atomicModifyIORef' (envFrame env) (\fd -> (frameInsert sid val fd, ()))
           bumpDefVersion sid
           k SNil
-  SPair pat@(SPair _ _) (SPair valExpr SNil) ->
-    evalFast valExpr env $ \val ->
-      case matchDefPattern pat val of
-        Left err -> pure (Left err)
-        Right bindings -> do
-          atomicModifyIORef' (envFrame env) $ \fd ->
-            (foldl (\acc (sid, v) -> frameInsert sid v acc) fd bindings, ())
-          mapM_ (bumpDefVersion . fst) bindings
-          k SNil
-  SPair SNil (SPair valExpr SNil) ->
-    evalFast valExpr env $ \val ->
-      case val of
-        SNil -> k SNil
-        _ -> pure $ Left $ TypeError $ "pattern mismatch: expected (), got " <> renderVal True val
   SPair sym (SPair _ SNil) ->
     pure $ Left $ TypeError $ renderVal True sym <> " not a symbol"
   _ -> arityErr 2 args

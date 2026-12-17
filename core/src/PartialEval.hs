@@ -93,8 +93,13 @@ collectMutableSyms root =
   let defCounts = go root IntMap.empty
    in IntMap.keysSet (IntMap.filter (> (1 :: Int)) defCounts)
   where
-    go (SPair (SSym (Sym _ "$define!")) (SPair (SSym (Sym sid _)) rest)) d =
-      go rest (IntMap.insertWith (+) sid 1 d)
+    defHeadId (SSym (Sym sid _)) = Just sid
+    defHeadId (SPair h _) = defHeadId h
+    defHeadId _ = Nothing
+    go (SPair (SSym (Sym _ "$define!")) (SPair lhs rest)) d =
+      case defHeadId lhs of
+        Just sid -> go rest (IntMap.insertWith (+) sid 1 d)
+        Nothing -> go rest d
     go (SPair (SSym (Sym _ "$defn!")) (SPair (SSym (Sym sid _)) rest)) d =
       go rest (IntMap.insertWith (+) sid 1 d)
     go (SPair h t) acc = go t (go h acc)
