@@ -34,6 +34,7 @@ module SExpr
     CExprIO (..),
     CompiledOp (..),
     AppCache,
+    PTree (..),
     ParamSpec (..),
     unicodeSize,
     EvalError (..),
@@ -190,9 +191,16 @@ instance Ord SExpr where
   compare _ (SChar _) = GT
   compare _ _ = GT
 
+data PTree
+  = PWild
+  | PSym !Int
+  | PNil
+  | PPair !PTree !PTree
+
 data ParamSpec
   = PExact ![Maybe Int] !Int
   | PVar ![Maybe Int] !Int !(Maybe Int)
+  | PTreeSpec !PTree
 
 data BinOp
   = BAdd

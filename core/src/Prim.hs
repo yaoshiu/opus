@@ -25,6 +25,7 @@ import SExpr
     Eval (..),
     EvalError (..),
     Op (..),
+    PTree (..),
     ParamSpec (..),
     SExpr (..),
     Sym (..),
@@ -98,13 +99,24 @@ parseParamName (SSym (Sym sid _))
   | otherwise = pure (Just sid)
 parseParamName x = throwError $ TypeError $ renderVal True x <> " not a symbol"
 
+parsePTree :: SExpr -> Eval PTree
+parsePTree SNil = pure PNil
+parsePTree (SSym (Sym sid _))
+  | sid == underscoreId = pure PWild
+  | otherwise = pure (PSym sid)
+parsePTree (SPair l r) = PPair <$> parsePTree l <*> parsePTree r
+parsePTree x = throwError $ TypeError $ renderVal True x <> " not a valid parameter pattern"
+
 parseParams :: SExpr -> Eval ParamSpec
-parseParams = go [] 0
+parseParams root = go [] 0 root
   where
     go acc !n SNil = pure $ PExact (reverse acc) n
-    go acc !n (SPair p rest) = do
-      p' <- parseParamName p
-      go (p' : acc) (n + 1) rest
+    go acc !n (SPair (SSym (Sym sid _)) rest) =
+      let p' = if sid == underscoreId then Nothing else Just sid
+       in go (p' : acc) (n + 1) rest
+    go _ _ (SPair (SPair _ _) _) = PTreeSpec <$> parsePTree root
+    go _ _ (SPair SNil _) = PTreeSpec <$> parsePTree root
+    go _ _ (SPair bad _) = throwError $ TypeError $ renderVal True bad <> " not a symbol"
     go acc !n rest = do
       r' <- parseParamName rest
       pure $ PVar (reverse acc) n r'
