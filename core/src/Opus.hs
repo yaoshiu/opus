@@ -90,6 +90,7 @@ renderAst (SBool True) = "true"
 renderAst (SBool False) = "false"
 renderAst (SInt n) = T.pack (show n)
 renderAst (SNum n) = T.pack (show n)
+renderAst (SFloat d) = T.pack (show d)
 renderAst (SChar c) = renderCharLit c
 renderAst (SText t) = "(text " <> renderStrLit (T.unpack t) <> ")"
 renderAst (SPair (SSym (Sym _ "$quote")) (SPair s@(SPair (SChar _) _) SNil)) =

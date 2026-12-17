@@ -69,6 +69,7 @@ getStatic _ = Nothing
 quoteVal :: SExpr -> SExpr
 quoteVal v@(SInt _) = v
 quoteVal v@(SNum _) = v
+quoteVal v@(SFloat _) = v
 quoteVal v@(SBool _) = v
 quoteVal v@(SChar _) = v
 quoteVal v@(SText _) = v
@@ -159,6 +160,7 @@ partialEval env ast = do
 peExpr :: FuelRef -> IntSet.IntSet -> Env -> LocalMap -> Int -> SExpr -> IO PEVal
 peExpr _ _ _ _ _ v@(SInt _) = pure (Static v)
 peExpr _ _ _ _ _ v@(SNum _) = pure (Static v)
+peExpr _ _ _ _ _ v@(SFloat _) = pure (Static v)
 peExpr _ _ _ _ _ v@(SBool _) = pure (Static v)
 peExpr _ _ _ _ _ SNil = pure (Static SNil)
 peExpr _ _ _ _ _ v@(SChar _) = pure (Static v)
@@ -176,6 +178,7 @@ peExpr _ _ env locals _ sym@(SSym (Sym sid _)) =
       case mVal of
         Just v@(SInt _) -> pure (Static v)
         Just v@(SNum _) -> pure (Static v)
+        Just v@(SFloat _) -> pure (Static v)
         Just v@(SBool _) -> pure (Static v)
         Just SNil -> pure (Static SNil)
         Just v@(SChar _) -> pure (Static v)

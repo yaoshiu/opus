@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <math.h>
 #include <time.h>
 #include <unistd.h>
 #include <signal.h>
@@ -36,6 +37,7 @@ typedef enum {
     T_NIL = 0,
     T_INT,
     T_BIGINT,
+    T_FLOAT,
     T_BOOL,
     T_CHAR,
     T_SYM,
@@ -72,6 +74,7 @@ struct Val {
     union {
         int64_t i;
         BigBox *big;
+        double f;
         int b;
         int32_t c;
         const char *sym;
@@ -149,6 +152,7 @@ struct VauBox {
 
 static inline Val v_nil(void) { Val v; v.tag = T_NIL; v.as.i = 0; return v; }
 static inline Val v_int(int64_t x) { Val v; v.tag = T_INT; v.as.i = x; return v; }
+static inline Val v_float(double x) { Val v; v.tag = T_FLOAT; v.as.f = x; return v; }
 static inline Val v_bool(int b) { Val v; v.tag = T_BOOL; v.as.b = b ? 1 : 0; return v; }
 static inline Val v_char(int32_t c) { Val v; v.tag = T_CHAR; v.as.c = c; return v; }
 static inline Val v_env(Env *e) { Val v; v.tag = T_ENV; v.as.env = e; return v; }
@@ -156,6 +160,18 @@ static inline Val v_env(Env *e) { Val v; v.tag = T_ENV; v.as.env = e; return v; 
 static void rt_die(const char *msg) {
     fprintf(stderr, "RuntimeError: %s\n", msg);
     exit(1);
+}
+
+static inline int v_is_num(Val v) {
+    return v.tag == T_INT || v.tag == T_BIGINT || v.tag == T_FLOAT;
+}
+
+static inline double v_to_double(Val v) {
+    if (v.tag == T_FLOAT) return v.as.f;
+    if (v.tag == T_INT) return (double)v.as.i;
+    if (v.tag == T_BIGINT) return mpz_get_d(v.as.big->z);
+    rt_die("expected number");
+    return 0.0;
 }
 
 static Val v_big_from_mpz(const mpz_t z) {
@@ -430,7 +446,7 @@ static Val rt_apply_dyn(Env *caller_env, Val fn, Val raw_args) {
 /* Mini dynamic Kernel evaluator fallback for residual dynamic $vau / first-class env */
 static Val rt_eval(Env *env, Val expr) {
     switch (expr.tag) {
-        case T_NIL: case T_INT: case T_BIGINT: case T_BOOL: case T_CHAR: case T_TEXT:
+        case T_NIL: case T_INT: case T_BIGINT: case T_FLOAT: case T_BOOL: case T_CHAR: case T_TEXT:
         case T_CLOSURE: case T_REF: case T_VEC: case T_DICT:
         case T_THREAD: case T_CHAN: case T_MVAR: case T_ENV: case T_VAU:
             return expr;
@@ -482,8 +498,9 @@ static Val rt_eval(Env *env, Val expr) {
 
 /* Equality */
 static int v_eq(Val a, Val b) {
-    if ((a.tag == T_INT || a.tag == T_BIGINT) && (b.tag == T_INT || b.tag == T_BIGINT)) {
+    if (v_is_num(a) && v_is_num(b)) {
         if (a.tag == T_INT && b.tag == T_INT) return a.as.i == b.as.i;
+        if (a.tag == T_FLOAT || b.tag == T_FLOAT) return v_to_double(a) == v_to_double(b);
         mpz_t za, zb;
         v_to_mpz(a, za);
         v_to_mpz(b, zb);
@@ -577,6 +594,15 @@ static uint64_t v_hash(Val v) {
     switch (v.tag) {
         case T_NIL: return rt_siphash_u64(0x1111ULL);
         case T_INT: return rt_siphash_u64((uint64_t)v.as.i);
+        case T_FLOAT: {
+            double d = (v.as.f == 0.0) ? 0.0 : v.as.f;
+            if (isfinite(d) && floor(d) == d && d >= (double)INT64_MIN && d < (double)INT64_MAX) {
+                return rt_siphash_u64((uint64_t)(int64_t)d);
+            }
+            uint64_t bits;
+            memcpy(&bits, &d, 8);
+            return rt_siphash_u64(bits);
+        }
         case T_BIGINT: {
             if (mpz_fits_slong_p(v.as.big->z)) return rt_siphash_u64((uint64_t)(int64_t)mpz_get_si(v.as.big->z));
             char *s = mpz_get_str(NULL, 16, v.as.big->z);
@@ -689,6 +715,7 @@ static void v_render(StrBuf *sb, Val v) {
     switch (v.tag) {
         case T_NIL: sb_puts(sb, "()"); break;
         case T_INT: snprintf(tmp, sizeof(tmp), "%lld", (long long)v.as.i); sb_puts(sb, tmp); break;
+        case T_FLOAT: snprintf(tmp, sizeof(tmp), "%.15g", v.as.f); sb_puts(sb, tmp); break;
         case T_BIGINT: {
             char *s = mpz_get_str(NULL, 10, v.as.big->z);
             sb_puts(sb, s);
@@ -737,7 +764,7 @@ static void v_render(StrBuf *sb, Val v) {
 static int rt_argc = 0;
 static char **rt_argv = NULL;
 
-/* Arbitrary-precision arithmetic with int64 fast path */
+/* Arbitrary-precision + floating-point arithmetic with int64 fast path */
 static Val p_add(Env *e, Val a) {
     (void)e;
     Val x = v_car(a), y = v_car(v_cdr(a));
@@ -745,6 +772,7 @@ static Val p_add(Env *e, Val a) {
         int64_t r;
         if (!__builtin_add_overflow(x.as.i, y.as.i, &r)) return v_int(r);
     }
+    if (x.tag == T_FLOAT || y.tag == T_FLOAT) return v_float(v_to_double(x) + v_to_double(y));
     mpz_t zx, zy, zr;
     v_to_mpz(x, zx); v_to_mpz(y, zy); mpz_init(zr);
     mpz_add(zr, zx, zy);
@@ -760,6 +788,7 @@ static Val p_sub(Env *e, Val a) {
         int64_t r;
         if (!__builtin_sub_overflow(x.as.i, y.as.i, &r)) return v_int(r);
     }
+    if (x.tag == T_FLOAT || y.tag == T_FLOAT) return v_float(v_to_double(x) - v_to_double(y));
     mpz_t zx, zy, zr;
     v_to_mpz(x, zx); v_to_mpz(y, zy); mpz_init(zr);
     mpz_sub(zr, zx, zy);
@@ -775,6 +804,7 @@ static Val p_mul(Env *e, Val a) {
         int64_t r;
         if (!__builtin_mul_overflow(x.as.i, y.as.i, &r)) return v_int(r);
     }
+    if (x.tag == T_FLOAT || y.tag == T_FLOAT) return v_float(v_to_double(x) * v_to_double(y));
     mpz_t zx, zy, zr;
     v_to_mpz(x, zx); v_to_mpz(y, zy); mpz_init(zr);
     mpz_mul(zr, zx, zy);
@@ -789,6 +819,11 @@ static Val p_div(Env *e, Val a) {
     if (x.tag == T_INT && y.tag == T_INT) {
         if (y.as.i == 0) rt_die("divide by zero");
         if (!(x.as.i == INT64_MIN && y.as.i == -1)) return v_int(x.as.i / y.as.i);
+    }
+    if (x.tag == T_FLOAT || y.tag == T_FLOAT) {
+        double dy = v_to_double(y);
+        if (dy == 0.0) rt_die("divide by zero");
+        return v_float(v_to_double(x) / dy);
     }
     mpz_t zx, zy, zr;
     v_to_mpz(x, zx); v_to_mpz(y, zy);
@@ -821,6 +856,7 @@ static Val p_neg(Env *e, Val a) {
     (void)e;
     Val x = v_car(a);
     if (x.tag == T_INT && x.as.i != INT64_MIN) return v_int(-x.as.i);
+    if (x.tag == T_FLOAT) return v_float(-x.as.f);
     mpz_t zx;
     v_to_mpz(x, zx);
     mpz_neg(zx, zx);
@@ -833,12 +869,41 @@ static int v_cmp_num(Val x, Val y) {
     if (x.tag == T_INT && y.tag == T_INT) {
         return (x.as.i > y.as.i) - (x.as.i < y.as.i);
     }
+    if (x.tag == T_FLOAT || y.tag == T_FLOAT) {
+        double dx = v_to_double(x), dy = v_to_double(y);
+        return (dx > dy) - (dx < dy);
+    }
     mpz_t zx, zy;
     v_to_mpz(x, zx); v_to_mpz(y, zy);
     int c = mpz_cmp(zx, zy);
     mpz_clear(zx); mpz_clear(zy);
     return c;
 }
+
+static Val p_floatq(Env *e, Val a) { (void)e; return v_bool(v_car(a).tag == T_FLOAT); }
+static Val p_int2float(Env *e, Val a) { (void)e; return v_float(v_to_double(v_car(a))); }
+static Val p_float2int(Env *e, Val a) { (void)e; return v_int((int64_t)v_to_double(v_car(a))); }
+static Val p_str2float(Env *e, Val a) {
+    (void)e;
+    char *s = v_to_cstr(v_car(a));
+    size_t i = (s[0] == '-' || s[0] == '+') ? 1 : 0;
+    if (s[i] < '0' || s[i] > '9') { free(s); return v_bool(0); }
+    char *end = NULL;
+    double d = strtod(s, &end);
+    int ok = (end && *end == '\0');
+    free(s);
+    return ok ? v_float(d) : v_bool(0);
+}
+static Val p_sqrt(Env *e, Val a) { (void)e; return v_float(sqrt(v_to_double(v_car(a)))); }
+static Val p_sin(Env *e, Val a) { (void)e; return v_float(sin(v_to_double(v_car(a)))); }
+static Val p_cos(Env *e, Val a) { (void)e; return v_float(cos(v_to_double(v_car(a)))); }
+static Val p_tan(Env *e, Val a) { (void)e; return v_float(tan(v_to_double(v_car(a)))); }
+static Val p_exp(Env *e, Val a) { (void)e; return v_float(exp(v_to_double(v_car(a)))); }
+static Val p_log(Env *e, Val a) { (void)e; return v_float(log(v_to_double(v_car(a)))); }
+static Val p_pow(Env *e, Val a) { (void)e; return v_float(pow(v_to_double(v_car(a)), v_to_double(v_car(v_cdr(a))))); }
+static Val p_floor(Env *e, Val a) { (void)e; return v_int((int64_t)floor(v_to_double(v_car(a)))); }
+static Val p_ceil(Env *e, Val a) { (void)e; return v_int((int64_t)ceil(v_to_double(v_car(a)))); }
+static Val p_round(Env *e, Val a) { (void)e; return v_int((int64_t)llround(v_to_double(v_car(a)))); }
 
 static Val p_eq(Env *e, Val a) { (void)e; return v_bool(v_eq(v_car(a), v_car(v_cdr(a)))); }
 static Val p_neq(Env *e, Val a) { (void)e; return v_bool(!v_eq(v_car(a), v_car(v_cdr(a)))); }
@@ -1904,6 +1969,20 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "string-starts-with?", v_clos(p_str_starts_with, g));
     rt_env_define(g, "string-length", v_clos(p_str_len, g));
     rt_env_define(g, "string->int", v_clos(p_str2int, g));
+    rt_env_define(g, "float?", v_clos(p_floatq, g));
+    rt_env_define(g, "int->float", v_clos(p_int2float, g));
+    rt_env_define(g, "float->int", v_clos(p_float2int, g));
+    rt_env_define(g, "string->float", v_clos(p_str2float, g));
+    rt_env_define(g, "sqrt", v_clos(p_sqrt, g));
+    rt_env_define(g, "sin", v_clos(p_sin, g));
+    rt_env_define(g, "cos", v_clos(p_cos, g));
+    rt_env_define(g, "tan", v_clos(p_tan, g));
+    rt_env_define(g, "exp", v_clos(p_exp, g));
+    rt_env_define(g, "log", v_clos(p_log, g));
+    rt_env_define(g, "pow", v_clos(p_pow, g));
+    rt_env_define(g, "floor", v_clos(p_floor, g));
+    rt_env_define(g, "ceil", v_clos(p_ceil, g));
+    rt_env_define(g, "round", v_clos(p_round, g));
     rt_env_define(g, "text", v_clos(p_text, g));
     rt_env_define(g, "text?", v_clos(p_textq, g));
     rt_env_define(g, "text->string", v_clos(p_text2str, g));

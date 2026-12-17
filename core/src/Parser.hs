@@ -6,7 +6,7 @@ import Data.Char (isAlphaNum, isSpace)
 import Data.Text (Text)
 import Data.Void (Void)
 import SExpr (SExpr (..), mkSym)
-import Text.Megaparsec (MonadParsec (..), Parsec, between, eof, manyTill, takeWhile1P, try, (<|>))
+import Text.Megaparsec (MonadParsec (..), Parsec, between, eof, manyTill, notFollowedBy, satisfy, takeWhile1P, try, (<|>))
 import Text.Megaparsec.Char (char, space1, string)
 import qualified Text.Megaparsec.Char.Lexer as L
 
@@ -30,10 +30,18 @@ symbol :: Text -> Parser Text
 symbol = L.symbol sc
 
 number :: Parser SExpr
-number = lexeme (L.signed (pure ()) L.decimal) >>= \n ->
-  if n >= toInteger (minBound :: Int) && n <= toInteger (maxBound :: Int)
-    then pure $ SInt (fromInteger n)
-    else pure $ SNum n
+number = lexeme (try floatLit <|> intLit)
+  where
+    floatLit = do
+      d <- L.signed (pure ()) L.float
+      notFollowedBy (satisfy isSymbolChar)
+      pure (SFloat d)
+    intLit = do
+      n <- L.signed (pure ()) L.decimal
+      notFollowedBy (satisfy isSymbolChar)
+      if n >= toInteger (minBound :: Int) && n <= toInteger (maxBound :: Int)
+        then pure $ SInt (fromInteger n)
+        else pure $ SNum n
 
 symbolP :: Parser SExpr
 symbolP = lexeme . try $ do

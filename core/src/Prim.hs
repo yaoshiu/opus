@@ -592,6 +592,57 @@ intToTextPrim (SInt n) = pure $ SText (T.pack (show n))
 intToTextPrim (SNum n) = pure $ SText (T.pack (show n))
 intToTextPrim x = throwError $ TypeError $ "int->text expects an integer, got " <> renderVal True x
 
+-- Floating-point & math primitives
+
+toDouble :: Text -> SExpr -> Eval Double
+toDouble _ (SFloat d) = pure d
+toDouble _ (SInt n) = pure (fromIntegral n)
+toDouble _ (SNum n) = pure (fromInteger n)
+toDouble fname x = throwError $ TypeError $ fname <> " expects a number, got " <> renderVal True x
+
+floatQPrim :: SExpr -> Eval SExpr
+floatQPrim (SFloat _) = pure (SBool True)
+floatQPrim _ = pure (SBool False)
+
+intToFloatPrim :: SExpr -> Eval SExpr
+intToFloatPrim x = SFloat <$> toDouble "int->float" x
+
+floatToIntPrim :: SExpr -> Eval SExpr
+floatToIntPrim x = do
+  d <- toDouble "float->int" x
+  let n :: Integer
+      n = truncate d
+  if n >= toInteger (minBound :: Int) && n <= toInteger (maxBound :: Int)
+    then pure $ SInt (fromInteger n)
+    else pure $ SNum n
+
+strToFloatPrim :: SExpr -> Eval SExpr
+strToFloatPrim x = do
+  t <- expectText "string->float" x
+  case reads (T.unpack t) of
+    [(d :: Double, "")] -> pure (SFloat d)
+    _ -> pure (SBool False)
+
+unaryMath :: Text -> (Double -> Double) -> SExpr -> Eval SExpr
+unaryMath fname f x = SFloat . f <$> toDouble fname x
+
+powPrim :: SExpr -> SExpr -> Eval SExpr
+powPrim a b = do
+  da <- toDouble "pow" a
+  db <- toDouble "pow" b
+  pure $ SFloat (da ** db)
+
+floorPrim, ceilPrim, roundPrim :: SExpr -> Eval SExpr
+floorPrim x = do
+  d <- toDouble "floor" x
+  pure $ SInt (floor d)
+ceilPrim x = do
+  d <- toDouble "ceil" x
+  pure $ SInt (ceiling d)
+roundPrim x = do
+  d <- toDouble "round" x
+  pure $ SInt (round d)
+
 primitives :: [(Text, SExpr)]
 primitives =
   [ ("$define!", SOp OpDef),
@@ -636,6 +687,21 @@ primitives =
     ("string->int", unaryApp stringToIntPrim),
     ("char->int", unaryApp charToIntPrim),
     ("int->char", unaryApp intToCharPrim),
+    -- Floating-point & Math
+    ("float?", unaryApp floatQPrim),
+    ("int->float", unaryApp intToFloatPrim),
+    ("float->int", unaryApp floatToIntPrim),
+    ("string->float", unaryApp strToFloatPrim),
+    ("sqrt", unaryApp (unaryMath "sqrt" sqrt)),
+    ("sin", unaryApp (unaryMath "sin" sin)),
+    ("cos", unaryApp (unaryMath "cos" cos)),
+    ("tan", unaryApp (unaryMath "tan" tan)),
+    ("exp", unaryApp (unaryMath "exp" exp)),
+    ("log", unaryApp (unaryMath "log" log)),
+    ("pow", binaryApp powPrim),
+    ("floor", unaryApp floorPrim),
+    ("ceil", unaryApp ceilPrim),
+    ("round", unaryApp roundPrim),
     -- Compact Immutable Text
     ("text", unaryApp textPrim),
     ("text?", unaryApp textQPrim),

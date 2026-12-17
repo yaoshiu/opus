@@ -163,6 +163,7 @@ data SExpr
   | SVec !OpusVec
   | SDict !(IORef (Map.Map SExpr SExpr))
   | SText !Text
+  | SFloat !Double
 
 instance Eq SExpr where
   SNil == SNil = True
@@ -172,6 +173,11 @@ instance Eq SExpr where
   SInt a == SNum b = toInteger a == b
   SNum a == SInt b = a == toInteger b
   SNum a == SNum b = a == b
+  SFloat a == SFloat b = a == b
+  SFloat a == SInt b = a == fromIntegral b
+  SInt a == SFloat b = fromIntegral a == b
+  SFloat a == SNum b = a == fromInteger b
+  SNum a == SFloat b = fromInteger a == b
   SPair a1 a2 == SPair b1 b2 = a1 == b1 && a2 == b2
   SChar a == SChar b = a == b
   SRef a == SRef b = a == b
@@ -194,10 +200,17 @@ instance Ord SExpr where
   compare (SInt a) (SNum b) = compare (toInteger a) b
   compare (SNum a) (SInt b) = compare a (toInteger b)
   compare (SNum a) (SNum b) = compare a b
+  compare (SFloat a) (SFloat b) = compare a b
+  compare (SFloat a) (SInt b) = compare a (fromIntegral b)
+  compare (SInt a) (SFloat b) = compare (fromIntegral a) b
+  compare (SFloat a) (SNum b) = compare a (fromInteger b)
+  compare (SNum a) (SFloat b) = compare (fromInteger a) b
   compare (SInt _) _ = LT
   compare _ (SInt _) = GT
   compare (SNum _) _ = LT
   compare _ (SNum _) = GT
+  compare (SFloat _) _ = LT
+  compare _ (SFloat _) = GT
   compare (SPair a1 a2) (SPair b1 b2) = compare a1 b1 <> compare a2 b2
   compare (SPair _ _) _ = LT
   compare _ (SPair _ _) = GT
@@ -536,6 +549,7 @@ strToSExpr = foldr (SPair . SChar) SNil
 renderVal :: Bool -> SExpr -> Text
 renderVal _ (SInt n) = T.show n
 renderVal _ (SNum n) = T.show n
+renderVal _ (SFloat d) = T.pack (show d)
 renderVal _ SNil = "()"
 renderVal _ (SBool True) = "true"
 renderVal _ (SBool False) = "false"

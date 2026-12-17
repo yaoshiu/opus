@@ -126,7 +126,10 @@
                    (maybe-num (string->int tok)))
              ($if ($and (int? maybe-num) (not (bool? maybe-num)))
                   (cons maybe-num rem)
-                  (cons (string->sym tok) rem))))))))
+                  ($let ((maybe-flt (string->float tok)))
+                    ($if (float? maybe-flt)
+                         (cons maybe-flt rem)
+                         (cons (string->sym tok) rem))))))))))
 
   ;; ============================================================
   ;; 3. C String Escaping & Datum Codegen
@@ -165,6 +168,7 @@
     ($cond
       ((null? d) "v_nil()")
       ((int? d)  (gen-int d))
+      ((float? d) (string-append "v_float(" (show d) ")"))
       ((bool? d) ($if d "v_bool(1)" "v_bool(0)"))
       ((char? d) (string-append "v_char(" (show (char->int d)) ")"))
       ((sym? d)  (string-append "v_sym(" (c-str-lit (sym->string d)) ")"))
@@ -714,6 +718,7 @@
     ($cond
       ((null? e) "v_nil()")
       ((int? e)  (gen-int e))
+      ((float? e) (string-append "v_float(" (show e) ")"))
       ((bool? e) ($if e "v_bool(1)" "v_bool(0)"))
       ((char? e) (string-append "v_char(" (show (char->int e)) ")"))
       ((sym? e)
@@ -861,7 +866,7 @@
                        "}\n")))
              ($begin
                (write-file! out-c c-code)
-               ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c " -o " out-bin " -lgc -lgmp")))))
+               ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c " -o " out-bin " -lgc -lgmp -lm")))))
                  ($if (!= rc 0)
                       ($begin
                         (displayln! (string-append "clang failed with exit code " (show rc)))
