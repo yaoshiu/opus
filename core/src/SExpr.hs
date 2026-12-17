@@ -33,6 +33,7 @@ module SExpr
     CExpr (..),
     CExprIO (..),
     CompiledOp (..),
+    CacheEntry (..),
     AppCache,
     PTree (..),
     ParamSpec (..),
@@ -263,7 +264,15 @@ data CompiledOp
   | CIOOp0 !(IO EvalResult)
   | CIOOp1 !(SExpr -> IO EvalResult)
 
-type AppCache = IORef (Maybe ([(Int, Int)], [(Int, Int)], Maybe CompiledOp))
+data CacheEntry = CacheEntry
+  { ceSymDeps :: ![(Int, Int)],
+    ceDefDeps :: ![(Int, Int)],
+    ceCompiled :: !(Maybe CompiledOp),
+    ceTier :: !Int,
+    ceTier2Pending :: !(Maybe (Int, CExpr, Text, IORef Int, IORef Bool))
+  }
+
+type AppCache = IORef (Maybe CacheEntry)
 
 data Op
   = Op !(SExpr -> Eval SExpr)

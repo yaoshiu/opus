@@ -16,7 +16,7 @@ import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Eval (apply, countLen, eval, evalFast, inspectFunctionIR, runEval)
+import Eval (apply, countLen, eval, evalFast, getFunctionTier, inspectFunctionIR, runEval)
 import GHC.Clock (getMonotonicTimeNSec)
 import Parser (single)
 import SExpr
@@ -341,6 +341,13 @@ llvmIrPrim fn = do
     Left err -> throwError err
     Right (_, _, _, _, ir) -> pure $ strToSExpr (T.unpack ir)
 
+jitTierPrim :: SExpr -> Eval SExpr
+jitTierPrim fn = do
+  res <- liftIO $ getFunctionTier fn
+  case res of
+    Left err -> throwError err
+    Right sym -> pure sym
+
 primitives :: [(Text, SExpr)]
 primitives =
   [ ("$define!", SOp OpDef),
@@ -385,8 +392,9 @@ primitives =
     ("string->int", unaryApp stringToIntPrim),
     ("char->int", unaryApp charToIntPrim),
     ("int->char", unaryApp intToCharPrim),
-    -- LLVM IR inspection
-    ("llvm-ir!", unaryApp llvmIrPrim)
+    -- LLVM & JIT inspection
+    ("llvm-ir!", unaryApp llvmIrPrim),
+    ("jit-tier!", unaryApp jitTierPrim)
   ]
 
 primEnv :: IO Env

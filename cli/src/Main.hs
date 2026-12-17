@@ -7,7 +7,7 @@ import Control.Monad.IO.Class (MonadIO (..))
 import Data.List (isPrefixOf, nub)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import LLVMJit (llvmJitPrimitives)
+import LLVMJit (enableAutoTier2JIT, llvmJitPrimitives)
 import Opus (OpusResult (..), initialEnvWith, runLine)
 import OsPrim (osPrimitives)
 import SExpr (Env, envSymbols, renderVal)
@@ -50,6 +50,7 @@ repl env = runInputT settings (loop "")
 main :: IO ()
 main = do
   _ <- installHandler sigPIPE Ignore Nothing
+  enableAutoTier2JIT
   args <- getArgs
   case args of
     [] -> do

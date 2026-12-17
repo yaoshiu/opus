@@ -14,6 +14,8 @@ module Eval
     apply,
     countLen,
     inspectFunctionIR,
+    registerTier2Compiler,
+    getFunctionTier,
     evalC1,
     evalC2,
     evalC3,
@@ -21,7 +23,9 @@ module Eval
   )
 where
 
+import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (readMVar)
+import Control.Monad (when)
 import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -48,6 +52,7 @@ import SExpr
     BinOp (..),
     CExpr (..),
     CExprIO (..),
+    CacheEntry (..),
     CompiledOp (..),
     Env (..),
     Eval (..),
@@ -69,9 +74,11 @@ import SExpr
     frameUpdate,
     getDefVersion,
     getSymVersion,
+    mkSym,
     renderVal,
     underscoreId,
   )
+import System.IO.Unsafe (unsafePerformIO)
 
 runEval :: Env -> Eval SExpr -> IO EvalResult
 runEval env (Eval m) = m env (pure . Right)
@@ -1425,31 +1432,76 @@ defDepsValid ((sid, ver) : rest) = do
   cur <- getDefVersion sid
   if cur == ver then defDepsValid rest else pure False
 
+tier2HookRef :: IORef (Maybe (Int -> CExpr -> Text -> IO (Maybe CompiledOp)))
+tier2HookRef = unsafePerformIO $ newIORef Nothing
+{-# NOINLINE tier2HookRef #-}
+
+registerTier2Compiler :: (Int -> CExpr -> Text -> IO (Maybe CompiledOp)) -> IO ()
+registerTier2Compiler fn = writeIORef tier2HookRef (Just fn)
+
+tier2Threshold :: Int
+tier2Threshold = 64
+
 getCompiled :: Env -> [Int] -> SExpr -> AppCache -> IO (Maybe CompiledOp)
 getCompiled staticParent params expr cacheRef = do
   mEntry <- readIORef cacheRef
   case mEntry of
-    Just (sDeps, dDeps, mCached) -> do
-      ok1 <- symDepsValid sDeps
+    Just entry -> do
+      ok1 <- symDepsValid (ceSymDeps entry)
       if ok1
         then do
-          ok2 <- defDepsValid dDeps
-          if ok2 then pure mCached else recompile
+          ok2 <- defDepsValid (ceDefDeps entry)
+          if ok2
+            then do
+              case ceTier2Pending entry of
+                Nothing -> pure (ceCompiled entry)
+                Just (arity, cexpr, ir, hotRef, startedRef) -> do
+                  n <- readIORef hotRef
+                  let !n' = n + 1
+                  writeIORef hotRef n'
+                  when (n' == tier2Threshold) $ do
+                    already <- atomicModifyIORef' startedRef (\b -> (True, b))
+                    when (not already) $ do
+                      mHook <- readIORef tier2HookRef
+                      case mHook of
+                        Nothing -> pure ()
+                        Just compileTier2 -> do
+                          let sDeps = ceSymDeps entry
+                          _ <- forkIO $ do
+                            mOp <- compileTier2 arity cexpr ir
+                            case mOp of
+                              Nothing -> pure ()
+                              Just tier2Op -> do
+                                stillValid <- symDepsValid sDeps
+                                when stillValid $
+                                  writeIORef cacheRef $
+                                    Just (CacheEntry sDeps [] (Just tier2Op) 2 Nothing)
+                          pure ()
+                  pure (ceCompiled entry)
+            else recompile
         else recompile
     Nothing -> recompile
   where
     recompile = do
       if hasDup params
         then do
-          writeIORef cacheRef (Just ([], [], Nothing))
+          writeIORef cacheRef (Just (CacheEntry [] [] Nothing 0 Nothing))
           pure Nothing
         else do
           (depIds, mCExpr) <- compileCExpr staticParent params cacheRef True expr
           case mCExpr of
             Just cexpr -> do
               sDeps <- traverse (\sid -> (,) sid <$> getSymVersion sid) depIds
-              let !compiled = Just (specializeOp (length params) cexpr)
-              writeIORef cacheRef (Just (sDeps, [], compiled))
+              let !arity = length params
+                  !compiled = Just (specializeOp arity cexpr)
+              mHook <- readIORef tier2HookRef
+              pending <- case (mHook, emitLLVMIR arity cexpr) of
+                (Just _, Just ir) -> do
+                  hotRef <- newIORef 1
+                  startedRef <- newIORef False
+                  pure (Just (arity, cexpr, ir, hotRef, startedRef))
+                _ -> pure Nothing
+              writeIORef cacheRef (Just (CacheEntry sDeps [] compiled 1 pending))
               pure compiled
             Nothing
               | length params <= 1 -> do
@@ -1460,11 +1512,11 @@ getCompiled staticParent params expr cacheRef = do
                         ([], Just cio) -> Just (CIOOp0 (evalCIO0 cio))
                         ([_], Just cio) -> Just (CIOOp1 (evalCIO1 cio))
                         _ -> Nothing
-                  writeIORef cacheRef (Just (sDeps, dDeps, compiled))
+                  writeIORef cacheRef (Just (CacheEntry sDeps dDeps compiled 0 Nothing))
                   pure compiled
               | otherwise -> do
                   sDeps <- traverse (\sid -> (,) sid <$> getSymVersion sid) depIds
-                  writeIORef cacheRef (Just (sDeps, [], Nothing))
+                  writeIORef cacheRef (Just (CacheEntry sDeps [] Nothing 0 Nothing))
                   pure Nothing
     hasDup [a, b] = a == b
     hasDup [a, b, c] = a == b || a == c || b == c
@@ -2165,3 +2217,27 @@ inspectFunctionIR fn = case fn of
           Just ir -> do
             symDeps <- mapM (\sid -> (,) sid <$> getSymVersion sid) depIds
             pure $ Right (arity, symDeps, cexpr, cache, ir)
+
+getFunctionTier :: SExpr -> IO (Either EvalError SExpr)
+getFunctionTier fn = case fn of
+  SOp (OpApp0 _ _ c) -> readTier c
+  SOp (OpApp1 _ _ _ c) -> readTier c
+  SOp (OpApp2 _ _ _ _ c) -> readTier c
+  SOp (OpApp3 _ _ _ _ _ c) -> readTier c
+  SOp (OpAppN _ _ _ _ c) -> readTier c
+  _ -> pure $ Right (mkSym "interpreted")
+  where
+    readTier cacheRef = do
+      mEntry <- readIORef cacheRef
+      case mEntry of
+        Nothing -> pure $ Right (mkSym "uncompiled")
+        Just entry -> do
+          ok1 <- symDepsValid (ceSymDeps entry)
+          ok2 <- defDepsValid (ceDefDeps entry)
+          if not (ok1 && ok2)
+            then pure $ Right (mkSym "stale")
+            else case (ceTier entry, ceCompiled entry) of
+              (2, Just _) -> pure $ Right (mkSym "tier2-llvm")
+              (1, Just _) -> pure $ Right (mkSym "tier1-haskell")
+              (0, Just _) -> pure $ Right (mkSym "tier1-io")
+              _ -> pure $ Right (mkSym "interpreted")
