@@ -254,25 +254,20 @@
               false)))
 
   ($defn! expand-imports (e)
-    ($if (not (pair? e))
-         e
-         ($let ((hd (car e))
-                (args (cdr e)))
-           ($cond
-             ((= hd '$quote) e)
-             (($and (= hd '$raw-import!) ($and (pair? args) (null? (cdr args))))
-              ($let* ((target (car args))
-                      (path ($cond
-                              ((sym? target) (sym->string target))
-                              ((is-char-list? target) target)
-                              (($and (pair? target) ($and (= (car target) '$quote) (is-char-list? (cadr target))))
-                               (cadr target))
-                              (true false))))
-                ($if path
-                     ($let* ((raw (read-file! path))
-                             (src (maybe-indent path raw))
-                             (ast (car (parse-expr src))))
-                       (expand-imports ast))
-                     e)))
-             (true (cons (expand-imports hd) (expand-imports args)))))))
+    ($match e
+      (('$quote _) e)
+      (('$raw-import! target)
+       ($let ((path ($match target
+                      (('$quote s) ($if (is-char-list? s) s false))
+                      (s ($cond ((sym? s) (sym->string s))
+                                ((is-char-list? s) s)
+                                (true false))))))
+         ($if path
+              ($let* ((raw (read-file! path))
+                      (src (maybe-indent path raw))
+                      (ast (car (parse-expr src))))
+                (expand-imports ast))
+              e)))
+      ((hd . args) (cons (expand-imports hd) (expand-imports args)))
+      (_ e)))
 )
