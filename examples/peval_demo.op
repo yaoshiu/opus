@@ -40,4 +40,67 @@
   ($define! res2 (peval! prog2))
   (displayln! "=== Demo 2: $begin dead pure code elimination ===")
   (displayln! (show res2))
-  (displayln! (string-append "Running res2 => " (show ((env) res2)))))
+  (displayln! (string-append "Running res2 => " (show ((env) res2))))
+
+  ;; Demo 3: Multi-env $vau ($choose & $when) — both static and IO-dependent conditions!
+  ($define! $choose
+    ($vau (flag a b) env
+      ($if (env flag) (env a) (env b))))
+
+  ($define! prog3a
+    '($choose (= (+ 1 2) 3)
+              (displayln! (string-append "static branch: " (show (* 7 8))))
+              (displayln! "DEAD")))
+  ($define! prog3b
+    '($choose (= (getenv! "USER") "root")
+              (displayln! (+ 1 2))
+              ($when (= 2 2)
+                (displayln! (string-append "non-root: " (show (fib 10)))))))
+
+  ($define! res3a (peval! prog3a))
+  ($define! res3b (peval! prog3b))
+  (displayln! "=== Demo 3a: Multi-env $choose (static cond) ===")
+  (displayln! (show res3a))
+  ((env) res3a)
+  (displayln! "=== Demo 3b: Multi-env $choose + $when (IO cond) ===")
+  (displayln! (show res3b))
+  ((env) res3b)
+
+  ;; Demo 4: Recursive $vau compile-time unrolling ($repeat)!
+  ($define! $repeat
+    ($vau (n body) env
+      ($if (= (env n) 0)
+           ()
+           ($begin
+             (env body)
+             (env (@ '$repeat (- (env n) 1) body))))))
+
+  ($define! prog4
+    '($repeat 3 (displayln! (string-append "unrolled: " (show (+ 10 20))))))
+  ($define! res4 (peval! prog4))
+  (displayln! "=== Demo 4: Recursive $vau unrolling ($repeat 3) ===")
+  (displayln! (show res4))
+  ((env) res4)
+
+  ;; Demo 5: $vau with PTree destructuring + partial $lambda body optimization
+  ($define! $swap-sub
+    ($vau ((a b)) env
+      (- (env b) (env a))))
+
+  ($define! prog5
+    '($lambda (x)
+       (+ x ($swap-sub ((+ 1 2) (* 4 5))))))
+  ($define! res5 (peval! prog5))
+  (displayln! "=== Demo 5: PTree $vau + $lambda body PE ===")
+  (displayln! (show res5))
+  (displayln! (string-append "((res5) 100) => " (show (((env) res5) 100))))
+
+  ;; Demo 6: Safety boundary — $vau whose env-target depends on IO stops cleanly!
+  ($define! $dyn-eval
+    ($vau (expr) env
+      (env (string->sym (getenv! expr)))))
+
+  ($define! prog6 '($dyn-eval "USER"))
+  ($define! res6 (peval! prog6))
+  (displayln! "=== Demo 6: IO-dependent env-target stops cleanly ===")
+  (displayln! (show res6)))
