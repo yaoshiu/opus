@@ -315,6 +315,9 @@
            ((= hd '$unless)
             (gen-expr (list '$if (car args) () (wrap-body (cdr args)))))
 
+           ((= hd '$async!)
+            (gen-expr (list 'spawn! (list '$lambda () (wrap-body args)))))
+
            (true
             (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")")))))
       (true "v_nil()")))
@@ -347,7 +350,7 @@
                    "}\n")))
          ($begin
            (write-file! out-c c-code)
-           ($let ((rc (car (exec! (string-append "clang -O2 -Ibootstrap " out-c " -o " out-bin)))))
+           ($let ((rc (car (exec! (string-append "clang -O2 -pthread -Ibootstrap " out-c " -o " out-bin)))))
              ($if (!= rc 0)
                   ($begin
                     (displayln! (string-append "clang failed with exit code " (show rc)))

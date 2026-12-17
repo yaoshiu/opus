@@ -7,7 +7,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#include <signal.h>
+#include <pthread.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 typedef enum {
     T_NIL = 0,
@@ -77,13 +83,14 @@ static void rt_die(const char *msg) {
     exit(1);
 }
 
-/* Symbol interning */
+/* Thread-safe symbol interning */
 typedef struct SymNode {
     char *text;
     struct SymNode *next;
 } SymNode;
 
 static SymNode *rt_sym_buckets[4096];
+static pthread_mutex_t rt_sym_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static const char *rt_intern(const char *s) {
     uint32_t h = 2166136261u;
@@ -92,14 +99,21 @@ static const char *rt_intern(const char *s) {
         h *= 16777619u;
     }
     uint32_t idx = h & 4095u;
+    pthread_mutex_lock(&rt_sym_mu);
     for (SymNode *n = rt_sym_buckets[idx]; n; n = n->next) {
-        if (strcmp(n->text, s) == 0) return n->text;
+        if (strcmp(n->text, s) == 0) {
+            const char *res = n->text;
+            pthread_mutex_unlock(&rt_sym_mu);
+            return res;
+        }
     }
     SymNode *n = (SymNode *)malloc(sizeof(SymNode));
     n->text = strdup(s);
     n->next = rt_sym_buckets[idx];
     rt_sym_buckets[idx] = n;
-    return n->text;
+    const char *res = n->text;
+    pthread_mutex_unlock(&rt_sym_mu);
+    return res;
 }
 
 static inline Val v_sym(const char *s) {
@@ -476,8 +490,157 @@ static Val p_refset(Env *e, Val a) { (void)e; Val r = v_car(a), v = v_car(v_cdr(
 static Val p_atomic_add(Env *e, Val a) {
     (void)e;
     Val r = v_car(a), d = v_car(v_cdr(a));
-    r.as.ref->val = v_int(r.as.ref->val.as.i + d.as.i);
-    return r.as.ref->val;
+    int64_t next = __atomic_add_fetch(&r.as.ref->val.as.i, d.as.i, __ATOMIC_SEQ_CST);
+    return v_int(next);
+}
+
+static Val p_str_starts_with(Env *e, Val a) {
+    (void)e;
+    char *pref = v_to_cstr(v_car(a));
+    char *s = v_to_cstr(v_car(v_cdr(a)));
+    int ok = strncmp(s, pref, strlen(pref)) == 0;
+    free(pref);
+    free(s);
+    return v_bool(ok);
+}
+
+static Val p_str_split(Env *e, Val a) {
+    (void)e;
+    char *delim = v_to_cstr(v_car(a));
+    char *s = v_to_cstr(v_car(v_cdr(a)));
+    size_t dlen = strlen(delim);
+    Val parts = v_nil();
+    if (dlen == 0) {
+        parts = v_cons(v_str(s), v_nil());
+    } else {
+        char *cur = s;
+        for (;;) {
+            char *pos = strstr(cur, delim);
+            if (!pos) {
+                parts = v_cons(v_str(cur), parts);
+                break;
+            }
+            size_t len = (size_t)(pos - cur);
+            char *seg = (char *)malloc(len + 1);
+            memcpy(seg, cur, len);
+            seg[len] = '\0';
+            parts = v_cons(v_str(seg), parts);
+            free(seg);
+            cur = pos + dlen;
+        }
+    }
+    free(delim);
+    free(s);
+    /* reverse parts */
+    Val rev = v_nil();
+    while (parts.tag == T_PAIR) {
+        rev = v_cons(parts.as.pair->head, rev);
+        parts = parts.as.pair->tail;
+    }
+    return rev;
+}
+
+static Val p_num_cpus(Env *e, Val a) {
+    (void)e; (void)a;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return v_int(n > 0 ? (int64_t)n : 1);
+}
+
+typedef struct {
+    Val fn;
+} SpawnArg;
+
+static void *rt_spawn_trampoline(void *p) {
+    SpawnArg *sa = (SpawnArg *)p;
+    Val fn = sa->fn;
+    free(sa);
+    rt_call(fn, v_nil());
+    return NULL;
+}
+
+static Val p_spawn(Env *e, Val a) {
+    (void)e;
+    SpawnArg *sa = (SpawnArg *)malloc(sizeof(SpawnArg));
+    sa->fn = v_car(a);
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&tid, &attr, rt_spawn_trampoline, sa);
+    pthread_attr_destroy(&attr);
+    return v_nil();
+}
+
+static Val p_tcp_listen(Env *e, Val a) {
+    (void)e;
+    char *host = v_to_cstr(v_car(a));
+    int port = (int)v_car(v_cdr(a)).as.i;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) { free(host); rt_die("tcp-listen!: socket failed"); }
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &addr.sin_addr) <= 0) {
+        addr.sin_addr.s_addr = INADDR_ANY;
+    }
+    free(host);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        rt_die("tcp-listen!: bind failed");
+    }
+    if (listen(fd, 1024) < 0) {
+        close(fd);
+        rt_die("tcp-listen!: listen failed");
+    }
+    return v_int(fd);
+}
+
+static Val p_tcp_accept(Env *e, Val a) {
+    (void)e;
+    int lfd = (int)v_car(a).as.i;
+    int cfd = accept(lfd, NULL, NULL);
+    if (cfd < 0) rt_die("tcp-accept!: accept failed");
+    return v_int(cfd);
+}
+
+static Val p_tcp_recv(Env *e, Val a) {
+    (void)e;
+    int fd = (int)v_car(a).as.i;
+    size_t maxn = (size_t)v_car(v_cdr(a)).as.i;
+    char *buf = (char *)malloc(maxn + 1);
+    ssize_t n = recv(fd, buf, maxn, 0);
+    if (n <= 0) {
+        free(buf);
+        return v_nil();
+    }
+    buf[n] = '\0';
+    Val res = v_str(buf);
+    free(buf);
+    return res;
+}
+
+static Val p_tcp_send(Env *e, Val a) {
+    (void)e;
+    int fd = (int)v_car(a).as.i;
+    char *data = v_to_cstr(v_car(v_cdr(a)));
+    size_t len = strlen(data);
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = send(fd, data + sent, len - sent, MSG_NOSIGNAL);
+        if (n <= 0) break;
+        sent += (size_t)n;
+    }
+    free(data);
+    return v_int((int64_t)sent);
+}
+
+static Val p_tcp_close(Env *e, Val a) {
+    (void)e;
+    close((int)v_car(a).as.i);
+    return v_nil();
 }
 
 static Val p_read_file(Env *e, Val a) {
@@ -539,6 +702,7 @@ static Val p_now_ms(Env *e, Val a) {
 }
 
 static Env *rt_init(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN);
     rt_argc = argc;
     rt_argv = argv;
     Env *g = rt_env_new(NULL);
@@ -581,6 +745,8 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "for-each!", v_clos(p_foreach, g));
     rt_env_define(g, "show", v_clos(p_show, g));
     rt_env_define(g, "string-append", v_clos(p_str_append, g));
+    rt_env_define(g, "string-split", v_clos(p_str_split, g));
+    rt_env_define(g, "string-starts-with?", v_clos(p_str_starts_with, g));
     rt_env_define(g, "string-length", v_clos(p_str_len, g));
     rt_env_define(g, "string->int", v_clos(p_str2int, g));
     rt_env_define(g, "display!", v_clos(p_display, g));
@@ -590,6 +756,13 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "deref!", v_clos(p_deref, g));
     rt_env_define(g, "ref-set!", v_clos(p_refset, g));
     rt_env_define(g, "atomic-add!", v_clos(p_atomic_add, g));
+    rt_env_define(g, "num-cpus!", v_clos(p_num_cpus, g));
+    rt_env_define(g, "spawn!", v_clos(p_spawn, g));
+    rt_env_define(g, "tcp-listen!", v_clos(p_tcp_listen, g));
+    rt_env_define(g, "tcp-accept!", v_clos(p_tcp_accept, g));
+    rt_env_define(g, "tcp-recv!", v_clos(p_tcp_recv, g));
+    rt_env_define(g, "tcp-send!", v_clos(p_tcp_send, g));
+    rt_env_define(g, "tcp-close!", v_clos(p_tcp_close, g));
     rt_env_define(g, "read-file!", v_clos(p_read_file, g));
     rt_env_define(g, "write-file!", v_clos(p_write_file, g));
     rt_env_define(g, "exec!", v_clos(p_exec, g));
