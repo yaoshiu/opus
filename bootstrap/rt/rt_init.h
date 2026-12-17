@@ -91,6 +91,7 @@ static inline Val rt_str_join(Val sep, Val xs) {
 static Val p_str_join(Env *e, Val a) { (void)e; return rt_str_join(v_car(a), v_car(v_cdr(a))); }
 
 static Env *rt_pure_env = NULL;
+static Env *rt_root_env = NULL;
 
 static void rt_def_pure(Env *g, const char *name, OpusFn fn) {
     Val c = v_clos(fn, g);
@@ -98,9 +99,9 @@ static void rt_def_pure(Env *g, const char *name, OpusFn fn) {
     rt_env_define(rt_pure_env, name, c);
 }
 
-static int rt_pure_lookup(const char *k, Val *out) {
-    if (!rt_pure_env) return 0;
-    for (Binding *b = rt_pure_env->head; b; b = b->next) {
+static int rt_env_lookup_local(Env *tbl, const char *k, Val *out) {
+    if (!tbl) return 0;
+    for (Binding *b = tbl->head; b; b = b->next) {
         if (b->name == k) {
             if (out) *out = b->val;
             return 1;
@@ -113,15 +114,12 @@ static Val p_pure_primq(Env *e, Val a) {
     (void)e;
     Val s = v_car(a);
     if (s.tag != T_SYM) return v_bool(0);
-    return v_bool(rt_pure_lookup(s.as.sym, NULL));
+    return v_bool(rt_env_lookup_local(rt_pure_env, s.as.sym, NULL));
 }
 
-static Val p_try_apply_pure(Env *e, Val a) {
-    (void)e;
-    Val s = v_car(a);
-    Val args = v_car(v_cdr(a));
+static Val rt_try_apply_in(Env *tbl, Val s, Val args) {
     Val fn;
-    if (s.tag != T_SYM || !rt_pure_lookup(s.as.sym, &fn) || fn.tag != T_CLOSURE) return v_bool(0);
+    if (s.tag != T_SYM || !rt_env_lookup_local(tbl, s.as.sym, &fn) || fn.tag != T_CLOSURE) return v_bool(0);
     int prev = rt_try_active;
     jmp_buf saved;
     if (prev) memcpy(&saved, &rt_try_jb, sizeof(jmp_buf));
@@ -136,6 +134,16 @@ static Val p_try_apply_pure(Env *e, Val a) {
         if (prev) memcpy(&rt_try_jb, &saved, sizeof(jmp_buf));
         return v_bool(0);
     }
+}
+
+static Val p_try_apply_pure(Env *e, Val a) {
+    (void)e;
+    return rt_try_apply_in(rt_pure_env, v_car(a), v_car(v_cdr(a)));
+}
+
+static Val p_try_apply_prim(Env *e, Val a) {
+    (void)e;
+    return rt_try_apply_in(rt_root_env, v_car(a), v_car(v_cdr(a)));
 }
 
 static Env *rt_init(int argc, char **argv) {
@@ -153,6 +161,7 @@ static Env *rt_init(int argc, char **argv) {
     rt_argc = argc;
     rt_argv = argv;
     Env *g = rt_env_new(NULL);
+    rt_root_env = g;
     rt_pure_env = rt_env_new(NULL);
     rt_env_define(g, "true", v_bool(1));
     rt_env_define(g, "false", v_bool(0));
@@ -162,6 +171,7 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "call/cc", v_clos(p_callcc, g));
     rt_env_define(g, "pure-prim?", v_clos(p_pure_primq, g));
     rt_env_define(g, "try-apply-pure", v_clos(p_try_apply_pure, g));
+    rt_env_define(g, "try-apply-prim", v_clos(p_try_apply_prim, g));
     rt_def_pure(g, "+", p_add);
     rt_def_pure(g, "-", p_sub);
     rt_def_pure(g, "*", p_mul);

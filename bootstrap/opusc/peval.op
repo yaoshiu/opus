@@ -185,14 +185,12 @@
               true
               (pe-has-obj? (cdr rs)))))
 
+  ($define! pe-in-comptime (ref! 0))
+
   ($define! (pe-apply-pure s vals)
-    ($let ((n (length vals)))
-      ($cond
-        ;; Compile-time dictionaries (any dict! created inside $comptime!)
-        (($and (= s 'dict-has?!) (= n 2)) (cons 'static (dict-has?! (car vals) (cadr vals))))
-        (($and (= s 'dict-get!) (= n 2)) (cons 'static (dict-get! (car vals) (cadr vals))))
-        (($and (= s 'dict-set!) (= n 3)) ($begin (dict-set! (car vals) (cadr vals) (caddr vals)) (cons 'static ())))
-        (true (try-apply-pure s vals)))))
+    ($if (> (deref! pe-in-comptime) 0)
+         (try-apply-prim s vals)
+         (try-apply-pure s vals)))
 
   ($define! (pe-def-head x)
     ($if (pair? x) (pe-def-head (car x)) x))
@@ -385,19 +383,26 @@
            ((= hd '$comptime!)
             ($if (deref! pe-preexpanding)
                  (cons 'dyn e)
-                 ($let ((ir (pe-eval senv (car args) (+ depth 1))))
-                   ($if (= (car ir) 'static)
-                        ir
-                        ($let ((val ((child (env)) (pe-res->ast ir))))
-                          (cons 'static val))))))
+                 ($begin
+                   (ref-set! pe-in-comptime (+ (deref! pe-in-comptime) 1))
+                   ($let ((ir (pe-eval senv (car args) (+ depth 1))))
+                     (ref-set! pe-in-comptime (- (deref! pe-in-comptime) 1))
+                     ($if (= (car ir) 'static)
+                          ir
+                          ($let ((val ((child (env)) (pe-res->ast ir))))
+                            (cons 'static val)))))))
 
            ((= hd '$raw-import!)
             ($let ((path (pe-resolve-path (car args))))
               ($if path
                    ($let* ((raw (read-file! path))
                            (src (maybe-indent path raw))
-                           (mod-ast (expand-imports (car (parse-expr src)))))
-                     (pe-eval senv mod-ast (+ depth 1)))
+                           (mod-ast (expand-imports (car (parse-expr src))))
+                           (saved-ct (deref! pe-in-comptime)))
+                     (ref-set! pe-in-comptime 0)
+                     ($let ((res (pe-eval senv mod-ast (+ depth 1))))
+                       (ref-set! pe-in-comptime saved-ct)
+                       res))
                    (cons 'dyn e))))
 
            ((= hd '$if)
