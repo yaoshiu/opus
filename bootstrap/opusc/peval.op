@@ -328,7 +328,7 @@
                            hit
                            (cons 'dyn e)))
                      ((= tag 'dyn) hit)
-                     (($or (= tag 'vau) ($or (= tag 'clos) ($or (= tag 'env) (= tag 'uenv)))) hit)
+                     (($or (= tag 'vau) ($or (= tag 'clos) ($or (= tag 'env) ($or (= tag 'uenv) (= tag 'cdict))))) hit)
                      (true (cons 'dyn e))))
                  (cons 'dyn e))))))
       ((pair? e)
@@ -560,6 +560,31 @@
                         (pe-eval (cdr hr) (cdr ar) (+ depth 1))
                         (cons 'dyn (list (pe-res->ast hr) (pe-res->ast ar))))))
 
+                ;; Compile-time dictionary operations on 'cdict (used by *module-cache*, etc.)
+                (($and (= hd 'dict-has?!) (= (length args) 2))
+                 ($let ((dr (pe-eval senv (car args) (+ depth 1)))
+                        (kr (pe-eval senv (cadr args) (+ depth 1))))
+                   ($if ($and (= (car dr) 'cdict) (= (car kr) 'static))
+                        (cons 'static (dict-has?! (cdr dr) (cdr kr)))
+                        (cons 'dyn (list 'dict-has?! (pe-res->ast dr) (pe-res->ast kr))))))
+
+                (($and (= hd 'dict-get!) (= (length args) 2))
+                 ($let ((dr (pe-eval senv (car args) (+ depth 1)))
+                        (kr (pe-eval senv (cadr args) (+ depth 1))))
+                   ($if ($and (= (car dr) 'cdict) (= (car kr) 'static))
+                        (dict-get! (cdr dr) (cdr kr))
+                        (cons 'dyn (list 'dict-get! (pe-res->ast dr) (pe-res->ast kr))))))
+
+                (($and (= hd 'dict-set!) (= (length args) 3))
+                 ($let ((dr (pe-eval senv (car args) (+ depth 1)))
+                        (kr (pe-eval senv (cadr args) (+ depth 1)))
+                        (vr (pe-eval senv (caddr args) (+ depth 1))))
+                   ($if ($and (= (car dr) 'cdict) (= (car kr) 'static))
+                        ($begin
+                          (dict-set! (cdr dr) (cdr kr) vr)
+                          (cons 'static ()))
+                        (cons 'dyn (list 'dict-set! (pe-res->ast dr) (pe-res->ast kr) (pe-res->ast vr))))))
+
                 ;; Special case: `list` preserving compile-time meta-values (e.g. for `(public (list '$define! s (priv s)))`)
                 (($and (= hd 'list) (pe-has-meta-val? (pe-eval-list senv args (+ depth 1))))
                  (cons 'static (map pe-val-to-quoted-ast (pe-eval-list senv args (+ depth 1)))))
@@ -583,13 +608,19 @@
     ($let ((root (pe-mk-env ())))
       ($begin
         (ref-set! pe-root-env root)
+        (pe-env-def! root '*module-cache* (cons 'cdict (dict!)))
         (pe-eval root
           '($begin
              ($define! $import
                ($vau (sym) _
                  ($comptime!
-                   ($let ((module (child ())))
-                     (module (list '$raw-import! sym))))))
+                   ($if (dict-has?! *module-cache* sym)
+                        (dict-get! *module-cache* sym)
+                        ($let ((mod ($let ((module (child ())))
+                                      (module (list '$raw-import! sym)))))
+                          ($begin
+                            (dict-set! *module-cache* sym mod)
+                            mod))))))
              ($define! $export-copy
                ($vau (pub priv syms) e
                  ($if (null? (e syms))

@@ -69,10 +69,18 @@
   ($define! child ($lambda (parent)
                            (parent (@ $let () (@ env)))))
 
-  ($define! $import ($vau (sym) _
-                          ($comptime!
-                            ($let ((module (child raw-root!)))
-                              (module (@ $raw-import! sym))))))
+  ($define! *module-cache* (dict!))
+
+  ($define! $import
+    ($vau (sym) _
+      ($comptime!
+        ($if (dict-has?! *module-cache* sym)
+             (dict-get! *module-cache* sym)
+             ($let ((mod ($let ((module (child raw-root!)))
+                           (module (@ $raw-import! sym)))))
+               ($begin
+                 (dict-set! *module-cache* sym mod)
+                 mod))))))
 
   ($define! $export
     ($vau exports private
