@@ -161,6 +161,7 @@ data SExpr
   | SMVar !(MVar SExpr)
   | SRef !(IORef SExpr)
   | SVec !OpusVec
+  | SDict !(IORef (Map.Map SExpr SExpr))
 
 instance Eq SExpr where
   SNil == SNil = True
@@ -174,6 +175,7 @@ instance Eq SExpr where
   SChar a == SChar b = a == b
   SRef a == SRef b = a == b
   SVec a == SVec b = a == b
+  SDict a == SDict b = a == b
   _ == _ = False
 
 instance Ord SExpr where
@@ -537,6 +539,7 @@ renderVal _ (SChan _) = "#<chan>"
 renderVal _ (SMVar _) = "#<mvar>"
 renderVal _ (SRef _) = "#<ref>"
 renderVal _ (SVec (OpusVec n _)) = "#<vec:" <> T.show n <> ">"
+renderVal _ (SDict _) = "#<dict>"
 renderVal render lst@(SPair l r) =
   case asString lst of
     Just s -> if render then T.show s else T.pack s

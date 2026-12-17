@@ -15,6 +15,7 @@ import Control.Monad.Except (MonadError (..))
 import Control.Monad.Reader (MonadIO (..), MonadReader (..))
 import Data.Char (chr, ord)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
@@ -435,6 +436,47 @@ vecToListPrim (SVec v@(OpusVec n _)) = liftIO $ go (n - 1) SNil
           go (i - 1) (SPair x acc)
 vecToListPrim x = throwError $ TypeError $ "vec->list! expects a vec, got " <> renderVal True x
 
+-- Thread-safe native dictionary primitives (IORef + Data.Map.Strict)
+
+dictNewPrim :: Eval SExpr
+dictNewPrim = SDict <$> liftIO (newIORef Map.empty)
+
+dictGetPrim :: SExpr -> SExpr -> Eval SExpr
+dictGetPrim (SDict ref) key = do
+  m <- liftIO $ readIORef ref
+  pure $ case Map.lookup key m of
+    Just v -> v
+    Nothing -> SBool False
+dictGetPrim x _ = throwError $ TypeError $ "dict-get! expects a dict, got " <> renderVal True x
+
+dictHasPrim :: SExpr -> SExpr -> Eval SExpr
+dictHasPrim (SDict ref) key = do
+  m <- liftIO $ readIORef ref
+  pure $ SBool (Map.member key m)
+dictHasPrim x _ = throwError $ TypeError $ "dict-has?! expects a dict, got " <> renderVal True x
+
+dictSetPrim :: SExpr -> SExpr -> SExpr -> Eval SExpr
+dictSetPrim (SDict ref) key val =
+  liftIO $ atomicModifyIORef' ref (\m -> (Map.insert key val m, val))
+dictSetPrim x _ _ = throwError $ TypeError $ "dict-set! expects a dict, got " <> renderVal True x
+
+dictDelPrim :: SExpr -> SExpr -> Eval SExpr
+dictDelPrim (SDict ref) key =
+  liftIO $ atomicModifyIORef' ref (\m -> (Map.delete key m, SNil))
+dictDelPrim x _ = throwError $ TypeError $ "dict-del! expects a dict, got " <> renderVal True x
+
+dictLenPrim :: SExpr -> Eval SExpr
+dictLenPrim (SDict ref) = do
+  m <- liftIO $ readIORef ref
+  pure $ SInt (Map.size m)
+dictLenPrim x = throwError $ TypeError $ "dict-len! expects a dict, got " <> renderVal True x
+
+dictKeysPrim :: SExpr -> Eval SExpr
+dictKeysPrim (SDict ref) = do
+  m <- liftIO $ readIORef ref
+  pure $ foldr SPair SNil (Map.keys m)
+dictKeysPrim x = throwError $ TypeError $ "dict-keys! expects a dict, got " <> renderVal True x
+
 primitives :: [(Text, SExpr)]
 primitives =
   [ ("$define!", SOp OpDef),
@@ -486,6 +528,14 @@ primitives =
     ("vec-set!", ternaryApp vecSetPrim),
     ("vec-len", unaryApp vecLenPrim),
     ("vec->list!", unaryApp vecToListPrim),
+    -- Native Thread-Safe Dictionaries
+    ("dict!", nullaryApp dictNewPrim),
+    ("dict-get!", binaryApp dictGetPrim),
+    ("dict-has?!", binaryApp dictHasPrim),
+    ("dict-set!", ternaryApp dictSetPrim),
+    ("dict-del!", binaryApp dictDelPrim),
+    ("dict-len!", unaryApp dictLenPrim),
+    ("dict-keys!", unaryApp dictKeysPrim),
     -- LLVM & JIT inspection
     ("llvm-ir!", unaryApp llvmIrPrim),
     ("jit-tier!", unaryApp jitTierPrim)
