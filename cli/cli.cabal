@@ -19,6 +19,8 @@ executable opus
     other-modules:    OsPrim,
                       LLVMJit,
                       FFIPrim
+    c-sources:        cbits/opus_ffi.c
+    extra-libraries:  ffi
     ghc-options:      -threaded -rtsopts -with-rtsopts=-N
     build-depends:    base >=4.14 && <5,
                     opus-core,

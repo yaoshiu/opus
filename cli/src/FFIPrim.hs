@@ -8,14 +8,17 @@ import Control.Exception (SomeException, catch)
 import Control.Monad.Except (MonadError (..))
 import Control.Monad.Reader (MonadIO (..))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import qualified Data.IntMap.Strict as IntMap
 import Data.Int (Int64)
+import qualified Data.IntMap.Strict as IntMap
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Word (Word64)
 import Eval (countLen, eval, evalFast)
-import Foreign (FunPtr, Ptr, WordPtr (..), castFunPtr, nullPtr, ptrToWordPtr, wordPtrToPtr)
+import Foreign (FunPtr, Ptr, WordPtr (..), alloca, castFunPtrToPtr, nullPtr, peek, ptrToWordPtr, wordPtrToPtr)
 import Foreign.C.String (peekCString, withCString)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Array (withArray)
+import GHC.Float (castDoubleToWord64, castWord64ToDouble)
 import SExpr
   ( Eval (..),
     EvalError (..),
@@ -29,32 +32,26 @@ import SExpr
   )
 import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.DynamicLinker (DL, RTLDFlags (..), dlclose, dlopen, dlsym)
+import Text.Read (readMaybe)
 
--- On x86_64 SysV ABI, i64 / CString / Ptr all pass in 64-bit GP registers
--- (rdi, rsi, rdx, rcx -> rax), so 5 dynamic wrappers cover all 0..4-arg combos!
+-- C bridge to system libffi (cli/cbits/opus_ffi.c)
 
-type CCall0 = IO Word64
+foreign import ccall unsafe "opus_ffi_prep"
+  c_ffi_prep :: CInt -> Ptr CInt -> CInt -> IO (Ptr ())
 
-type CCall1 = Word64 -> IO Word64
+foreign import ccall safe "opus_ffi_call"
+  c_ffi_call :: Ptr () -> Ptr () -> Ptr Word64 -> Ptr Word64 -> IO ()
 
-type CCall2 = Word64 -> Word64 -> IO Word64
-
-type CCall3 = Word64 -> Word64 -> Word64 -> IO Word64
-
-type CCall4 = Word64 -> Word64 -> Word64 -> Word64 -> IO Word64
-
-foreign import ccall "dynamic" mkCCall0 :: FunPtr CCall0 -> CCall0
-
-foreign import ccall "dynamic" mkCCall1 :: FunPtr CCall1 -> CCall1
-
-foreign import ccall "dynamic" mkCCall2 :: FunPtr CCall2 -> CCall2
-
-foreign import ccall "dynamic" mkCCall3 :: FunPtr CCall3 -> CCall3
-
-foreign import ccall "dynamic" mkCCall4 :: FunPtr CCall4 -> CCall4
-
-data FFIType = TI64 | TStr | TPtr | TVoid
+data FFIType = TVoid | TI32 | TI64 | TF64 | TStr | TPtr
   deriving (Eq)
+
+ffiTag :: FFIType -> CInt
+ffiTag TVoid = 0
+ffiTag TI32 = 1
+ffiTag TI64 = 2
+ffiTag TF64 = 3
+ffiTag TStr = 4
+ffiTag TPtr = 4
 
 ffiLibTable :: IORef (Int, IntMap.IntMap DL)
 ffiLibTable = unsafePerformIO $ newIORef (1, IntMap.empty)
@@ -93,13 +90,15 @@ liftIOCatch act = do
     Right v -> pure v
 
 parseType :: SExpr -> Eval FFIType
+parseType (SSym (Sym _ "i32")) = pure TI32
 parseType (SSym (Sym _ "i64")) = pure TI64
+parseType (SSym (Sym _ "f64")) = pure TF64
 parseType (SSym (Sym _ "str")) = pure TStr
 parseType (SSym (Sym _ "ptr")) = pure TPtr
 parseType (SSym (Sym _ "void")) = pure TVoid
 parseType x = throwError $ TypeError $ "unknown FFI type: " <> renderVal True x
 
--- Parse signature list like (str -> i64), (i64 i64 -> i64), (-> i64)
+-- Parse signature list like (str -> i64), (i64 f64 -> f64), (-> i64)
 parseSig :: SExpr -> Eval ([FFIType], FFIType)
 parseSig = go []
   where
@@ -113,15 +112,30 @@ parseSig = go []
         else go (t : acc) rest
     go _ _ = throwError $ TypeError "FFI signature must be (argTypes... -> retType)"
 
--- Marshal a list of (FFIType, SExpr) into [Word64] with CString lifetimes scoped around the call
+-- Marshal arbitrary-length argument list into [Word64] (IEEE-754 bits for f64, scoped CStrings for str)
 withMarshaledArgs :: [(FFIType, SExpr)] -> ([Word64] -> IO a) -> Eval a
 withMarshaledArgs [] k = liftIOCatch (k [])
+withMarshaledArgs ((TI32, SInt n) : rest) k =
+  withMarshaledArgs rest (\ws -> k (fromIntegral (fromIntegral n :: Int64) : ws))
+withMarshaledArgs ((TI32, SNum n) : rest) k =
+  withMarshaledArgs rest (\ws -> k (fromIntegral (fromInteger n :: Int64) : ws))
+withMarshaledArgs ((TI32, v) : _) _ =
+  throwError $ TypeError $ "FFI i32 expects an int, got " <> renderVal True v
 withMarshaledArgs ((TI64, SInt n) : rest) k =
   withMarshaledArgs rest (\ws -> k (fromIntegral (fromIntegral n :: Int64) : ws))
 withMarshaledArgs ((TI64, SNum n) : rest) k =
   withMarshaledArgs rest (\ws -> k (fromIntegral (fromInteger n :: Int64) : ws))
 withMarshaledArgs ((TI64, v) : _) _ =
   throwError $ TypeError $ "FFI i64 expects an int, got " <> renderVal True v
+withMarshaledArgs ((TF64, SInt n) : rest) k =
+  withMarshaledArgs rest (\ws -> k (castDoubleToWord64 (fromIntegral n) : ws))
+withMarshaledArgs ((TF64, SNum n) : rest) k =
+  withMarshaledArgs rest (\ws -> k (castDoubleToWord64 (fromInteger n) : ws))
+withMarshaledArgs ((TF64, v) : rest) k = case asString v of
+  Just s -> case readMaybe s :: Maybe Double of
+    Just d -> withMarshaledArgs rest (\ws -> k (castDoubleToWord64 d : ws))
+    Nothing -> throwError $ TypeError $ "FFI f64 could not parse float string: " <> T.pack s
+  Nothing -> throwError $ TypeError $ "FFI f64 expects a number or float string, got " <> renderVal True v
 withMarshaledArgs ((TPtr, SPair (SSym s) (SInt addr)) : rest) k | s == ffiPtrTag =
   withMarshaledArgs rest (\ws -> k (fromIntegral addr : ws))
 withMarshaledArgs ((TPtr, SBool False) : rest) k =
@@ -141,7 +155,9 @@ withMarshaledArgs ((TVoid, _) : _) _ =
 
 unmarshalRet :: FFIType -> Word64 -> IO SExpr
 unmarshalRet TVoid _ = pure SNil
+unmarshalRet TI32 w = pure $ SInt (fromIntegral (fromIntegral w :: Int64))
 unmarshalRet TI64 w = pure $ SInt (fromIntegral (fromIntegral w :: Int64))
+unmarshalRet TF64 w = pure $ strToSExpr (show (castWord64ToDouble w))
 unmarshalRet TPtr w
   | w == 0 = pure (mkPtrExpr nullPtr)
   | otherwise = pure $ mkPtrExpr (wordPtrToPtr (WordPtr (fromIntegral w)))
@@ -178,24 +194,23 @@ ffiSymPrim libExpr nameExpr sigExpr = do
   symName <- expectStr "ffi-sym!" nameExpr
   (argTys, retTy) <- parseSig sigExpr
   let expected = length argTys
-  if expected > 4
-    then throwError $ RuntimeError "ffi-sym! currently supports 0..4 arguments"
+  fptr <- liftIOCatch (dlsym dl symName :: IO (FunPtr ()))
+  sigPtr <- liftIOCatch $ withArray (map ffiTag argTys) $ \argTagPtr ->
+    c_ffi_prep (fromIntegral expected) argTagPtr (ffiTag retTy)
+  if sigPtr == nullPtr
+    then throwError $ RuntimeError "libffi ffi_prep_cif failed"
     else do
-      fptr <- liftIOCatch $ dlsym dl symName
-      let invoke :: [Word64] -> IO Word64
-          invoke [] = mkCCall0 (castFunPtr fptr)
-          invoke [a] = mkCCall1 (castFunPtr fptr) a
-          invoke [a, b] = mkCCall2 (castFunPtr fptr) a b
-          invoke [a, b, c] = mkCCall3 (castFunPtr fptr) a b c
-          invoke [a, b, c, d] = mkCCall4 (castFunPtr fptr) a b c d
-          invoke _ = pure 0
+      let fnRaw = castFunPtrToPtr fptr
       pure $ SOp $ Op $ \args -> do
         vals <- evalArgList args
         if length vals /= expected
           then throwError $ ArityError expected (length vals)
-          else withMarshaledArgs (zip argTys vals) $ \ws -> do
-            raw <- invoke ws
-            unmarshalRet retTy raw
+          else withMarshaledArgs (zip argTys vals) $ \ws ->
+            withArray ws $ \argsPtr ->
+              alloca $ \retPtr -> do
+                c_ffi_call sigPtr fnRaw argsPtr retPtr
+                raw <- peek retPtr
+                unmarshalRet retTy raw
 
 unaryApp :: (SExpr -> Eval SExpr) -> SExpr
 unaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
