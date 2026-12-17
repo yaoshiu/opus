@@ -103,4 +103,12 @@
   ($define! prog6 '($dyn-eval "USER"))
   ($define! res6 (peval! prog6))
   (displayln! "=== Demo 6: IO-dependent env-target stops cleanly ===")
-  (displayln! (show res6)))
+  (displayln! (show res6))
+
+  ;; Demo 7: Pure tag-based taint tracking (zero naming heuristics!)
+  ;; Even an unbanged wrapper calling display! nested 2 levels deep is never executed early!
+  ($defn! sneaky-io (x) (displayln! x))
+  ($defn! sneaky-nested (x) (sneaky-io (+ x 10)))
+  ($define! res7 (peval! '(sneaky-nested (+ 1 2))))
+  (displayln! "=== Demo 7: Unbanged nested IO wrapper stays tainted ===")
+  (displayln! (show res7)))

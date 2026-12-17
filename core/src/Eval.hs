@@ -1993,6 +1993,8 @@ evalFast e env k = IO $ \s ->
 {-# INLINE apply' #-}
 apply' :: SExpr -> SExpr -> Env -> (SExpr -> IO EvalResult) -> IO EvalResult
 apply' (SOp (Op f)) args env k = unEval (f args) env k
+apply' (SOp (OpIO f)) args env k = unEval (f args) env k
+apply' (SOp (OpVauCtor f)) args env k = unEval (f args) env k
 apply' (SOp OpIf) args env k = case args of
   SPair cond (SPair t (SPair f SNil)) -> IO $ \s ->
     case evalDirect# cond env s of

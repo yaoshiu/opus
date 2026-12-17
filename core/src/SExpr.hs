@@ -291,6 +291,8 @@ type AppCache = IORef (Maybe CacheEntry)
 
 data Op
   = Op !(SExpr -> Eval SExpr)
+  | OpIO !(SExpr -> Eval SExpr)
+  | OpVauCtor !(SExpr -> Eval SExpr)
   | OpVau !Env !ParamSpec !(Maybe Int) !SExpr
   | OpIf
   | OpBegin

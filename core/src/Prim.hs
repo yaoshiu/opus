@@ -62,9 +62,9 @@ ternary :: (SExpr -> SExpr -> SExpr -> Eval SExpr) -> SExpr -> Eval SExpr
 ternary op (SPair a1 (SPair a2 (SPair a3 SNil))) = op a1 a2 a3
 ternary _ args = throwError . ArityError 3 =<< len args
 
-{-# INLINE nullaryApp #-}
-nullaryApp :: Eval SExpr -> SExpr
-nullaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+{-# INLINE nullaryIO #-}
+nullaryIO :: Eval SExpr -> SExpr
+nullaryIO op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
   SNil -> unEval op env k
   _ -> case countLen 0 args of
     Right n -> pure $ Left $ ArityError 0 n
@@ -73,6 +73,14 @@ nullaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
 {-# INLINE unaryApp #-}
 unaryApp :: (SExpr -> Eval SExpr) -> SExpr
 unaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+  SPair a SNil -> evalFast a env $ \a' -> unEval (op a') env k
+  _ -> case countLen 0 args of
+    Right n -> pure $ Left $ ArityError 1 n
+    Left err -> pure $ Left err
+
+{-# INLINE unaryIO #-}
+unaryIO :: (SExpr -> Eval SExpr) -> SExpr
+unaryIO op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
   SPair a SNil -> evalFast a env $ \a' -> unEval (op a') env k
   _ -> case countLen 0 args of
     Right n -> pure $ Left $ ArityError 1 n
@@ -87,6 +95,29 @@ binaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
         unEval (op a' b') env k
   _ -> case countLen 0 args of
     Right n -> pure $ Left $ ArityError 2 n
+    Left err -> pure $ Left err
+
+{-# INLINE binaryIO #-}
+binaryIO :: (SExpr -> SExpr -> Eval SExpr) -> SExpr
+binaryIO op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
+  SPair a (SPair b SNil) ->
+    evalFast a env $ \a' ->
+      evalFast b env $ \b' ->
+        unEval (op a' b') env k
+  _ -> case countLen 0 args of
+    Right n -> pure $ Left $ ArityError 2 n
+    Left err -> pure $ Left err
+
+{-# INLINE ternaryIO #-}
+ternaryIO :: (SExpr -> SExpr -> SExpr -> Eval SExpr) -> SExpr
+ternaryIO op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
+  SPair a (SPair b (SPair c SNil)) ->
+    evalFast a env $ \a' ->
+      evalFast b env $ \b' ->
+        evalFast c env $ \c' ->
+          unEval (op a' b' c') env k
+  _ -> case countLen 0 args of
+    Right n -> pure $ Left $ ArityError 3 n
     Left err -> pure $ Left err
 
 {-# INLINE variadicApp #-}
@@ -156,8 +187,15 @@ wrap (SOp (OpVau staticParent spec Nothing expr)) =
 wrap op = pure $ wrapGeneral op
 
 wrapGeneral :: SExpr -> SExpr
-wrapGeneral op = SOp $ Op $ \args -> evalArgs args >>= apply op
+wrapGeneral op = SOp $ ctor $ \args -> evalArgs args >>= apply op
   where
+    ctor = case op of
+      SOp (OpIO _) -> OpIO
+      SOp OpDef -> OpIO
+      SOp OpSet -> OpIO
+      SOp OpCallCC -> OpIO
+      SOp (OpCont _) -> OpIO
+      _ -> Op
     evalArgs SNil = pure SNil
     evalArgs (SPair l r) = do
       l' <- eval l
@@ -392,17 +430,6 @@ strToSymPrim x = do
 
 -- O(1) native mutable vector primitives (GHC.Exts.MutableArray#)
 
-ternaryApp :: (SExpr -> SExpr -> SExpr -> Eval SExpr) -> SExpr
-ternaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
-  SPair a (SPair b (SPair c SNil)) ->
-    evalFast a env $ \a' ->
-      evalFast b env $ \b' ->
-        evalFast c env $ \c' ->
-          unEval (op a' b' c') env k
-  _ -> case countLen 0 args of
-    Right n -> pure $ Left $ ArityError 3 n
-    Left err -> pure $ Left err
-
 newVecIO :: Int -> SExpr -> IO OpusVec
 newVecIO n@(I# n#) initVal = IO $ \s ->
   case newArray# n# initVal s of
@@ -518,38 +545,38 @@ primitives =
   [ ("$define!", SOp OpDef),
     ("$set!", SOp OpSet),
     ("$if", SOp OpIf),
-    ("$vau", SOp $ Op $ ternary vau),
+    ("$vau", SOp $ OpVauCtor $ ternary vau),
     ("wrap", unaryApp wrap),
     ("+", SOp $ OpBin BAdd),
     ("-", SOp $ OpBin BSub),
     ("*", SOp $ OpBin BMul),
     ("/", SOp $ OpBin BDiv),
     ("cons", SOp $ OpBin BCons),
-    ("display!", unaryApp display),
+    ("display!", unaryIO display),
     ("show", unaryApp show'),
     ("=", SOp $ OpBin BEq),
     ("<", SOp $ OpBin BLt),
     ("call/cc", SOp OpCallCC),
-    ("$raw-import!", SOp $ Op $ unary rawImport),
+    ("$raw-import!", SOp $ OpIO $ unary rawImport),
     ("$begin", SOp OpBegin),
     -- Concurrency
-    ("spawn!", unaryApp spawnPrim),
-    ("sleep!", unaryApp sleepPrim),
-    ("num-cpus!", nullaryApp numCpusPrim),
-    ("chan!", nullaryApp chanPrim),
-    ("send!", binaryApp sendPrim),
-    ("recv!", unaryApp recvPrim),
-    ("mvar!", unaryApp mvarPrim),
-    ("mvar-empty!", nullaryApp mvarEmptyPrim),
-    ("take!", unaryApp takePrim),
-    ("try-take!", unaryApp tryTakePrim),
-    ("put!", binaryApp putPrim),
-    ("ref!", unaryApp refPrim),
-    ("deref!", unaryApp derefPrim),
-    ("ref-set!", binaryApp refSetPrim),
-    ("atomic-add!", binaryApp atomicAddPrim),
+    ("spawn!", unaryIO spawnPrim),
+    ("sleep!", unaryIO sleepPrim),
+    ("num-cpus!", nullaryIO numCpusPrim),
+    ("chan!", nullaryIO chanPrim),
+    ("send!", binaryIO sendPrim),
+    ("recv!", unaryIO recvPrim),
+    ("mvar!", unaryIO mvarPrim),
+    ("mvar-empty!", nullaryIO mvarEmptyPrim),
+    ("take!", unaryIO takePrim),
+    ("try-take!", unaryIO tryTakePrim),
+    ("put!", binaryIO putPrim),
+    ("ref!", unaryIO refPrim),
+    ("deref!", unaryIO derefPrim),
+    ("ref-set!", binaryIO refSetPrim),
+    ("atomic-add!", binaryIO atomicAddPrim),
     -- Time & Strings
-    ("now-ms!", nullaryApp nowMsPrim),
+    ("now-ms!", nullaryIO nowMsPrim),
     ("string-append", variadicApp stringAppendPrim),
     ("string-split", binaryApp stringSplitPrim),
     ("string-starts-with?", binaryApp stringStartsWithPrim),
@@ -558,20 +585,20 @@ primitives =
     ("char->int", unaryApp charToIntPrim),
     ("int->char", unaryApp intToCharPrim),
     -- Native O(1) Vectors
-    ("vec!", binaryApp vecNewPrim),
-    ("list->vec!", unaryApp listToVecPrim),
-    ("vec-get!", binaryApp vecGetPrim),
-    ("vec-set!", ternaryApp vecSetPrim),
+    ("vec!", binaryIO vecNewPrim),
+    ("list->vec!", unaryIO listToVecPrim),
+    ("vec-get!", binaryIO vecGetPrim),
+    ("vec-set!", ternaryIO vecSetPrim),
     ("vec-len", unaryApp vecLenPrim),
-    ("vec->list!", unaryApp vecToListPrim),
+    ("vec->list!", unaryIO vecToListPrim),
     -- Native Thread-Safe Dictionaries
-    ("dict!", nullaryApp dictNewPrim),
-    ("dict-get!", binaryApp dictGetPrim),
-    ("dict-has?!", binaryApp dictHasPrim),
-    ("dict-set!", ternaryApp dictSetPrim),
-    ("dict-del!", binaryApp dictDelPrim),
-    ("dict-len!", unaryApp dictLenPrim),
-    ("dict-keys!", unaryApp dictKeysPrim),
+    ("dict!", nullaryIO dictNewPrim),
+    ("dict-get!", binaryIO dictGetPrim),
+    ("dict-has?!", binaryIO dictHasPrim),
+    ("dict-set!", ternaryIO dictSetPrim),
+    ("dict-del!", binaryIO dictDelPrim),
+    ("dict-len!", unaryIO dictLenPrim),
+    ("dict-keys!", unaryIO dictKeysPrim),
     -- Type predicates & Symbol conversion
     ("pair?", unaryApp pairQPrim),
     ("sym?", unaryApp symQPrim),
@@ -581,9 +608,9 @@ primitives =
     ("sym->string", unaryApp symToStrPrim),
     ("string->sym", unaryApp strToSymPrim),
     -- LLVM, JIT & Partial Evaluation
-    ("llvm-ir!", unaryApp llvmIrPrim),
-    ("jit-tier!", unaryApp jitTierPrim),
-    ("peval!", unaryApp pevalPrim)
+    ("llvm-ir!", unaryIO llvmIrPrim),
+    ("jit-tier!", unaryIO jitTierPrim),
+    ("peval!", unaryIO pevalPrim)
   ]
 
 primEnv :: IO Env

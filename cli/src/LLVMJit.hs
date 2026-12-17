@@ -207,7 +207,7 @@ llvmAsmPrim fn = do
         ExitFailure _ -> throwError $ RuntimeError $ "clang -S failed:\n" <> T.pack err
 
 unaryApp :: (SExpr -> Eval SExpr) -> SExpr
-unaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+unaryApp op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
   SPair a SNil -> evalFast a env $ \a' -> unEval (op a') env k
   _ -> case countLen 0 args of
     Right n -> pure $ Left $ ArityError 1 n

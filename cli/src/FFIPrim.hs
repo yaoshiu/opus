@@ -201,7 +201,7 @@ ffiSymPrim libExpr nameExpr sigExpr = do
     then throwError $ RuntimeError "libffi ffi_prep_cif failed"
     else do
       let fnRaw = castFunPtrToPtr fptr
-      pure $ SOp $ Op $ \args -> do
+      pure $ SOp $ OpIO $ \args -> do
         vals <- evalArgList args
         if length vals /= expected
           then throwError $ ArityError expected (length vals)
@@ -213,14 +213,14 @@ ffiSymPrim libExpr nameExpr sigExpr = do
                 unmarshalRet retTy raw
 
 unaryApp :: (SExpr -> Eval SExpr) -> SExpr
-unaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+unaryApp op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
   SPair a SNil -> evalFast a env $ \a' -> unEval (op a') env k
   _ -> case countLen 0 args of
     Right n -> pure $ Left $ ArityError 1 n
     Left err -> pure $ Left err
 
 ternaryApp :: (SExpr -> SExpr -> SExpr -> Eval SExpr) -> SExpr
-ternaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+ternaryApp op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
   SPair a (SPair b (SPair c SNil)) ->
     evalFast a env $ \a' ->
       evalFast b env $ \b' ->

@@ -206,21 +206,21 @@ tcpSendIO sockFd@(Fd fd) bs =
 -- Helpers for building Opus primitives
 
 nullaryApp :: Eval SExpr -> SExpr
-nullaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+nullaryApp op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
   SNil -> unEval op env k
   _ -> case countLen 0 args of
     Right n -> pure $ Left $ ArityError 0 n
     Left err -> pure $ Left err
 
 unaryApp :: (SExpr -> Eval SExpr) -> SExpr
-unaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+unaryApp op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
   SPair a SNil -> evalFast a env $ \a' -> unEval (op a') env k
   _ -> case countLen 0 args of
     Right n -> pure $ Left $ ArityError 1 n
     Left err -> pure $ Left err
 
 binaryApp :: (SExpr -> SExpr -> Eval SExpr) -> SExpr
-binaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+binaryApp op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
   SPair a (SPair b SNil) ->
     evalFast a env $ \a' ->
       evalFast b env $ \b' ->
