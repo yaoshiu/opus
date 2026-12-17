@@ -461,7 +461,10 @@
            ((= hd '$begin)
             (pe-eval-begin senv args (+ depth 1) ()))
 
-           ((= hd '$define!)
+           (($and (= hd '$define!)
+                  ($or (= (pe-obj-tag hd0) '%prim)
+                       ($let ((hit (pe-env-get senv '$define!)))
+                         (not ($and hit ($and (= (car hit) 'static) (= (pe-obj-tag (cdr hit)) '%vau)))))))
             ($let ((lhs (car args))
                    (rhs (cadr args)))
               ($cond

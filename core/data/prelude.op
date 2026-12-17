@@ -176,7 +176,7 @@
 
   ($define! $defn!
     ($vau (name params . body) env
-          (env (@ $define! name
+          (env (@ '$define! name
                   (@ $lambda params
                      ($if (null? (cdr body))
                           (car body)
@@ -225,57 +225,22 @@
             (env (@ $let (@ (@ '__mv expr))
                     (match-clauses '__mv clauses))))))
 
-  ;; First-class $module with $pub blocks (returns unwrapped public environment)
+  ;; First-class $module with $pub: pure Kernel environment override (zero AST walking!)
   ($define! $module
-    ($let ()
-      ($defn! concat-lists (a b)
-        ($if (null? a) b (cons (car a) (concat-lists (cdr a) b))))
-      ($defn! extract-pub-names (stmts)
-        ($if (null? stmts)
-             ()
-             ($let ((st (car stmts))
-                    (rest (extract-pub-names (cdr stmts))))
-               ($cond
-                 ((sym? st) (cons st rest))
-                 (($and (pair? st)
-                        ($or (= (car st) '$define!) (= (car st) '$defn!))
-                        (pair? (cdr st))
-                        (sym? (cadr st)))
-                  (cons (cadr st) rest))
-                 (true rest)))))
-      ($defn! collect-exports (stmts)
-        ($if (null? stmts)
-             ()
-             ($let ((st (car stmts))
-                    (rest (collect-exports (cdr stmts))))
-               ($if ($and (pair? st) (= (car st) '$pub))
-                    (concat-lists (extract-pub-names (cdr st)) rest)
-                    rest))))
-      ($defn! run-pub-stmts (priv stmts)
-        ($if (null? stmts)
-             ()
-             ($let ((st (car stmts)))
-               ($unless (sym? st) (priv st))
-               (run-pub-stmts priv (cdr stmts)))))
-      ($defn! run-stmts (priv stmts)
-        ($if (null? stmts)
-             ()
-             ($let ((st (car stmts)))
-               ($if ($and (pair? st) (= (car st) '$pub))
-                    ($begin
-                      (run-pub-stmts priv (cdr st))
-                      (run-stmts priv (cdr stmts)))
-                    ($begin
-                      (priv st)
-                      (run-stmts priv (cdr stmts)))))))
-      ($vau body env
-        ($let ((priv (child env))
-               (pub (child raw-root!)))
-          (run-stmts priv body)
-          (map ($lambda (sym)
-                 (pub (@ $define! sym (priv sym))))
-               (collect-exports body))
-          (unwrap pub)))))
+    ($vau body env
+      ($let* ((priv (child env))
+              (pub  (child raw-root!))
+              (pub-exec (child priv)))
+        (pub-exec (@ $define! '$define!
+                     ($vau (lhs rhs) _
+                       ($begin
+                         (priv (@ $define! lhs rhs))
+                         (pub  (@ $define! lhs (@ priv (@ $quote lhs))))))))
+        (priv (@ $define! '$pub
+                 ($vau pstmts _
+                   (pub-exec (cons $begin pstmts)))))
+        (priv (cons $begin body))
+        (unwrap pub))))
 
   ;; Comparison & math
 
