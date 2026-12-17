@@ -7,6 +7,7 @@ import Control.Monad.IO.Class (MonadIO (..))
 import Data.List (isPrefixOf, nub)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
+import LLVMJit (llvmJitPrimitives)
 import Opus (OpusResult (..), initialEnvWith, runLine)
 import OsPrim (osPrimitives)
 import SExpr (Env, envSymbols, renderVal)
@@ -52,11 +53,11 @@ main = do
   args <- getArgs
   case args of
     [] -> do
-      env <- initialEnvWith (osPrimitives [])
+      env <- initialEnvWith (osPrimitives [] ++ llvmJitPrimitives)
       putStrLn "Welcome to Opus!"
       repl env
     (filename : scriptArgs) -> do
-      env <- initialEnvWith (osPrimitives scriptArgs)
+      env <- initialEnvWith (osPrimitives scriptArgs ++ llvmJitPrimitives)
       content <- TIO.readFile filename
       output <- runLine env filename content
       case output of

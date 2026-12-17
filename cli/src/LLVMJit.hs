@@ -1,0 +1,168 @@
+{-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE ForeignFunctionInterface #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE UnboxedSums #-}
+
+module LLVMJit (llvmJitPrimitives) where
+
+import Control.Monad (unless)
+import Control.Monad.Except (MonadError (..))
+import Control.Monad.Reader (MonadIO (..))
+import Data.Bits (xor)
+import qualified Data.ByteString as BS
+import Data.IORef (writeIORef)
+import Data.Int (Int64)
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import Data.Word (Word64)
+import Eval (countLen, evalC1, evalC2, evalC3, evalFast, inspectFunctionIR)
+import Foreign (FunPtr, Ptr, alloca, peek)
+import Numeric (showHex)
+import SExpr
+  ( CompiledOp (..),
+    Eval (..),
+    EvalError (..),
+    Op (..),
+    SExpr (..),
+    strToSExpr,
+  )
+import System.Directory (createDirectoryIfMissing, doesFileExist, renameFile)
+import System.Exit (ExitCode (..))
+import System.IO.Unsafe (unsafePerformIO)
+import System.Posix.DynamicLinker (RTLDFlags (..), dlopen, dlsym)
+import System.Posix.Process (getProcessID)
+import System.Process (readProcessWithExitCode)
+
+type Native1 = Int64 -> Ptr Int64 -> IO Int64
+
+type Native2 = Int64 -> Int64 -> Ptr Int64 -> IO Int64
+
+type Native3 = Int64 -> Int64 -> Int64 -> Ptr Int64 -> IO Int64
+
+foreign import ccall "dynamic"
+  mkNative1 :: FunPtr Native1 -> Native1
+
+foreign import ccall "dynamic"
+  mkNative2 :: FunPtr Native2 -> Native2
+
+foreign import ccall "dynamic"
+  mkNative3 :: FunPtr Native3 -> Native3
+
+fnv1a64 :: BS.ByteString -> Word64
+fnv1a64 = BS.foldl' (\h b -> (h `xor` fromIntegral b) * 1099511628211) 14695981039346656037
+
+cacheDir :: FilePath
+cacheDir = "/tmp/opus_llvm_cache"
+
+compileIRToSo :: Text -> IO (Either Text FilePath)
+compileIRToSo ir = do
+  createDirectoryIfMissing True cacheDir
+  let irBytes = TE.encodeUtf8 ir
+      h = showHex (fnv1a64 irBytes) ""
+      soPath = cacheDir ++ "/opus_" ++ h ++ ".so"
+  exists <- doesFileExist soPath
+  if exists
+    then pure (Right soPath)
+    else do
+      pid <- getProcessID
+      let tmpPath = soPath ++ "." ++ show pid ++ ".tmp.so"
+      (ec, _out, err) <-
+        readProcessWithExitCode
+          "clang"
+          ["-O3", "-shared", "-fPIC", "-x", "ir", "-", "-o", tmpPath]
+          (T.unpack ir)
+      case ec of
+        ExitSuccess -> do
+          -- Atomic rename into shared cache
+          already <- doesFileExist soPath
+          unless already $ renameFile tmpPath soPath
+          pure (Right soPath)
+        ExitFailure _ ->
+          pure $ Left $ "clang -O3 failed:\n" <> T.pack err
+
+llvmCompilePrim :: SExpr -> Eval SExpr
+llvmCompilePrim fn = do
+  inspected <- liftIO $ inspectFunctionIR fn
+  case inspected of
+    Left err -> throwError err
+    Right (arity, symDeps, cexpr, cacheRef, ir) -> do
+      soRes <- liftIO $ compileIRToSo ir
+      case soRes of
+        Left msg -> throwError $ RuntimeError msg
+        Right soPath -> liftIO $ do
+          dl <- dlopen soPath [RTLD_NOW]
+          compiled <- case arity of
+            1 -> do
+              fptr <- dlsym dl "opus_entry"
+              let !f = mkNative1 fptr
+                  wrapped :: SExpr -> (# SExpr | EvalError #)
+                  wrapped v0 = case v0 of
+                    SInt a0 ->
+                      case unsafePerformIO $ alloca $ \deoptPtr -> do
+                        res <- f (fromIntegral a0) deoptPtr
+                        deopt <- peek deoptPtr
+                        pure $ if deopt == 0 then Just res else Nothing of
+                        Just res -> (# SInt (fromIntegral res) | #)
+                        Nothing -> evalC1 cexpr v0
+                    _ -> evalC1 cexpr v0
+              pure (COp1 wrapped)
+            2 -> do
+              fptr <- dlsym dl "opus_entry"
+              let !f = mkNative2 fptr
+                  wrapped :: SExpr -> SExpr -> (# SExpr | EvalError #)
+                  wrapped v0 v1 = case (v0, v1) of
+                    (SInt a0, SInt a1) ->
+                      case unsafePerformIO $ alloca $ \deoptPtr -> do
+                        res <- f (fromIntegral a0) (fromIntegral a1) deoptPtr
+                        deopt <- peek deoptPtr
+                        pure $ if deopt == 0 then Just res else Nothing of
+                        Just res -> (# SInt (fromIntegral res) | #)
+                        Nothing -> evalC2 cexpr v0 v1
+                    _ -> evalC2 cexpr v0 v1
+              pure (COp2 wrapped)
+            _ -> do
+              fptr <- dlsym dl "opus_entry"
+              let !f = mkNative3 fptr
+                  wrapped :: SExpr -> SExpr -> SExpr -> (# SExpr | EvalError #)
+                  wrapped v0 v1 v2 = case (v0, v1, v2) of
+                    (SInt a0, SInt a1, SInt a2) ->
+                      case unsafePerformIO $ alloca $ \deoptPtr -> do
+                        res <- f (fromIntegral a0) (fromIntegral a1) (fromIntegral a2) deoptPtr
+                        deopt <- peek deoptPtr
+                        pure $ if deopt == 0 then Just res else Nothing of
+                        Just res -> (# SInt (fromIntegral res) | #)
+                        Nothing -> evalC3 cexpr v0 v1 v2
+                    _ -> evalC3 cexpr v0 v1 v2
+              pure (COp3 wrapped)
+          writeIORef cacheRef (Just (symDeps, [], Just compiled))
+          pure fn
+
+llvmAsmPrim :: SExpr -> Eval SExpr
+llvmAsmPrim fn = do
+  inspected <- liftIO $ inspectFunctionIR fn
+  case inspected of
+    Left err -> throwError err
+    Right (_, _, _, _, ir) -> do
+      (ec, out, err) <-
+        liftIO $
+          readProcessWithExitCode
+            "clang"
+            ["-O3", "-S", "-x", "ir", "-", "-o", "-"]
+            (T.unpack ir)
+      case ec of
+        ExitSuccess -> pure $ strToSExpr out
+        ExitFailure _ -> throwError $ RuntimeError $ "clang -S failed:\n" <> T.pack err
+
+unaryApp :: (SExpr -> Eval SExpr) -> SExpr
+unaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+  SPair a SNil -> evalFast a env $ \a' -> unEval (op a') env k
+  _ -> case countLen 0 args of
+    Right n -> pure $ Left $ ArityError 1 n
+    Left err -> pure $ Left err
+
+llvmJitPrimitives :: [(Text, SExpr)]
+llvmJitPrimitives =
+  [ ("llvm-compile!", unaryApp llvmCompilePrim),
+    ("llvm-asm!", unaryApp llvmAsmPrim)
+  ]

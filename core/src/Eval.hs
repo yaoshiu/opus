@@ -13,12 +13,18 @@ module Eval
     updateEnv,
     apply,
     countLen,
+    inspectFunctionIR,
+    evalC1,
+    evalC2,
+    evalC3,
   )
 where
 
 import Control.Concurrent.MVar (readMVar)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.IntMap.Strict as IntMap
+import Data.Text (Text)
+import LLVMCodegen (emitLLVMIR)
 import GHC.Exts
   ( Int (..),
     Int#,
@@ -1865,3 +1871,20 @@ eval' x _ k = k x
 {-# INLINE eval #-}
 eval :: SExpr -> Eval SExpr
 eval x = Eval $ \env k -> eval' x env k
+
+inspectFunctionIR :: SExpr -> IO (Either EvalError (Int, [(Int, Int)], CExpr, AppCache, Text))
+inspectFunctionIR fn = case fn of
+  SOp (OpApp1 sp s1 expr cache) -> go 1 sp [s1] expr cache
+  SOp (OpApp2 sp s1 s2 expr cache) -> go 2 sp [s1, s2] expr cache
+  SOp (OpApp3 sp s1 s2 s3 expr cache) -> go 3 sp [s1, s2, s3] expr cache
+  _ -> pure $ Left $ TypeError $ "llvm-ir!/llvm-compile! expects a 1..3-arg lambda, got " <> renderVal True fn
+  where
+    go arity sp params expr cache = do
+      (depIds, mCexpr) <- compileCExpr sp params cache True expr
+      case mCexpr of
+        Nothing -> pure $ Left $ RuntimeError "function body is not eligible for pure CExpr specialization"
+        Just cexpr -> case emitLLVMIR arity cexpr of
+          Nothing -> pure $ Left $ RuntimeError "function body is not eligible for native i64 LLVM compilation"
+          Just ir -> do
+            symDeps <- mapM (\sid -> (,) sid <$> getSymVersion sid) depIds
+            pure $ Right (arity, symDeps, cexpr, cache, ir)

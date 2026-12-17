@@ -16,7 +16,7 @@ import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Eval (apply, countLen, eval, evalFast, runEval)
+import Eval (apply, countLen, eval, evalFast, inspectFunctionIR, runEval)
 import GHC.Clock (getMonotonicTimeNSec)
 import Parser (single)
 import SExpr
@@ -325,6 +325,13 @@ intToCharPrim (SInt n) = pure $ SChar (chr n)
 intToCharPrim (SNum n) = pure $ SChar (chr (fromInteger n))
 intToCharPrim x = throwError $ TypeError $ "int->char expects an int, got " <> renderVal True x
 
+llvmIrPrim :: SExpr -> Eval SExpr
+llvmIrPrim fn = do
+  res <- liftIO $ inspectFunctionIR fn
+  case res of
+    Left err -> throwError err
+    Right (_, _, _, _, ir) -> pure $ strToSExpr (T.unpack ir)
+
 primitives :: [(Text, SExpr)]
 primitives =
   [ ("$define!", SOp OpDef),
@@ -368,7 +375,9 @@ primitives =
     ("string-length", unaryApp stringLengthPrim),
     ("string->int", unaryApp stringToIntPrim),
     ("char->int", unaryApp charToIntPrim),
-    ("int->char", unaryApp intToCharPrim)
+    ("int->char", unaryApp intToCharPrim),
+    -- LLVM IR inspection
+    ("llvm-ir!", unaryApp llvmIrPrim)
   ]
 
 primEnv :: IO Env
