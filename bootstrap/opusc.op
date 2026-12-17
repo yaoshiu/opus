@@ -40,17 +40,24 @@
       (collect-redefined! ast0)
       ($let ((ast (lambda-lift-program (peval-program ast0))))
         (ref-set! redefined-syms ())
+        (ref-set! const-counter 0)
+        (ref-set! const-map (dict!))
+        (ref-set! const-decls ())
+        (ref-set! const-inits ())
         (collect-redefined! ast)
         (pre-register-direct-fns! ast)
         ($let* ((main-expr-c (gen-expr-ctx ast true))
                 (c-code
                   (string-append
                     "#include \"opus_rt.h\"\n\n"
+                    (join-chunks (deref! const-decls))
+                    "\n"
                     (join-chunks (deref! fn-protos))
                     "\n"
                     (join-chunks (deref! fn-defs))
                     "int main(int argc, char **argv) {\n"
                     "  Env *_env = rt_init(argc, argv);\n"
+                    (join-chunks (deref! const-inits))
                     "  (void)(" main-expr-c ");\n"
                     "  return 0;\n"
                     "}\n")))

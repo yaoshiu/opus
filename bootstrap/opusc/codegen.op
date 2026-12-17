@@ -22,10 +22,27 @@
   ($defn! c-str-lit (s)
     (string-append "\"" (escape-c-chars s ()) "\""))
 
+  ($define! const-counter (ref! 0))
+  ($define! const-map     (ref! (dict!)))
+  ($define! const-decls   (ref! ()))
+  ($define! const-inits   (ref! ()))
+
+  ($defn! hoist-const! (init-c)
+    ($let ((tbl (deref! const-map)))
+      ($if (dict-has?! tbl init-c)
+           (dict-get! tbl init-c)
+           ($let* ((n (+ (deref! const-counter) 1))
+                   (nm (string-append "_k_" (show n))))
+             (ref-set! const-counter n)
+             (dict-set! tbl init-c nm)
+             (emit! const-decls (string-append "static Val " nm ";\n"))
+             (emit! const-inits (string-append "  " nm " = " init-c ";\n"))
+             nm))))
+
   ($defn! gen-int (d)
     ($if ($and (<= d 9000000000000000000) (>= d -9000000000000000000))
          (string-append "v_int(" (show d) "LL)")
-         (string-append "v_bigint_str(" (c-str-lit (show d)) ")")))
+         (hoist-const! (string-append "v_bigint_str(" (c-str-lit (show d)) ")"))))
 
   ($defn! gen-datum (d)
     ($cond
@@ -34,11 +51,13 @@
       ((float? d) (string-append "v_float(" (show d) ")"))
       ((bool? d) ($if d "v_bool(1)" "v_bool(0)"))
       ((char? d) (string-append "v_char(" (show (char->int d)) ")"))
-      ((sym? d)  (string-append "v_sym(" (c-str-lit (sym->string d)) ")"))
+      ((sym? d)  (hoist-const! (string-append "v_sym(" (c-str-lit (sym->string d)) ")")))
       ((pair? d)
        ($if (is-char-list? d)
-            (string-append "v_str(" (c-str-lit d) ")")
-            (string-append "v_cons(" (gen-datum (car d)) ", " (gen-datum (cdr d)) ")")))
+            (hoist-const! (string-append "v_str(" (c-str-lit d) ")"))
+            ($let* ((a (gen-datum (car d)))
+                    (b (gen-datum (cdr d))))
+              (hoist-const! (string-append "v_cons(" a ", " b ")")))))
       (true "v_nil()")))
 
   ;; ============================================================
@@ -1065,7 +1084,7 @@
                             (pair? (car args))
                             (= (car (car args)) '$quote)
                             (is-char-list? (cadr (car args))))
-                      (string-append "v_text_cstr(" (c-str-lit (cadr (car args))) ")")
+                      (hoist-const! (string-append "v_text_cstr(" (c-str-lit (cadr (car args))) ")"))
                       ($let ((df (lookup-direct-entry hd (length args) (deref! direct-fns))))
                         ($if df
                              ($if (caddr df)
