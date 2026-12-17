@@ -1,0 +1,53 @@
+;; examples/serde_json_demo.opi - Zero-Reflection Compile-Time JSON Serde Demo
+;; Run via interpreter: opus examples/serde_json_demo.opi
+;; Compile via AOT:     opusc build examples/serde_json_demo.opi -o serde_demo
+
+$begin
+  $define! serde ($import examples/serde_json.opi)
+  $define! json-encode-str   (serde json-encode-str)
+  $define! json-encode-bool  (serde json-encode-bool)
+  $define! json-encode-int   (serde json-encode-int)
+  $define! json-encode-float (serde json-encode-float)
+  $define! json-encode-list  (serde json-encode-list)
+  $define! json-parse        (serde json-parse)
+  $define! j-check-int       (serde j-check-int)
+  $define! j-check-float     (serde j-check-float)
+  $define! j-check-bool      (serde j-check-bool)
+  $define! j-check-str       (serde j-check-str)
+  $define! j-check-list      (serde j-check-list)
+  $define! $def-schema       (serde $def-schema)
+
+  ;; Declare nested schemas — expanded 100% at compile time into zero-reflection code!
+  $def-schema Address
+    city string
+    zip  int
+
+  $def-schema User
+    id      int
+    name    string
+    score   float
+    active  bool
+    tags    (list string)
+    address Address
+
+  ;; 1. Construct & serialize nested struct
+  $define! alice (make-User 42 "Alice \"Opus\"" 98.5 true (list "lisp" "aot" "vau") (make-Address "Tokyo" 1000001))
+  $define! js (User->json alice)
+  displayln! (string-append "Serialized JSON:\n  " js)
+
+  ;; 2. Deserialize back into strongly-structured User & verify fields
+  $define! alice2 (json->User js)
+  displayln! (string-append "Round-trip User: id=" (show (User-id alice2)) " name=" (User-name alice2) " score=" (show (User-score alice2)) " active=" (show (User-active alice2)) " city=" (Address-city (User-address alice2)) " zip=" (show (Address-zip (User-address alice2))) " tags=" (string-join "," (User-tags alice2)))
+
+  ;; 3. Benchmark: 10,000 round-trips (serialize + parse + deserialize)
+  $define! raw-n (getenv! "SERDE_N")
+  $define! n ($if raw-n (string->int raw-n) 10000)
+  $define! t0 (now-ms!)
+  $define! total-id
+    $loop go ((i 0) (acc 0))
+      $if (= i n)
+        id acc
+        $let* ((s (User->json alice)) (u (json->User s)))
+          go (+ i 1) (+ acc (User-id u))
+  $define! t1 (now-ms!)
+  displayln! (string-append "Benchmark (" (show n) " round-trips): " (show (- t1 t0)) "ms (check=" (show total-id) ")")
