@@ -11,6 +11,7 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
 import Data.Text (Text)
+import qualified Data.Text as T
 import Eval (apply, eval, lookupEnvIO, runEval, tryMacroExpand)
 import SExpr
   ( BinOp (..),
@@ -20,6 +21,8 @@ import SExpr
     ParamSpec (..),
     SExpr (..),
     Sym (..),
+    envFrame,
+    frameLookup,
     mkSym,
   )
 
@@ -172,7 +175,7 @@ peExpr _ _ env locals _ sym@(SSym (Sym sid _)) =
     Just pv@(StaticSym _ _) -> pure pv
     Just pv@(StaticLambda _ _ _ _ _) -> pure pv
     Just pv@(StaticEnv _ _ _) -> pure pv
-    Just (Dynamic _) -> pure (Dynamic sym)
+    Just (Dynamic d) -> pure (Dynamic (case d of SSym (Sym _ "_") -> sym; _ -> d))
     Nothing -> do
       mVal <- lookupEnvIO sid env
       case mVal of
@@ -268,7 +271,7 @@ peCallResidual fuelRef muts env locals depth headExpr argsExpr =
     Nothing -> pure (Dynamic (SPair headExpr argsExpr))
     Just argList -> do
       peArgs <- mapM (peExpr fuelRef muts env locals (depth + 1)) argList
-      argAsts <- mapM reifyIO peArgs
+      argAsts <- mapM (reifyPE fuelRef (depth + 1)) peArgs
       pure $ Dynamic (SPair headExpr (listToSExpr argAsts))
 
 peDispatch ::
@@ -500,8 +503,48 @@ peAppCall fuelRef muts env locals depth headExpr cloEnv paramIds body argsExpr =
                 asts <- mapM reifyIO peArgs
                 pure $ Dynamic (SPair headExpr (listToSExpr asts))
           Nothing -> do
-            asts <- mapM reifyIO peArgs
-            pure $ Dynamic (SPair headExpr (listToSExpr asts))
+            asts <- mapM (reifyPE fuelRef (depth + 1)) peArgs
+            shouldLift <- case headExpr of
+              SSym (Sym sid _)
+                | depth < 24 -> case cloEnv of
+                    EnvChild _ _ -> do
+                      fd <- readIORef (envFrame cloEnv)
+                      pure $ case frameLookup sid fd of
+                        Just _ -> True
+                        Nothing -> False
+                    _ -> pure False
+                | otherwise -> pure False
+              _ | depth < 24 -> pure True
+              _ -> pure False
+            if shouldLift
+              then do
+                lamAst <- peSpecializeClosure fuelRef depth cloEnv paramIds body
+                pure $ Dynamic (SPair lamAst (listToSExpr asts))
+              else pure $ Dynamic (SPair headExpr (listToSExpr asts))
+
+-- | General closure lifting/specialization: turns any Static OpApp closure
+-- (whether from $import/$export, an OOP env, or a closure factory) into a
+-- self-contained residual $lambda AST with all captured static values folded!
+peSpecializeClosure :: FuelRef -> Int -> Env -> [Int] -> SExpr -> IO SExpr
+peSpecializeClosure fuelRef depth cloEnv paramIds body = do
+  let paramSyms = [mkSym (T.pack ("__p" ++ show i ++ "_" ++ show depth)) | i <- [0 .. length paramIds - 1]]
+      dynLocals = IntMap.fromList (zip paramIds (map Dynamic paramSyms))
+  bodyRes <- peExpr fuelRef IntSet.empty cloEnv dynLocals (depth + 1) body
+  bodyAst <- reifyPE fuelRef (depth + 1) bodyRes
+  pure $ listToSExpr [mkSym "$lambda", listToSExpr paramSyms, bodyAst]
+
+reifyPE :: FuelRef -> Int -> PEVal -> IO SExpr
+reifyPE fuelRef depth (Static (SOp (OpApp0 cloEnv body _))) | depth < 24 =
+  peSpecializeClosure fuelRef depth cloEnv [] body
+reifyPE fuelRef depth (Static (SOp (OpApp1 cloEnv s1 body _))) | depth < 24 =
+  peSpecializeClosure fuelRef depth cloEnv [s1] body
+reifyPE fuelRef depth (Static (SOp (OpApp2 cloEnv s1 s2 body _))) | depth < 24 =
+  peSpecializeClosure fuelRef depth cloEnv [s1, s2] body
+reifyPE fuelRef depth (Static (SOp (OpApp3 cloEnv s1 s2 s3 body _))) | depth < 24 =
+  peSpecializeClosure fuelRef depth cloEnv [s1, s2, s3] body
+reifyPE fuelRef depth (Static (SOp (OpAppN cloEnv sids _ body _))) | depth < 24 =
+  peSpecializeClosure fuelRef depth cloEnv sids body
+reifyPE _ _ other = reifyIO other
 
 -- | Symbolically trace an immutable local $lambda defined in the same $begin block!
 peLocalLambdaCall ::
