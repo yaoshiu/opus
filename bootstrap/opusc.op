@@ -5,6 +5,7 @@
   ($raw-import! bootstrap/opusc/parser.op)
   ($raw-import! bootstrap/opusc/peval.op)
   ($raw-import! bootstrap/opusc/codegen.op)
+  ($raw-import! bootstrap/opusc/unbox.op)
   ($raw-import! bootstrap/opusc/lift.op)
 
   ;; ============================================================
