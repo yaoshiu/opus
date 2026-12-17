@@ -25,34 +25,26 @@
       (string->sym (string-append "__pe_" (show n)))))
 
   ($defn! pe-mk-env (parent)
-    (@ 'senv (ref! ()) parent ($if (null? parent) false (pe-env-isolated? parent))))
+    (@ 'senv (dict!) parent ($if (null? parent) false (pe-env-isolated? parent))))
 
   ($defn! pe-mk-nonisolated-env (parent)
-    (@ 'senv (ref! ()) parent false))
+    (@ 'senv (dict!) parent false))
 
   ($defn! pe-mk-isolated-env (parent)
-    (@ 'senv (ref! ()) parent true))
+    (@ 'senv (dict!) parent true))
 
   ($defn! pe-env-isolated? (senv)
     ($if (null? senv) false (cadr (cdr (cdr senv)))))
 
   ($defn! pe-env-def! (senv sym val)
-    ($let ((box (cadr senv)))
-      (ref-set! box (cons (cons sym val) (deref! box)))))
-
-  ($defn! pe-alist-find (s xs)
-    ($if (null? xs)
-         false
-         ($if (= s (car (car xs)))
-              (car xs)
-              (pe-alist-find s (cdr xs)))))
+    (dict-set! (cadr senv) sym val))
 
   ($defn! pe-env-get (senv sym)
     ($if (null? senv)
          false
-         ($let ((hit (pe-alist-find sym (deref! (cadr senv)))))
-           ($if hit
-                (cdr hit)
+         ($let ((tbl (cadr senv)))
+           ($if (dict-has?! tbl sym)
+                (dict-get! tbl sym)
                 (pe-env-get (caddr senv) sym)))))
 
   ;; First-class compile-time objects live directly inside '(static . val)
@@ -631,14 +623,14 @@
     ($comptime! (car (parse-expr (read-file! "core/data/prelude.op")))))
 
   ($define! pe-prelude-skip-syms
-    '($quote env raw-root! list @ $lambda car cdr null? unwrap $let child *module-cache* root
+    '($quote env raw-root! list @ $lambda car cdr cadr null? unwrap $let child *module-cache* root
       not <= neg newline! displayln! pmap != > >= abs min max mod even? odd? caddr nth
       length reverse append range filter foldl foldr any? all? zip take drop member?
       string-join with-lock! pfor-each!))
 
   ($define! pe-genesis-prims
     '($if $let $begin $define! $lambda $vau $quote $raw-import! wrap env
-      cons car cdr null? pair? = spawn!))
+      cons car cdr cadr null? pair? = spawn!))
 
   ($defn! pe-seed-prims! (senv syms)
     ($when (pair? syms)
