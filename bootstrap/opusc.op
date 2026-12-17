@@ -56,6 +56,8 @@
                     "\n"
                     (join-chunks (deref! fn-defs))
                     "int main(int argc, char **argv) {\n"
+                    "  volatile char _opus_stack_anchor = 0;\n"
+                    "  rt_set_stack_base((void *)&_opus_stack_anchor);\n"
                     "  Env *_env = rt_init(argc, argv);\n"
                     (join-chunks (deref! const-inits))
                     "  (void)(" main-expr-c ");\n"

@@ -612,6 +612,7 @@
           (string-starts-with? rt_str_starts_with 2)
           (string-split rt_str_split 2)
           (string-join rt_str_join 2)
+          (call/cc rt_callcc 1)
           (string-append rt_str_append2 2)
           (vec! rt_vec_new 2)
           (vec-get! rt_vec_get 2)

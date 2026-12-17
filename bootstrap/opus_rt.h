@@ -11,6 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <signal.h>
+#include <setjmp.h>
 #include <pthread.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
@@ -54,7 +55,8 @@ typedef enum {
     T_CHAN,
     T_MVAR,
     T_ENV,
-    T_VAU
+    T_VAU,
+    T_CONT
 } ValTag;
 
 typedef struct Val Val;
@@ -69,6 +71,7 @@ typedef struct ThreadBox ThreadBox;
 typedef struct ChanBox ChanBox;
 typedef struct MVarBox MVarBox;
 typedef struct VauBox VauBox;
+typedef struct ContBox ContBox;
 typedef struct BigBox BigBox;
 typedef struct TextBox TextBox;
 
@@ -92,6 +95,7 @@ struct Val {
         MVarBox *mvar;
         Env *env;
         VauBox *vau;
+        ContBox *cont;
     } as;
 };
 
@@ -103,6 +107,13 @@ struct Env { Env *parent; Binding *head; pthread_mutex_t mu; };
 typedef Val (*OpusFn)(Env *env, Val args);
 struct Closure { OpusFn fn; Env *env; };
 struct RefBox { Val val; };
+struct ContBox {
+    jmp_buf jb;
+    void *stack_lo;
+    size_t stack_len;
+    void *stack_copy;
+    pthread_t owner;
+};
 struct VecBox { size_t len; Val *data; };
 
 typedef struct DictEntry {
@@ -413,9 +424,88 @@ static Val rt_thread_join(ThreadBox *tb) {
     return r;
 }
 
+/* ============================================================
+ * First-class multi-shot continuations (call/cc) via C stack copying
+ * Zero overhead for code that does not invoke call/cc!
+ * ============================================================ */
+static _Thread_local void *rt_stack_base = NULL;
+static _Thread_local Val rt_cc_val;
+static _Thread_local ContBox *rt_cc_target = NULL;
+
+static void rt_set_stack_base(void *p) {
+    rt_stack_base = p;
+}
+
+#if defined(__clang__)
+#define RT_CC_NOOPT __attribute__((noinline, optnone))
+#else
+#define RT_CC_NOOPT __attribute__((noinline, optimize("O0")))
+#endif
+
+RT_CC_NOOPT
+static void rt_cont_restore_trampoline(void) {
+    volatile char pad[4096];
+    pad[0] = 0;
+    ContBox *target = rt_cc_target;
+    /* Ensure our current stack frame (and memcpy's frame) sit strictly below target->stack_lo */
+    if ((char *)&pad[0] >= (char *)target->stack_lo - 1024) {
+        rt_cont_restore_trampoline();
+    }
+    memcpy(target->stack_lo, target->stack_copy, target->stack_len);
+    longjmp(target->jb, 1);
+}
+
+RT_CC_NOOPT
+static Val rt_cont_invoke(ContBox *cb, Val val) {
+    if (!pthread_equal(cb->owner, pthread_self())) {
+        rt_die("call/cc: cannot invoke continuation from a different thread");
+    }
+    rt_cc_val = val;
+    rt_cc_target = cb;
+    rt_cont_restore_trampoline();
+    return v_nil(); /* unreachable */
+}
+
+RT_CC_NOOPT
+static Val rt_callcc(Val fn) {
+    volatile char sp_marker = 0;
+    if (!rt_stack_base) {
+        rt_die("call/cc: stack base not initialized");
+    }
+    ContBox *cb = (ContBox *)RT_ALLOC(sizeof(ContBox));
+    cb->owner = pthread_self();
+    char *hi = (char *)rt_stack_base;
+    char *lo = (char *)&sp_marker - 256;
+    if (hi <= lo) {
+        rt_die("call/cc: unexpected stack growth direction");
+    }
+    size_t len = (size_t)(hi - lo);
+    cb->stack_lo = lo;
+    cb->stack_len = len;
+    cb->stack_copy = RT_ALLOC(len);
+    if (setjmp(cb->jb) == 0) {
+        memcpy(cb->stack_copy, cb->stack_lo, cb->stack_len);
+        Val k;
+        k.tag = T_CONT;
+        k.as.cont = cb;
+        return rt_call(fn, v_cons(k, v_nil()));
+    } else {
+        return rt_cc_val;
+    }
+}
+
+static Val p_callcc(Env *e, Val a) {
+    (void)e;
+    return rt_callcc(v_car(a));
+}
+
 static Val rt_call(Val fn, Val args) {
     if (fn.tag == T_CLOSURE) {
         return fn.as.clos->fn(fn.as.clos->env, args);
+    }
+    if (fn.tag == T_CONT) {
+        Val arg = (args.tag == T_PAIR) ? args.as.pair->head : v_nil();
+        return rt_cont_invoke(fn.as.cont, arg);
     }
     if (fn.tag == T_THREAD) {
         if (args.tag != T_NIL) rt_die("thread future expects 0 arguments");
@@ -460,7 +550,7 @@ static Val rt_eval(Env *env, Val expr) {
     switch (expr.tag) {
         case T_NIL: case T_INT: case T_BIGINT: case T_FLOAT: case T_BOOL: case T_CHAR: case T_TEXT:
         case T_CLOSURE: case T_REF: case T_VEC: case T_DICT:
-        case T_THREAD: case T_CHAN: case T_MVAR: case T_ENV: case T_VAU:
+        case T_THREAD: case T_CHAN: case T_MVAR: case T_ENV: case T_VAU: case T_CONT:
             return expr;
         case T_SYM:
             return rt_env_get(env, expr.as.sym);
@@ -535,6 +625,7 @@ static int v_eq(Val a, Val b) {
         case T_REF: return a.as.ref == b.as.ref;
         case T_VEC: return a.as.vec == b.as.vec;
         case T_DICT: return a.as.dict == b.as.dict;
+        case T_CONT: return a.as.cont == b.as.cont;
         case T_PAIR: return v_eq(a.as.pair->head, b.as.pair->head) && v_eq(a.as.pair->tail, b.as.pair->tail);
         default: return 0;
     }
@@ -743,6 +834,7 @@ static void v_render(StrBuf *sb, Val v) {
         case T_SYM: sb_puts(sb, v.as.sym); break;
         case T_TEXT: sb_puts(sb, v.as.txt->data); break;
         case T_CLOSURE: case T_VAU: sb_puts(sb, "#<operative>"); break;
+        case T_CONT: sb_puts(sb, "#<continuation>"); break;
         case T_ENV: sb_puts(sb, "#<env>"); break;
         case T_REF: sb_puts(sb, "#<ref>"); break;
         case T_VEC: sb_puts(sb, "#<vec>"); break;
@@ -1740,6 +1832,8 @@ typedef struct {
 } SpawnArg;
 
 static void *rt_spawn_trampoline(void *p) {
+    volatile char _opus_stack_anchor = 0;
+    rt_set_stack_base((void *)&_opus_stack_anchor);
     SpawnArg *sa = (SpawnArg *)p;
     Val fn = sa->fn;
     ThreadBox *tb = sa->tb;
@@ -2252,6 +2346,7 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "else", v_bool(1));
     rt_env_define(g, "wrap", v_clos(p_wrap, g));
     rt_env_define(g, "child", v_clos(p_child, g));
+    rt_env_define(g, "call/cc", v_clos(p_callcc, g));
     rt_env_define(g, "+", v_clos(p_add, g));
     rt_env_define(g, "-", v_clos(p_sub, g));
     rt_env_define(g, "*", v_clos(p_mul, g));
