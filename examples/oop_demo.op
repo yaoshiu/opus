@@ -1,0 +1,63 @@
+;; Prototype-based OOP demo built purely on Opus first-class environments!
+;; Demonstrates: classes, constructors, mutable fields, 3-level inheritance,
+;; polymorphic self dispatch, multi-level $super, is-a?, and runtime monkey-patching.
+
+($begin
+  ;; Base class: Animal
+  ($define! Animal
+    ($class ()
+      ($defn! init (self name energy)
+        ($def-attr! self name name)
+        ($def-attr! self energy energy))
+
+      ($defn! speak (self)
+        (string-append (self 'name) " makes a sound"))
+
+      ;; Calls ($-> self speak) -> dynamically dispatches to the most derived subclass!
+      ($defn! intro (self)
+        (string-append "Hi! " ($-> self speak) " (energy=" (show (self 'energy)) ")"))
+
+      ($defn! eat! (self food)
+        ($set-attr! self energy (+ (self 'energy) food))
+        (self 'energy))))
+
+  ;; Subclass: Dog extends Animal
+  ($define! Dog
+    ($class Animal
+      ($defn! init (self name breed)
+        ($super self init name 100)
+        ($def-attr! self breed breed))
+
+      ($defn! speak (self)
+        (string-append (self 'name) " the " (self 'breed) " says Woof!"))))
+
+  ;; 3rd-level subclass: GuideDog extends Dog
+  ($define! GuideDog
+    ($class Dog
+      ($defn! speak (self)
+        (string-append ($super self speak) " [on duty]"))))
+
+  ($define! a (new! Animal "Mimi" 50))
+  ($define! d (new! Dog "Rex" "Corgi"))
+  ($define! g (new! GuideDog "Buddy" "Labrador"))
+
+  (displayln! ($-> a intro))
+  (displayln! ($-> d intro))
+  (displayln! ($-> g intro))
+
+  ;; Mutable instance state
+  ($-> d eat! 25)
+  (displayln! (string-append "After eating: " ($-> d intro)))
+
+  ;; Runtime type hierarchy checks
+  (displayln! (list 'is-a?
+                    (is-a? g GuideDog)
+                    (is-a? g Dog)
+                    (is-a? g Animal)
+                    (is-a? a Dog)))
+
+  ;; Live monkey-patching: add a method to Animal at runtime!
+  ;; Existing Dog and GuideDog instances inherit it immediately via prototype chain!
+  (Animal '($defn! shout (self)
+             (string-append ">>> " ($-> self speak) " <<<")))
+  (displayln! ($-> g shout)))

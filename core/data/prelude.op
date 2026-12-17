@@ -290,6 +290,63 @@
                (pmap func lst)
                ())))
 
+  ;; Prototype-based OOP built purely on first-class environments
+
+  ($define! $def-attr!
+    ($vau (obj name val) env
+          ((env obj) (@ $define! name (@ $quote (env val))))))
+
+  ($define! $set-attr!
+    ($vau (obj name val) env
+          ((env obj) (@ $set! name (@ $quote (env val))))))
+
+  ($define! $class
+    ($vau (parent . body) env
+          ($let* ((sup ($if (null? parent) false (env parent)))
+                  (cls (child ($if sup sup env))))
+            ($begin
+              (cls (@ $define! 'super sup))
+              (cls (@ $define! '__id__ (ref! ())))
+              ($unless sup
+                (cls '($define! init ($lambda (_ . _) ()))))
+              (for-each! ($lambda (expr) (cls expr)) body)
+              cls))))
+
+  ($define! new!
+    (wrap
+      ($vau (cls . args) _
+            ($let ((obj (child cls)))
+              ($begin
+                (obj (@ $define! '__class__ cls))
+                (obj (cons (obj 'init)
+                           (cons (@ $quote obj)
+                                 (map ($lambda (a) (@ $quote a)) args))))
+                obj)))))
+
+  ($define! $->
+    ($vau (obj method . args) env
+          ($let ((o (env obj)))
+            (env (cons (o method) (cons (@ $quote o) args))))))
+
+  ($define! $super
+    ($vau (self method . args) env
+          ($let ((s (env self))
+                 (sup (env 'super)))
+            (env (cons (sup method) (cons (@ $quote s) args))))))
+
+  ($define! is-a?
+    ($lambda (obj cls)
+             (($lambda ()
+                ($begin
+                  ($define! target (cls '__id__))
+                  ($define! walk
+                    ($lambda (c)
+                      ($cond
+                        ((= c false) false)
+                        ((= (c '__id__) target) true)
+                        (true (walk (c 'super))))))
+                  (walk (obj '__class__)))))))
+
   ($define! root (child raw-root!))
 
   root)
