@@ -444,6 +444,7 @@ static Val rt_apply_dyn(Env *caller_env, Val fn, Val raw_args) {
 }
 
 /* Mini dynamic Kernel evaluator fallback for residual dynamic $vau / first-class env */
+static Val p_wrap(Env *e, Val a);
 static Val rt_eval(Env *env, Val expr) {
     switch (expr.tag) {
         case T_NIL: case T_INT: case T_BIGINT: case T_FLOAT: case T_BOOL: case T_CHAR: case T_TEXT:
@@ -484,6 +485,10 @@ static Val rt_eval(Env *env, Val expr) {
                 }
                 if (strcmp(s, "$vau") == 0) {
                     return v_vau(env, v_car(args), v_car(v_cdr(args)), v_car(v_cdr(v_cdr(args))));
+                }
+                if (strcmp(s, "$lambda") == 0) {
+                    Val op = v_vau(env, v_car(args), v_sym("_"), v_car(v_cdr(args)));
+                    return p_wrap(env, v_cons(op, v_nil()));
                 }
                 if (strcmp(s, "env") == 0 && args.tag == T_NIL) {
                     return v_env(env);
@@ -1888,6 +1893,26 @@ static Val p_cli_args(Env *e, Val a) {
 
 static Val p_exit(Env *e, Val a) { (void)e; exit((int)v_car(a).as.i); return v_nil(); }
 
+static Val p_read_line(Env *e, Val a) {
+    (void)e; (void)a;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&line, &cap, stdin);
+    if (n < 0) { free(line); return v_bool(0); }
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+    Val r = v_str(line);
+    free(line);
+    return r;
+}
+
+static Val p_remove_file(Env *e, Val a) {
+    (void)e;
+    char *path = v_to_cstr(v_car(a));
+    (void)remove(path);
+    free(path);
+    return v_nil();
+}
+
 static Val p_now_ms(Env *e, Val a) {
     (void)e; (void)a;
     struct timespec ts;
@@ -1912,6 +1937,7 @@ static Env *rt_init(int argc, char **argv) {
     Env *g = rt_env_new(NULL);
     rt_env_define(g, "true", v_bool(1));
     rt_env_define(g, "false", v_bool(0));
+    rt_env_define(g, "else", v_bool(1));
     rt_env_define(g, "wrap", v_clos(p_wrap, g));
     rt_env_define(g, "child", v_clos(p_child, g));
     rt_env_define(g, "+", v_clos(p_add, g));
@@ -2034,6 +2060,8 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "getenv!", v_clos(p_getenv, g));
     rt_env_define(g, "read-file!", v_clos(p_read_file, g));
     rt_env_define(g, "write-file!", v_clos(p_write_file, g));
+    rt_env_define(g, "remove-file!", v_clos(p_remove_file, g));
+    rt_env_define(g, "read-line!", v_clos(p_read_line, g));
     rt_env_define(g, "exec!", v_clos(p_exec, g));
     rt_env_define(g, "cli-args!", v_clos(p_cli_args, g));
     rt_env_define(g, "exit!", v_clos(p_exit, g));

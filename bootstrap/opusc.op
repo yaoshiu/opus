@@ -132,6 +132,521 @@
                          (cons (string->sym tok) rem))))))))))
 
   ;; ============================================================
+  ;; 2b. Strict Indentation Preprocessor (.opi / ;!indent)
+  ;; ============================================================
+
+  ($defn! split-lines-go (cs cur acc)
+    ($if (null? cs)
+         (reverse (cons (reverse cur) acc))
+         ($let ((c (car cs))
+                (rest (cdr cs)))
+           ($cond
+             ((= (char->int c) 10) (split-lines-go rest () (cons (reverse cur) acc)))
+             ((= (char->int c) 13) (split-lines-go rest cur acc))
+             (true (split-lines-go rest (cons c cur) acc))))))
+
+  ($defn! strip-line-comment (cs in-str esc)
+    ($if (null? cs)
+         ()
+         ($let ((c (car cs))
+                (rest (cdr cs)))
+           ($if in-str
+                ($cond
+                  (esc (cons c (strip-line-comment rest true false)))
+                  ((= c #\\) (cons c (strip-line-comment rest true true)))
+                  ((= c #") (cons c (strip-line-comment rest false false)))
+                  (true (cons c (strip-line-comment rest true false))))
+                ($cond
+                  (($and (= c ##) (pair? rest))
+                   ($if ($and (= (car rest) #\\) (pair? (cdr rest)))
+                        (cons c (cons (car rest) (cons (cadr rest) (strip-line-comment (cdr (cdr rest)) false false))))
+                        (cons c (cons (car rest) (strip-line-comment (cdr rest) false false)))))
+                  ((= c #") (cons c (strip-line-comment rest true false)))
+                  ((= c #;) ())
+                  (true (cons c (strip-line-comment rest false false))))))))
+
+  ($defn! count-spaces (cs n)
+    ($if ($and (pair? cs) (= (char->int (car cs)) 32))
+         (count-spaces (cdr cs) (+ n 1))
+         (cons n cs)))
+
+  ($defn! drop-leading-ws (cs)
+    ($if ($and (pair? cs) (is-ws? (car cs)))
+         (drop-leading-ws (cdr cs))
+         cs))
+
+  ($defn! trim-end (cs)
+    (reverse (drop-leading-ws (reverse cs))))
+
+  ($defn! repeat-char (n c acc)
+    ($if (<= n 0) acc (repeat-char (- n 1) c (cons c acc))))
+
+  ($defn! span-ge (ind stack n)
+    ($if ($and (pair? stack) (>= (car stack) ind))
+         (span-ge ind (cdr stack) (+ n 1))
+         (cons n stack)))
+
+  ($defn! collect-indent-lines (lines acc)
+    ($if (null? lines)
+         (reverse acc)
+         ($let* ((nc (strip-line-comment (car lines) false false))
+                 (sp (count-spaces nc 0))
+                 (ind (car sp))
+                 (body (trim-end (cdr sp))))
+           ($if (null? body)
+                (collect-indent-lines (cdr lines) acc)
+                (collect-indent-lines (cdr lines) (cons (cons ind body) acc))))))
+
+  ($defn! join-lines-rev (rev-lines acc)
+    ($if (null? rev-lines)
+         acc
+         (join-lines-rev (cdr rev-lines) (append (car rev-lines) (cons #\n acc)))))
+
+  ($defn! indent-go (stack acc lines)
+    ($if (null? lines)
+         ($if (null? acc)
+              ""
+              ($let ((closes (repeat-char (length stack) #) ())))
+                (join-lines-rev (cons (append (car acc) closes) (cdr acc)) ())))
+         ($let* ((item (car lines))
+                 (ind (car item))
+                 (body (cdr item))
+                 (sp (span-ge ind stack 0))
+                 (n-close (car sp))
+                 (stack2 (cdr sp))
+                 (closes (repeat-char n-close #) ()))
+                 (line (append (repeat-char ind #\w ()) (cons #( body)))
+                 (acc2 ($if (null? acc)
+                            (list line)
+                            (cons line (cons (append (car acc) closes) (cdr acc))))))
+           (indent-go (cons ind stack2) acc2 (cdr lines)))))
+
+  ($defn! preprocess-indent (src)
+    (indent-go () () (collect-indent-lines (split-lines-go src () ()) ())))
+
+  ($defn! list-prefix? (pre xs)
+    ($if (null? pre)
+         true
+         ($if ($and (pair? xs) (= (car pre) (car xs)))
+              (list-prefix? (cdr pre) (cdr xs))
+              false)))
+
+  ($defn! str-ends-with? (suf s)
+    (list-prefix? (reverse suf) (reverse s)))
+
+  ($defn! first-line-trim (src)
+    (trim-end (drop-leading-ws (car (split-lines-go src () ())))))
+
+  ($defn! maybe-indent (path src)
+    ($if ($or (str-ends-with? ".opi" path) (= (first-line-trim src) ";!indent"))
+         (preprocess-indent src)
+         src))
+
+  ;; ============================================================
+  ;; 2c. Compile-Time Tag-Based Partial Evaluator (peval)
+  ;; ============================================================
+  ;; Tagged values:
+  ;;   '(static . val)          -- pure compile-time constant
+  ;;   '(vau def-env p ep body) -- compile-time operative ($vau)
+  ;;   '(env . senv)            -- compile-time first-class environment
+  ;;   '(dyn . ast)             -- residual runtime expression (IO / dynamic)
+
+  ($defn! pe-mk-env (parent)
+    (list 'senv (ref! ()) parent))
+
+  ($defn! pe-env-def! (senv sym val)
+    ($let ((box (cadr senv)))
+      (ref-set! box (cons (cons sym val) (deref! box)))))
+
+  ($defn! pe-alist-find (s xs)
+    ($if (null? xs)
+         false
+         ($if (= s (car (car xs)))
+              (car xs)
+              (pe-alist-find s (cdr xs)))))
+
+  ($defn! pe-env-get (senv sym)
+    ($if (null? senv)
+         false
+         ($let ((hit (pe-alist-find sym (deref! (cadr senv)))))
+           ($if hit
+                (cdr hit)
+                (pe-env-get (caddr senv) sym)))))
+
+  ($defn! pe-bind-ptree! (senv ptree val)
+    ($cond
+      ((null? ptree) true)
+      ((= ptree '_) true)
+      ((sym? ptree)
+       ($begin (pe-env-def! senv ptree (cons 'param val)) true))
+      (($and (pair? ptree) (pair? val))
+       ($and (pe-bind-ptree! senv (car ptree) (car val))
+             (pe-bind-ptree! senv (cdr ptree) (cdr val))))
+      (true false)))
+
+  ($defn! pe-bind-dyn-ptree! (senv ptree)
+    ($cond
+      ((null? ptree) ())
+      ((= ptree '_) ())
+      ((sym? ptree) (pe-env-def! senv ptree (cons 'dyn ptree)))
+      ((pair? ptree)
+       ($begin
+         (pe-bind-dyn-ptree! senv (car ptree))
+         (pe-bind-dyn-ptree! senv (cdr ptree))))
+      (true ())))
+
+  ($defn! pe-val->ast (v)
+    ($cond
+      ((null? v) ())
+      ((int? v) v)
+      ((float? v) v)
+      ((bool? v) ($if v 'true 'false))
+      ((char? v) v)
+      (true (list '$quote v))))
+
+  ($defn! pe-res->ast (r)
+    ($let ((tag (car r)))
+      ($cond
+        ((= tag 'static) (pe-val->ast (cdr r)))
+        ((= tag 'dyn) (cdr r))
+        ((= tag 'env) '(env))
+        ((= tag 'vau)
+         ($let ((info (cdr r)))
+           (list '$vau (cadr info) (caddr info) (cadr (cdr (cdr info))))))
+        (true ()))))
+
+  ($defn! pe-truthy? (v)
+    ($cond
+      ((bool? v) v)
+      ((null? v) false)
+      (true true)))
+
+  ($defn! pe-strip-cond-bool (e)
+    ($if ($and (pair? e) (= (car e) '$if))
+         ($let ((args (cdr e)))
+           ($if ($and (pair? args) ($and (pair? (cdr args)) (pair? (cdr (cdr args)))))
+                ($let ((c (car args))
+                       (t (cadr args))
+                       (f (caddr args)))
+                  ($if ($and ($or (= t 'true) (= t true)) ($or (= f 'false) (= f false)))
+                       (pe-strip-cond-bool c)
+                       e))
+                e))
+         e))
+
+  ($defn! pe-all-static? (rs)
+    ($if (null? rs)
+         true
+         ($if (= (car (car rs)) 'static)
+              (pe-all-static? (cdr rs))
+              false)))
+
+  ($defn! pe-num? (v)
+    ($or (int? v) (float? v)))
+
+  ($defn! pe-all-num? (vs)
+    ($if (null? vs) true ($and (pe-num? (car vs)) (pe-all-num? (cdr vs)))))
+
+  ($defn! pe-all-str? (vs)
+    ($if (null? vs) true ($and (is-char-list? (car vs)) (pe-all-str? (cdr vs)))))
+
+  ($defn! pe-str-append-list (vs)
+    ($if (null? vs)
+         ""
+         (string-append (car vs) (pe-str-append-list (cdr vs)))))
+
+  ($defn! pe-add-list (vs acc)
+    ($if (null? vs) acc (pe-add-list (cdr vs) (+ acc (car vs)))))
+
+  ($defn! pe-mul-list (vs acc)
+    ($if (null? vs) acc (pe-mul-list (cdr vs) (* acc (car vs)))))
+
+  ($defn! pe-apply-pure (s vals)
+    ($let ((n (length vals)))
+      ($cond
+        (($and (= s '+) (pe-all-num? vals)) (cons 'static (pe-add-list vals 0)))
+        (($and (= s '*) (pe-all-num? vals)) (cons 'static (pe-mul-list vals 1)))
+        (($and (= s '-) ($and (= n 2) (pe-all-num? vals))) (cons 'static (- (car vals) (cadr vals))))
+        (($and (= s '/) ($and (= n 2) ($and (pe-all-num? vals) (!= (cadr vals) 0)))) (cons 'static (/ (car vals) (cadr vals))))
+        (($and (= s 'mod) ($and (= n 2) ($and (int? (car vals)) ($and (int? (cadr vals)) (!= (cadr vals) 0))))) (cons 'static (mod (car vals) (cadr vals))))
+        (($and (= s 'neg) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (neg (car vals))))
+        (($and (= s 'abs) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (abs (car vals))))
+        (($and (= s 'min) ($and (= n 2) (pe-all-num? vals))) (cons 'static (min (car vals) (cadr vals))))
+        (($and (= s 'max) ($and (= n 2) (pe-all-num? vals))) (cons 'static (max (car vals) (cadr vals))))
+        (($and (= s 'even?) ($and (= n 1) (int? (car vals)))) (cons 'static (even? (car vals))))
+        (($and (= s 'odd?) ($and (= n 1) (int? (car vals)))) (cons 'static (odd? (car vals))))
+        (($and (= s '=) (= n 2)) (cons 'static (= (car vals) (cadr vals))))
+        (($and (= s '!=) (= n 2)) (cons 'static (!= (car vals) (cadr vals))))
+        (($and (= s '<) ($and (= n 2) (pe-all-num? vals))) (cons 'static (< (car vals) (cadr vals))))
+        (($and (= s '<=) ($and (= n 2) (pe-all-num? vals))) (cons 'static (<= (car vals) (cadr vals))))
+        (($and (= s '>) ($and (= n 2) (pe-all-num? vals))) (cons 'static (> (car vals) (cadr vals))))
+        (($and (= s '>=) ($and (= n 2) (pe-all-num? vals))) (cons 'static (>= (car vals) (cadr vals))))
+        (($and (= s 'not) (= n 1)) (cons 'static (not (car vals))))
+        (($and (= s 'id) (= n 1)) (cons 'static (car vals)))
+        (($and (= s 'cons) (= n 2)) (cons 'static (cons (car vals) (cadr vals))))
+        (($and (= s 'car) ($and (= n 1) (pair? (car vals)))) (cons 'static (car (car vals))))
+        (($and (= s 'cdr) ($and (= n 1) (pair? (car vals)))) (cons 'static (cdr (car vals))))
+        (($and (= s 'cadr) ($and (= n 1) ($and (pair? (car vals)) (pair? (cdr (car vals)))))) (cons 'static (cadr (car vals))))
+        (($and (= s 'null?) (= n 1)) (cons 'static (null? (car vals))))
+        ((= s 'list) (cons 'static vals))
+        (($and (= s 'pair?) (= n 1)) (cons 'static (pair? (car vals))))
+        (($and (= s 'sym?) (= n 1)) (cons 'static (sym? (car vals))))
+        (($and (= s 'int?) (= n 1)) (cons 'static (int? (car vals))))
+        (($and (= s 'float?) (= n 1)) (cons 'static (float? (car vals))))
+        (($and (= s 'char?) (= n 1)) (cons 'static (char? (car vals))))
+        (($and (= s 'bool?) (= n 1)) (cons 'static (bool? (car vals))))
+        (($and (= s 'string-append) (pe-all-str? vals)) (cons 'static (pe-str-append-list vals)))
+        (($and (= s 'string-length) ($and (= n 1) (is-char-list? (car vals)))) (cons 'static (string-length (car vals))))
+        (($and (= s 'string-starts-with?) ($and (= n 2) (pe-all-str? vals))) (cons 'static (string-starts-with? (car vals) (cadr vals))))
+        (($and (= s 'string->int) ($and (= n 1) (is-char-list? (car vals)))) (cons 'static (string->int (car vals))))
+        (($and (= s 'string->float) ($and (= n 1) (is-char-list? (car vals)))) (cons 'static (string->float (car vals))))
+        (($and (= s 'int->float) ($and (= n 1) (int? (car vals)))) (cons 'static (int->float (car vals))))
+        (($and (= s 'float->int) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (float->int (car vals))))
+        (($and (= s 'show) (= n 1)) (cons 'static (show (car vals))))
+        (($and (= s 'sqrt) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (sqrt (car vals))))
+        (($and (= s 'sin) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (sin (car vals))))
+        (($and (= s 'cos) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (cos (car vals))))
+        (($and (= s 'floor) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (floor (car vals))))
+        (($and (= s 'ceil) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (ceil (car vals))))
+        (($and (= s 'round) ($and (= n 1) (pe-num? (car vals)))) (cons 'static (round (car vals))))
+        (true false))))
+
+  ($defn! pe-count-defs-go (e tbl)
+    ($if (not (pair? e))
+         ()
+         ($let ((hd (car e))
+                (args (cdr e)))
+           ($begin
+             ($when ($and ($or (= hd '$define!) (= hd '$defn!))
+                          ($and (pair? args) (sym? (car args))))
+               ($let* ((s (car args))
+                       (cur ($if (dict-has?! tbl s) (dict-get! tbl s) 0)))
+                 (dict-set! tbl s (+ cur 1))))
+             (pe-count-defs-go hd tbl)
+             (pe-count-defs-go args tbl)))))
+
+  ($define! pe-def-counts (ref! false))
+
+  ($defn! pe-immutable-sym? (s)
+    ($and (not (sym-in-list? s (deref! mutated-syms)))
+          ($let ((tbl (deref! pe-def-counts)))
+            ($if tbl
+                 (<= ($if (dict-has?! tbl s) (dict-get! tbl s) 0) 1)
+                 false))))
+
+  ($defn! pe-flatten-begin (es acc)
+    ($if (null? es)
+         (reverse acc)
+         ($let ((x (car es)))
+           ($if ($and (pair? x) (= (car x) '$begin))
+                (pe-flatten-begin (cdr es) (append (reverse (cdr x)) acc))
+                (pe-flatten-begin (cdr es) (cons x acc))))))
+
+  ($defn! pe-eval-list (senv es depth)
+    ($if (null? es)
+         ()
+         (cons (pe-eval senv (car es) depth)
+               (pe-eval-list senv (cdr es) depth))))
+
+  ($defn! pe-eval-begin (senv es depth acc)
+    ($if (null? es)
+         ($let ((flat (pe-flatten-begin (reverse acc) ())))
+           ($cond
+             ((null? flat) (cons 'static ()))
+             ((null? (cdr flat)) (cons 'dyn (car flat)))
+             (true (cons 'dyn (cons '$begin flat)))))
+         ($let* ((e (car es))
+                 (rest (cdr es))
+                 (r (pe-eval senv e depth)))
+           ($if (null? rest)
+                ($if ($and (null? acc) (= (car r) 'static))
+                     r
+                     ($let ((flat (pe-flatten-begin (reverse (cons (pe-res->ast r) acc)) ())))
+                       ($if (null? (cdr flat))
+                            (cons 'dyn (car flat))
+                            (cons 'dyn (cons '$begin flat)))))
+                ($if (= (car r) 'static)
+                     (pe-eval-begin senv rest depth acc)
+                     (pe-eval-begin senv rest depth (cons (pe-res->ast r) acc)))))))
+
+  ($defn! pe-eval (senv e depth)
+    ($cond
+      ((> depth 48) (cons 'dyn e))
+      ((null? e) (cons 'static ()))
+      ((int? e) (cons 'static e))
+      ((float? e) (cons 'static e))
+      ((bool? e) (cons 'static e))
+      ((char? e) (cons 'static e))
+      ((sym? e)
+       ($cond
+         ((= e 'true) (cons 'static true))
+         ((= e 'false) (cons 'static false))
+         ((= e 'else) (cons 'static true))
+         (true
+          ($let ((hit (pe-env-get senv e)))
+            ($if hit
+                 ($cond
+                   ((= (car hit) 'param) (cons 'static (cdr hit)))
+                   (($and (= (car hit) 'static) (pe-immutable-sym? e)) hit)
+                   (($or (= (car hit) 'vau) (= (car hit) 'env)) hit)
+                   (true (cons 'dyn e)))
+                 (cons 'dyn e))))))
+      ((pair? e)
+       ($let ((hd (car e))
+              (args (cdr e)))
+         ($cond
+           ((= hd '$quote) (cons 'static (car args)))
+
+           ((= hd '$if)
+            ($let ((cr (pe-eval senv (car args) (+ depth 1))))
+              ($if (= (car cr) 'static)
+                   ($if (pe-truthy? (cdr cr))
+                        (pe-eval senv (cadr args) (+ depth 1))
+                        (pe-eval senv (caddr args) (+ depth 1)))
+                   ($let ((tr (pe-eval senv (cadr args) (+ depth 1)))
+                          (fr (pe-eval senv (caddr args) (+ depth 1))))
+                     (cons 'dyn (list '$if (pe-strip-cond-bool (pe-res->ast cr))
+                                           (pe-res->ast tr)
+                                           (pe-res->ast fr)))))))
+
+           ((= hd '$begin)
+            (pe-eval-begin senv args (+ depth 1) ()))
+
+           ((= hd '$define!)
+            ($let ((lhs (car args))
+                   (rhs (cadr args)))
+              ($cond
+                ((= lhs '_)
+                 ($let ((rr (pe-eval senv rhs (+ depth 1))))
+                   ($if (= (car rr) 'static)
+                        (cons 'static ())
+                        (cons 'dyn (list '$define! '_ (pe-res->ast rr))))))
+                ((sym? lhs)
+                 ($let ((rr (pe-eval senv rhs (+ depth 1))))
+                   ($cond
+                     ((= (car rr) 'vau)
+                      ($begin
+                        (pe-env-def! senv lhs rr)
+                        (cons 'dyn (list '$define! lhs (pe-res->ast rr)))))
+                     (($and (= (car rr) 'static) (pe-immutable-sym? lhs))
+                      ($begin
+                        (pe-env-def! senv lhs rr)
+                        (cons 'dyn (list '$define! lhs (pe-res->ast rr)))))
+                     (true
+                      ($begin
+                        (pe-env-def! senv lhs (cons 'dyn lhs))
+                        (cons 'dyn (list '$define! lhs (pe-res->ast rr))))))))
+                (true
+                 ($let ((rr (pe-eval senv rhs (+ depth 1))))
+                   ($begin
+                     (pe-bind-dyn-ptree! senv lhs)
+                     (cons 'dyn (list '$define! lhs (pe-res->ast rr)))))))))
+
+           ((= hd '$set!)
+            ($let ((rr (pe-eval senv (cadr args) (+ depth 1))))
+              (cons 'dyn (list '$set! (car args) (pe-res->ast rr)))))
+
+           ((= hd '$vau)
+            (cons 'vau (list senv (car args) (cadr args) (caddr args))))
+
+           ((= hd '$lambda)
+            ($let* ((params (car args))
+                    (body (cadr args))
+                    (cenv (pe-mk-env senv)))
+              ($begin
+                (pe-bind-dyn-ptree! cenv params)
+                ($let ((br (pe-eval cenv body (+ depth 1))))
+                  (cons 'dyn (list '$lambda params (pe-res->ast br)))))))
+
+           ((= hd '$defn!)
+            ($let ((name (car args))
+                   (params (cadr args))
+                   (body (wrap-body (cdr (cdr args)))))
+              ($begin
+                (pe-env-def! senv name (cons 'dyn name))
+                ($let ((cenv (pe-mk-env senv)))
+                  ($begin
+                    (pe-bind-dyn-ptree! cenv params)
+                    ($let ((br (pe-eval cenv body (+ depth 1))))
+                      (cons 'dyn (list '$define! name (list '$lambda params (pe-res->ast br))))))))))
+
+           ((= hd '$let)
+            ($let* ((bindings (car args))
+                    (body (cadr args))
+                    (vars (map car bindings))
+                    (vals (map cadr bindings)))
+              (pe-eval senv (cons (list '$lambda vars body) vals) (+ depth 1))))
+
+           ((= hd '$let*)
+            (pe-eval senv (desugar-let* (car args) (cadr args)) (+ depth 1)))
+
+           ((= hd '$cond)
+            (pe-eval senv (desugar-cond args) (+ depth 1)))
+
+           ((= hd '$and)
+            (pe-eval senv (list '$if (car args) (list '$if (cadr args) 'true 'false) 'false) (+ depth 1)))
+
+           ((= hd '$or)
+            (pe-eval senv (list '$if (car args) 'true (list '$if (cadr args) 'true 'false)) (+ depth 1)))
+
+           ((= hd '$when)
+            (pe-eval senv (list '$if (car args) (wrap-body (cdr args)) ()) (+ depth 1)))
+
+           ((= hd '$unless)
+            (pe-eval senv (list '$if (car args) () (wrap-body (cdr args))) (+ depth 1)))
+
+           ((= hd '$async!)
+            (pe-eval senv (list 'spawn! (list '$lambda () (wrap-body args))) (+ depth 1)))
+
+           (($and (= hd 'env) (null? args))
+            (cons 'dyn e))
+
+           (true
+            ($let ((hr (pe-eval senv hd (+ depth 1))))
+              ($cond
+                ;; Static compile-time $vau expansion!
+                ((= (car hr) 'vau)
+                 ($let* ((info (cdr hr))
+                         (def-env (car info))
+                         (params (cadr info))
+                         (eparam (caddr info))
+                         (body (cadr (cdr (cdr info))))
+                         (cenv (pe-mk-env def-env)))
+                   ($if (pe-bind-ptree! cenv params args)
+                        ($begin
+                          ($when ($and (sym? eparam) (!= eparam '_))
+                            (pe-env-def! cenv eparam (cons 'env senv)))
+                          (pe-eval cenv body (+ depth 1)))
+                        (cons 'dyn (cons hd args)))))
+
+                ;; First-class static environment evaluation: (e expr)
+                (($and (= (car hr) 'env) (= (length args) 1))
+                 ($let ((ar (pe-eval senv (car args) (+ depth 1))))
+                   ($if (= (car ar) 'static)
+                        (pe-eval (cdr hr) (cdr ar) (+ depth 1))
+                        (cons 'dyn (list (pe-res->ast hr) (pe-res->ast ar))))))
+
+                ;; Pure primitive constant folding
+                (true
+                 ($let ((ars (pe-eval-list senv args (+ depth 1))))
+                   ($if ($and (sym? hd)
+                              ($and (not (sym-in-list? hd (deref! redefined-syms)))
+                                    (pe-all-static? ars)))
+                        ($let ((folded (pe-apply-pure hd (map cdr ars))))
+                          ($if folded
+                               folded
+                               (cons 'dyn (cons (pe-res->ast hr) (map pe-res->ast ars)))))
+                        (cons 'dyn (cons (pe-res->ast hr) (map pe-res->ast ars))))))))))))
+      (true (cons 'dyn e))))
+
+  ($defn! peval-program (ast)
+    ($let ((tbl (dict!)))
+      ($begin
+        (pe-count-defs-go ast tbl)
+        (ref-set! pe-def-counts tbl)
+        (pe-res->ast (pe-eval (pe-mk-env ()) ast 0)))))
+
+  ;; ============================================================
   ;; 3. C String Escaping & Datum Codegen
   ;; ============================================================
 
@@ -226,7 +741,7 @@
          ()
          ($let ((cl (car clauses))
                 (rest (cdr clauses)))
-           ($if (= (car cl) 'true)
+           ($if ($or (= (car cl) 'true) (= (car cl) 'else))
                 (cadr cl)
                 (list '$if (car cl) (cadr cl) (desugar-cond rest))))))
 
@@ -838,38 +1353,127 @@
       (true "v_nil()")))
 
   ;; ============================================================
-  ;; 5. Driver: Compile <in.op> -> <out>.c -> <out> native ELF
+  ;; 5. Standalone Self-Hosted Driver (build / run / repl / <in> <out>)
   ;; ============================================================
 
-  ($define! args (cli-args!))
-  ($if ($or (null? args) (null? (cdr args)))
+  ($defn! drop-last-n (xs n)
+    (reverse (drop n (reverse xs))))
+
+  ($defn! default-out-path (p)
+    ($cond
+      ((str-ends-with? ".opi" p) (drop-last-n p 4))
+      ((str-ends-with? ".op" p)  (drop-last-n p 3))
+      (true (string-append p ".out"))))
+
+  ($defn! parse-build-flags (xs out keep)
+    ($cond
+      ((null? xs) (list out keep))
+      (($and (= (car xs) "-o") (pair? (cdr xs)))
+       (parse-build-flags (cdr (cdr xs)) (cadr xs) keep))
+      ((= (car xs) "--keep-temps")
+       (parse-build-flags (cdr xs) out true))
+      (true
        ($begin
-         (displayln! "Usage: opusc <input.op> <output-bin>")
-         (exit! 1))
-       ($let* ((in-path (car args))
-               (out-bin (cadr args))
-               (out-c (string-append out-bin ".c"))
-               (src (read-file! in-path))
-               (ast (car (parse-expr src))))
-         ($begin
-           (collect-mutated! ast)
-           ($let* ((main-expr-c (gen-expr-ctx ast true))
-                   (c-code
-                     (string-append
-                       "#include \"opus_rt.h\"\n\n"
-                       (join-chunks (deref! fn-protos))
-                       "\n"
-                       (join-chunks (deref! fn-defs))
-                       "int main(int argc, char **argv) {\n"
-                       "  Env *_env = rt_init(argc, argv);\n"
-                       "  (void)(" main-expr-c ");\n"
-                       "  return 0;\n"
-                       "}\n")))
-             ($begin
-               (write-file! out-c c-code)
-               ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c " -o " out-bin " -lgc -lgmp -lm")))))
-                 ($if (!= rc 0)
-                      ($begin
-                        (displayln! (string-append "clang failed with exit code " (show rc)))
-                        (exit! rc))
-                      (displayln! (string-append "Compiled " in-path " -> " out-bin))))))))))
+         (displayln! (string-append "Unknown build flag: " (car xs)))
+         (exit! 1)))))
+
+  ($defn! compile-file! (in-path out-bin keep-temps)
+    ($let* ((out-c (string-append out-bin ".c"))
+            (raw-src (read-file! in-path))
+            (src (maybe-indent in-path raw-src))
+            (ast0 (car (parse-expr src))))
+      ($begin
+        (collect-mutated! ast0)
+        ($let ((ast (peval-program ast0)))
+          ($begin
+            (ref-set! mutated-syms ())
+            (ref-set! redefined-syms ())
+            (collect-mutated! ast)
+            ($let* ((main-expr-c (gen-expr-ctx ast true))
+                    (c-code
+                      (string-append
+                        "#include \"opus_rt.h\"\n\n"
+                        (join-chunks (deref! fn-protos))
+                        "\n"
+                        (join-chunks (deref! fn-defs))
+                        "int main(int argc, char **argv) {\n"
+                        "  Env *_env = rt_init(argc, argv);\n"
+                        "  (void)(" main-expr-c ");\n"
+                        "  return 0;\n"
+                        "}\n")))
+              ($begin
+                (write-file! out-c c-code)
+                ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c " -o " out-bin " -lgc -lgmp -lm")))))
+                  ($begin
+                    ($unless keep-temps (remove-file! out-c))
+                    ($if (!= rc 0)
+                         ($begin
+                           (displayln! (string-append "clang failed with exit code " (show rc)))
+                           (exit! rc))
+                         (displayln! (string-append "Compiled " in-path " -> " out-bin))))))))))))
+
+  ($defn! run-file! (in-path)
+    ($let* ((raw-src (read-file! in-path))
+            (src (maybe-indent in-path raw-src))
+            (ast0 (car (parse-expr src))))
+      ($begin
+        (collect-mutated! ast0)
+        ($let ((ast (peval-program ast0))
+               (renv (child (env))))
+          (renv ast)))))
+
+  ($defn! repl-loop (renv senv)
+    ($begin
+      (display! "opus> ")
+      ($let ((line (read-line!)))
+        ($if (not line)
+             (newline!)
+             ($let ((trimmed (trim-end (drop-leading-ws line))))
+               ($cond
+                 ((null? trimmed) (repl-loop renv senv))
+                 (($or (= trimmed ":quit") (= trimmed ":q")) ())
+                 (true
+                  ($let* ((ast0 (car (parse-expr trimmed)))
+                          (ast (pe-res->ast (pe-eval senv ast0 0)))
+                          (val (renv ast)))
+                    ($begin
+                      (displayln! (show val))
+                      (repl-loop renv senv))))))))))
+
+  ($define! args (cli-args!))
+  ($cond
+    ((null? args)
+     ($begin
+       (displayln! "Welcome to Opus (self-hosted native REPL)! Type :quit to exit.")
+       (repl-loop (child (env)) (pe-mk-env ()))))
+
+    ((= (car args) "repl")
+     ($begin
+       (displayln! "Welcome to Opus (self-hosted native REPL)! Type :quit to exit.")
+       (repl-loop (child (env)) (pe-mk-env ()))))
+
+    (($and (= (car args) "build") (pair? (cdr args)))
+     ($let* ((in-path (cadr args))
+             (opts (parse-build-flags (cdr (cdr args)) (default-out-path in-path) false))
+             (out-bin (car opts))
+             (keep (cadr opts)))
+       (compile-file! in-path out-bin keep)))
+
+    (($and (= (car args) "run") (pair? (cdr args)))
+     (run-file! (cadr args)))
+
+    ((null? (cdr args))
+     (run-file! (car args)))
+
+    ((null? (cdr (cdr args)))
+     (compile-file! (car args) (cadr args) true))
+
+    (true
+     ($begin
+       (displayln! "Usage:")
+       (displayln! "  opusc [repl]                                 Start native REPL")
+       (displayln! "  opusc [run] <input.op|.opi>                  Run file natively")
+       (displayln! "  opusc build <input.op|.opi> [-o <out>] [--keep-temps]")
+       (displayln! "  opusc <input.op|.opi> <output-bin>           Compile directly")
+       (exit! 1)))))
+
