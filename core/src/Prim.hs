@@ -1,7 +1,9 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 module Prim (primEnv) where
 
@@ -18,6 +20,8 @@ import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import Eval (apply, countLen, eval, evalFast, getFunctionTier, inspectFunctionIR, runEval)
 import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Exts (Int (..), newArray#, readArray#, writeArray#)
+import GHC.IO (IO (..))
 import Parser (single)
 import SExpr
   ( BinOp (..),
@@ -25,6 +29,7 @@ import SExpr
     Eval (..),
     EvalError (..),
     Op (..),
+    OpusVec (..),
     PTree (..),
     ParamSpec (..),
     SExpr (..),
@@ -348,6 +353,88 @@ jitTierPrim fn = do
     Left err -> throwError err
     Right sym -> pure sym
 
+-- O(1) native mutable vector primitives (GHC.Exts.MutableArray#)
+
+ternaryApp :: (SExpr -> SExpr -> SExpr -> Eval SExpr) -> SExpr
+ternaryApp op = SOp $ Op $ \args -> Eval $ \env k -> case args of
+  SPair a (SPair b (SPair c SNil)) ->
+    evalFast a env $ \a' ->
+      evalFast b env $ \b' ->
+        evalFast c env $ \c' ->
+          unEval (op a' b' c') env k
+  _ -> case countLen 0 args of
+    Right n -> pure $ Left $ ArityError 3 n
+    Left err -> pure $ Left err
+
+newVecIO :: Int -> SExpr -> IO OpusVec
+newVecIO n@(I# n#) initVal = IO $ \s ->
+  case newArray# n# initVal s of
+    (# s', marr# #) -> (# s', OpusVec n marr# #)
+
+readVecIO :: OpusVec -> Int -> IO SExpr
+readVecIO (OpusVec _ marr#) (I# i#) = IO $ \s -> readArray# marr# i# s
+
+writeVecIO :: OpusVec -> Int -> SExpr -> IO ()
+writeVecIO (OpusVec _ marr#) (I# i#) val = IO $ \s ->
+  case writeArray# marr# i# val s of
+    s' -> (# s', () #)
+
+vecNewPrim :: SExpr -> SExpr -> Eval SExpr
+vecNewPrim (SInt n) initVal
+  | n >= 0 = SVec <$> liftIO (newVecIO n initVal)
+  | otherwise = throwError $ RuntimeError "vec! length must be non-negative"
+vecNewPrim (SNum n) initVal
+  | n >= 0 = SVec <$> liftIO (newVecIO (fromInteger n) initVal)
+  | otherwise = throwError $ RuntimeError "vec! length must be non-negative"
+vecNewPrim x _ = throwError $ TypeError $ "vec! expects an int length, got " <> renderVal True x
+
+listToVecPrim :: SExpr -> Eval SExpr
+listToVecPrim lst = do
+  xs <- toList lst
+  let n = length xs
+  v <- liftIO $ newVecIO n SNil
+  liftIO $ fill v 0 xs
+  pure (SVec v)
+  where
+    toList :: SExpr -> Eval [SExpr]
+    toList SNil = pure []
+    toList (SPair h t) = (h :) <$> toList t
+    toList _ = throwError $ TypeError "list->vec! expects a proper list"
+    fill _ _ [] = pure ()
+    fill v !i (x : xs) = writeVecIO v i x >> fill v (i + 1) xs
+
+vecGetPrim :: SExpr -> SExpr -> Eval SExpr
+vecGetPrim (SVec v@(OpusVec n _)) (SInt i)
+  | i >= 0 && i < n = liftIO $ readVecIO v i
+  | otherwise = throwError $ RuntimeError $ "vec-get! index out of bounds: " <> T.pack (show i)
+vecGetPrim (SVec v@(OpusVec n _)) (SNum i)
+  | i >= 0 && i < toInteger n = liftIO $ readVecIO v (fromInteger i)
+  | otherwise = throwError $ RuntimeError $ "vec-get! index out of bounds: " <> T.pack (show i)
+vecGetPrim x _ = throwError $ TypeError $ "vec-get! expects (vec, int), got " <> renderVal True x
+
+vecSetPrim :: SExpr -> SExpr -> SExpr -> Eval SExpr
+vecSetPrim (SVec v@(OpusVec n _)) (SInt i) val
+  | i >= 0 && i < n = liftIO (writeVecIO v i val) >> pure val
+  | otherwise = throwError $ RuntimeError $ "vec-set! index out of bounds: " <> T.pack (show i)
+vecSetPrim (SVec v@(OpusVec n _)) (SNum i) val
+  | i >= 0 && i < toInteger n = liftIO (writeVecIO v (fromInteger i) val) >> pure val
+  | otherwise = throwError $ RuntimeError $ "vec-set! index out of bounds: " <> T.pack (show i)
+vecSetPrim x _ _ = throwError $ TypeError $ "vec-set! expects (vec, int, val), got " <> renderVal True x
+
+vecLenPrim :: SExpr -> Eval SExpr
+vecLenPrim (SVec (OpusVec n _)) = pure (SInt n)
+vecLenPrim x = throwError $ TypeError $ "vec-len expects a vec, got " <> renderVal True x
+
+vecToListPrim :: SExpr -> Eval SExpr
+vecToListPrim (SVec v@(OpusVec n _)) = liftIO $ go (n - 1) SNil
+  where
+    go !i acc
+      | i < 0 = pure acc
+      | otherwise = do
+          x <- readVecIO v i
+          go (i - 1) (SPair x acc)
+vecToListPrim x = throwError $ TypeError $ "vec->list! expects a vec, got " <> renderVal True x
+
 primitives :: [(Text, SExpr)]
 primitives =
   [ ("$define!", SOp OpDef),
@@ -392,6 +479,13 @@ primitives =
     ("string->int", unaryApp stringToIntPrim),
     ("char->int", unaryApp charToIntPrim),
     ("int->char", unaryApp intToCharPrim),
+    -- Native O(1) Vectors
+    ("vec!", binaryApp vecNewPrim),
+    ("list->vec!", unaryApp listToVecPrim),
+    ("vec-get!", binaryApp vecGetPrim),
+    ("vec-set!", ternaryApp vecSetPrim),
+    ("vec-len", unaryApp vecLenPrim),
+    ("vec->list!", unaryApp vecToListPrim),
     -- LLVM & JIT inspection
     ("llvm-ir!", unaryApp llvmIrPrim),
     ("jit-tier!", unaryApp jitTierPrim)

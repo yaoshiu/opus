@@ -7,6 +7,7 @@
 
 module SExpr
   ( SExpr (..),
+    OpusVec (..),
     Sym (..),
     intern,
     mkSym,
@@ -60,9 +61,12 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Exts
   ( Int (..),
+    MutableArray#,
+    RealWorld,
     SmallArray#,
     indexSmallArray#,
     newSmallArray#,
+    sameMutableArray#,
     thawSmallArray#,
     unsafeFreezeSmallArray#,
     writeSmallArray#,
@@ -136,6 +140,13 @@ getSymVersion !sid = IntMap.findWithDefault 0 sid <$> readIORef symVersionsRef
 getDefVersion :: Int -> IO Int
 getDefVersion !sid = IntMap.findWithDefault 0 sid <$> readIORef defVersionsRef
 
+data OpusVec = OpusVec !Int (MutableArray# RealWorld SExpr)
+
+instance Eq OpusVec where
+  OpusVec _ a == OpusVec _ b = case sameMutableArray# a b of
+    1# -> True
+    _ -> False
+
 data SExpr
   = SNil
   | SSym !Sym
@@ -149,6 +160,7 @@ data SExpr
   | SChan !(Chan SExpr)
   | SMVar !(MVar SExpr)
   | SRef !(IORef SExpr)
+  | SVec !OpusVec
 
 instance Eq SExpr where
   SNil == SNil = True
@@ -161,6 +173,7 @@ instance Eq SExpr where
   SPair a1 a2 == SPair b1 b2 = a1 == b1 && a2 == b2
   SChar a == SChar b = a == b
   SRef a == SRef b = a == b
+  SVec a == SVec b = a == b
   _ == _ = False
 
 instance Ord SExpr where
@@ -523,6 +536,7 @@ renderVal _ (SThread _) = "#<thread>"
 renderVal _ (SChan _) = "#<chan>"
 renderVal _ (SMVar _) = "#<mvar>"
 renderVal _ (SRef _) = "#<ref>"
+renderVal _ (SVec (OpusVec n _)) = "#<vec:" <> T.show n <> ">"
 renderVal render lst@(SPair l r) =
   case asString lst of
     Just s -> if render then T.show s else T.pack s
