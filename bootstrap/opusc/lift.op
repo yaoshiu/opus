@@ -13,7 +13,7 @@
   ($defn! ll-param-syms (ps)
     ($cond
       ((null? ps) ())
-      ((sym? ps) ($if (= ps '_) () (list ps)))
+      ((sym? ps) ($if (= ps '_) () (@ ps)))
       ((pair? ps) (append (ll-param-syms (car ps)) (ll-param-syms (cdr ps))))
       (true ())))
 
@@ -208,7 +208,7 @@
                 ($let* ((lhs (cadr st))
                         (rhs (ll-rewrite env-map (caddr st)))
                         (env-map1 (ll-filter-map (ll-param-syms lhs) env-map)))
-                  (cons (list '$define! lhs rhs)
+                  (cons (@ '$define! lhs rhs)
                         (ll-rewrite-begin env-map1 rest)))
                 (cons (ll-rewrite env-map st)
                       (ll-rewrite-begin env-map rest))))))
@@ -216,7 +216,7 @@
   ($defn! ll-rewrite-let-binds (env-map bs)
     ($if (null? bs)
          ()
-         (cons (list (car (car bs)) (ll-rewrite env-map (cadr (car bs))))
+         (cons (@ (car (car bs)) (ll-rewrite env-map (cadr (car bs))))
                (ll-rewrite-let-binds env-map (cdr bs)))))
 
   ($defn! ll-rewrite (env-map e)
@@ -235,16 +235,16 @@
                 ((= hd '$quote) e)
                 ((= hd '$lambda)
                  ($let ((em1 (ll-filter-map (ll-param-syms (car args)) env-map)))
-                   (list '$lambda (car args) (ll-rewrite em1 (cadr args)))))
+                   (@ '$lambda (car args) (ll-rewrite em1 (cadr args)))))
                 ((= hd '$let)
                  ($let* ((bs (car args))
                          (bs1 (ll-rewrite-let-binds env-map bs))
                          (em1 (ll-filter-map (map car bs) env-map)))
-                   (list '$let bs1 (ll-rewrite em1 (cadr args)))))
+                   (@ '$let bs1 (ll-rewrite em1 (cadr args)))))
                 ((= hd '$begin)
                  (cons '$begin (ll-rewrite-begin env-map args)))
                 ((= hd '$define!)
-                 (list '$define! (car args) (ll-rewrite env-map (cadr args))))
+                 (@ '$define! (car args) (ll-rewrite env-map (cadr args))))
                 ((sym? hd)
                  ($let ((entry (lookup-assoc hd env-map)))
                    ($if ($and entry (= (length args) (caddr entry)))
@@ -272,7 +272,7 @@
                  (rhs (caddr st)))
            (ll-take-group (cdr stmts)
                           (cons lhs seen)
-                          (cons (list lhs (cadr rhs) (caddr rhs)) acc)))
+                          (cons (@ lhs (cadr rhs) (caddr rhs)) acc)))
          (cons (reverse acc) stmts)))
 
   ($defn! ll-group-fvs (group group-names scope acc)
@@ -307,7 +307,7 @@
                  (old-sym (car g))
                  (arity (length (cadr g)))
                  (new-sym (ll-fresh-sym old-sym)))
-           (cons (cons old-sym (list new-sym fvs arity))
+           (cons (cons old-sym (@ new-sym fvs arity))
                  (ll-build-env-map (cdr group) fvs)))))
 
   ($defn! ll-emit-lifted-group! (group env-map fvs)
@@ -323,7 +323,7 @@
                  (body1 (ll-rewrite env-map body))
                  (body2 (ll-transform body1 new-ps)))
            (ref-set! ll-lifted
-             (cons (list '$define! new-sym (list '$lambda new-ps body2))
+             (cons (@ '$define! new-sym (@ '$lambda new-ps body2))
                    (deref! ll-lifted)))
            (ll-emit-lifted-group! (cdr group) env-map fvs))))
 
@@ -339,7 +339,7 @@
                        ($let* ((lhs (cadr st))
                                (rhs1 (ll-transform (caddr st) scope))
                                (scope1 (append (ll-param-syms lhs) scope)))
-                         (cons (list '$define! lhs rhs1)
+                         (cons (@ '$define! lhs rhs1)
                                (ll-lift-begin (cdr stmts) scope1)))
                        (cons (ll-transform st scope)
                              (ll-lift-begin (cdr stmts) scope))))
@@ -362,7 +362,7 @@
                                (lhs (cadr st))
                                (rhs1 (ll-transform (caddr st) scope))
                                (scope1 (append (ll-param-syms lhs) scope)))
-                         (cons (list '$define! lhs rhs1)
+                         (cons (@ '$define! lhs rhs1)
                                (ll-lift-begin (cdr stmts) scope1)))))))))
 
   ($defn! ll-transform-list (xs scope)
@@ -376,7 +376,7 @@
   ($defn! ll-transform-let-binds (bs scope)
     ($if (null? bs)
          ()
-         (cons (list (car (car bs)) (ll-transform (cadr (car bs)) scope))
+         (cons (@ (car (car bs)) (ll-transform (cadr (car bs)) scope))
                (ll-transform-let-binds (cdr bs) scope))))
 
   ($defn! ll-transform (e scope)
@@ -392,15 +392,15 @@
                      (car stmts1)
                      (cons '$begin stmts1))))
              ((= hd '$lambda)
-              (list '$lambda (car args)
+              (@ '$lambda (car args)
                     (ll-transform (cadr args) (append (ll-param-syms (car args)) scope))))
              ((= hd '$let)
               ($let* ((bs (car args))
                       (bs1 (ll-transform-let-binds bs scope))
                       (scope1 (append (map car bs) scope)))
-                (list '$let bs1 (ll-transform (cadr args) scope1))))
+                (@ '$let bs1 (ll-transform (cadr args) scope1))))
              ((= hd '$define!)
-              (list '$define! (car args) (ll-transform (cadr args) scope)))
+              (@ '$define! (car args) (ll-transform (cadr args) scope)))
              (true
               (cons (ll-transform hd scope) (ll-transform-list args scope)))))))
 
@@ -413,21 +413,20 @@
            ($let* ((st1
                      ($match st
                        (('$define! lhs ('$lambda ps body))
-                        (list '$define! lhs
-                              (list '$lambda ps (ll-transform body (ll-param-syms ps)))))
+                        (@ '$define! lhs
+                              (@ '$lambda ps (ll-transform body (ll-param-syms ps)))))
                        (_ (ll-transform st ()))))
                    (lifted (reverse (deref! ll-lifted))))
              (ll-lift-top-stmts rest (cons st1 (append (reverse lifted) acc)))))))
 
   ($defn! lambda-lift-program (ast)
-    ($begin
-      (ref-set! ll-counter 0)
-      (ref-set! ll-lifted ())
-      ($if ($and (pair? ast) (= (car ast) '$begin))
-           (cons '$begin (ll-lift-top-stmts (cdr ast) ()))
-           ($let ((ast1 (ll-transform ast ()))
-                  (lifted (reverse (deref! ll-lifted))))
-             ($if (null? lifted)
-                  ast1
-                  (cons '$begin (append lifted (list ast1))))))))
+    (ref-set! ll-counter 0)
+    (ref-set! ll-lifted ())
+    ($match ast
+      (('$begin . stmts) (cons '$begin (ll-lift-top-stmts stmts ())))
+      (_ ($let ((ast1 (ll-transform ast ()))
+                (lifted (reverse (deref! ll-lifted))))
+           ($if (null? lifted)
+                ast1
+                (cons '$begin (append lifted (@ ast1))))))))
 )

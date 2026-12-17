@@ -22,7 +22,7 @@
 
   ($defn! parse-build-flags (xs out keep)
     ($cond
-      ((null? xs) (list out keep))
+      ((null? xs) (@ out keep))
       (($and (= (car xs) "-o") (pair? (cdr xs)))
        (parse-build-flags (cdr (cdr xs)) (cadr xs) keep))
       ((= (car xs) "--keep-temps")

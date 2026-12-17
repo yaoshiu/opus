@@ -105,10 +105,10 @@
            (parse-list rest ()))
           ((= c #')
            ($let ((r (parse-expr rest)))
-             (cons (list '$quote (car r)) (cdr r))))
+             (cons (@ '$quote (car r)) (cdr r))))
           ((= c #")
            ($let ((r (parse-string-chars rest ())))
-             (cons (list '$quote (car r)) (cdr r))))
+             (cons (@ '$quote (car r)) (cdr r))))
           ((= c ##)
            (parse-char-lit rest))
           (true
@@ -220,7 +220,7 @@
                  (closes (repeat-char n-close #) ()))
                  (line (append (repeat-char ind #\w ()) (cons #( body)))
                  (acc2 ($if (null? acc)
-                            (list line)
+                            (@ line)
                             (cons line (cons (append (car acc) closes) (cdr acc))))))
            (indent-go (cons ind stack2) acc2 (cdr lines)))))
 
