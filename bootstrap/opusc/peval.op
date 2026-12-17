@@ -25,6 +25,9 @@
       (string->sym (string-append "__pe_" (show n)))))
 
   ($defn! pe-mk-env (parent)
+    (@ 'senv (ref! ()) parent ($if (null? parent) false (pe-env-isolated? parent))))
+
+  ($defn! pe-mk-nonisolated-env (parent)
     (@ 'senv (ref! ()) parent false))
 
   ($defn! pe-mk-isolated-env (parent)
@@ -58,7 +61,8 @@
          ($let ((t (car v)))
            ($if ($or (= t '%vau)
                      ($or (= t '%clos)
-                          ($or (= t '%env) (= t '%uenv))))
+                          ($or (= t '%env)
+                               ($or (= t '%uenv) (= t '%prim)))))
                 t
                 false))
          false))
@@ -96,7 +100,7 @@
       ($if cached
            cached
            ($let ((nm (pe-fresh-lift hint))
-                  (cenv (pe-mk-env def-senv)))
+                  (cenv (pe-mk-nonisolated-env def-senv)))
              (ref-set! box nm)
              (pe-bind-dyn-ptree! cenv params)
              ($let ((br (pe-eval cenv body (+ depth 1))))
@@ -108,6 +112,7 @@
   ($defn! pe-val->ast (v)
     ($let ((otag (pe-obj-tag v)))
       ($cond
+        ((= otag '%prim) (cdr v))
         ((= otag '%clos) (pe-lift-clos (cdr v) 0))
         ((= otag '%env) '(env))
         ((= otag '%uenv) '(env))
@@ -410,8 +415,9 @@
                      (true (cons 'dyn e))))
                  (cons 'dyn e))))))
       ((pair? e)
-       ($let ((hd (car e))
-              (args (cdr e)))
+       ($let* ((hd0 (car e))
+               (hd ($if (= (pe-obj-tag hd0) '%prim) (cdr hd0) hd0))
+               (args (cdr e)))
          ($cond
            ((= hd '$quote) (cons 'static (car args)))
 
@@ -595,6 +601,18 @@
                         (pe-eval (cdr (cdr hr)) (cdr ar) (+ depth 1))
                         (cons 'dyn (@ (pe-res->ast hr) (pe-res->ast ar))))))
 
+                ;; First-class primitive call (e.g. (map car bindings) where func is '(%prim . car))
+                ((= hotag '%prim)
+                 ($let ((psym (cdr (cdr hr)))
+                        (ars (pe-eval-list senv args (+ depth 1))))
+                   ($if ($and (not (member? psym (deref! redefined-syms)))
+                              (pe-all-static? ars))
+                        ($let ((folded (pe-apply-pure psym (map cdr ars))))
+                          ($if folded
+                               folded
+                               (cons 'dyn (cons psym (map pe-res->ast ars)))))
+                        (cons 'dyn (cons psym (map pe-res->ast ars))))))
+
                 ;; Pure primitive constant folding (uniform over all '(static . val), including first-class objects & comptime dicts!)
                 (true
                  ($let ((ars (pe-eval-list senv args (+ depth 1))))
@@ -608,148 +626,53 @@
                         (cons 'dyn (cons (pe-res->ast hr) (map pe-res->ast ars))))))))))))
       (true (cons 'dyn e))))
 
-  ;; Standard library macros defined as pure Kernel $vau operatives (zero special-casing in pe-eval!)
+  ;; Single Source of Truth: embed parsed core/data/prelude.op into opusc at compile time!
+  ($define! *prelude-ast*
+    ($comptime! (car (parse-expr (read-file! "core/data/prelude.op")))))
+
+  ($define! pe-prelude-skip-syms
+    '($quote env raw-root! list @ $lambda car cdr null? unwrap $let child *module-cache* root
+      not <= neg newline! displayln! pmap != > >= abs min max mod even? odd? caddr nth
+      length reverse append range filter foldl foldr any? all? zip take drop member?
+      string-join with-lock! pfor-each!))
+
+  ($define! pe-genesis-prims
+    '($if $let $begin $define! $lambda $vau $quote $raw-import! wrap env
+      cons car cdr null? pair? = spawn!))
+
+  ($defn! pe-seed-prims! (senv syms)
+    ($when (pair? syms)
+      (pe-env-def! senv (car syms) (cons 'static (cons '%prim (car syms))))
+      (pe-seed-prims! senv (cdr syms))))
+
+  ($defn! pe-pin-clos! (senv syms)
+    ($when (pair? syms)
+      ($let* ((sym (car syms))
+              (hit (pe-env-get senv sym)))
+        ($when ($and hit ($and (= (car hit) 'static) (= (pe-obj-tag (cdr hit)) '%clos)))
+          (ref-set! (car (cdr (cdr (cdr (cdr (cdr hit)))))) sym)))
+      (pe-pin-clos! senv (cdr syms))))
+
+  ($defn! pe-load-prelude-stmts! (senv stmts)
+    ($when (pair? stmts)
+      ($let ((st (car stmts)))
+        ($when ($and (pair? st) ($and (= (car st) '$define!) (sym? (cadr st))))
+          ($unless (member? (cadr st) pe-prelude-skip-syms)
+            (pe-eval senv st 0))))
+      (pe-load-prelude-stmts! senv (cdr stmts))))
+
   ($defn! pe-init-root-env ()
-    ($let ((root (pe-mk-env ())))
-      ($begin
+    ($let ((pre (pe-mk-isolated-env ())))
+      (pe-seed-prims! pre pe-genesis-prims)
+      (pe-env-def! pre 'raw-root! (cons 'static (cons '%env pre)))
+      (pe-env-def! pre '*module-cache* (cons 'static (dict!)))
+      (pe-env-def! pre 'list (cons 'static (@ '%clos pre 'xs 'xs (ref! 'list))))
+      (pe-env-def! pre '@    (cons 'static (@ '%clos pre 'xs 'xs (ref! '@))))
+      (pe-load-prelude-stmts! pre (cdr *prelude-ast*))
+      (pe-pin-clos! pre '(map for-each! cadr id))
+      (ref-set! pe-hoisted-defs ())
+      ($let ((root (pe-mk-nonisolated-env pre)))
         (ref-set! pe-root-env root)
-        (pe-env-def! root 'id   (cons 'static (@ '%clos root '(x) 'x (ref! 'id))))
-        (pe-env-def! root 'list (cons 'static (@ '%clos root 'xs  'xs (ref! 'list))))
-        (pe-env-def! root '@    (cons 'static (@ '%clos root 'xs  'xs (ref! '@))))
-        (pe-env-def! root '$match-pred
-          (cons 'static
-            (@ '%clos root '(v pat)
-              '($cond
-                 ((= pat '_) true)
-                 ((null? pat) (@ 'null? v))
-                 (($or (bool? pat) (int? pat) (float? pat) (char? pat)) (@ '= v pat))
-                 (($and (pair? pat) (= (car pat) '$quote)) (@ '= v pat))
-                 ((sym? pat) true)
-                 ((pair? pat)
-                  (@ '$and
-                        (@ 'pair? v)
-                        ($match-pred (@ 'car v) (car pat))
-                        ($match-pred (@ 'cdr v) (cdr pat))))
-                 (true false))
-              (ref! false))))
-        (pe-env-def! root '$match-bind
-          (cons 'static
-            (@ '%clos root '(v pat body)
-              '($cond
-                 ((= pat '_) body)
-                 ((null? pat) body)
-                 (($or (bool? pat) (int? pat) (float? pat) (char? pat)) body)
-                 (($and (pair? pat) (= (car pat) '$quote)) body)
-                 ((sym? pat) (@ '$let (@ (@ pat v)) body))
-                 ((pair? pat)
-                  ($match-bind (@ 'car v) (car pat)
-                               ($match-bind (@ 'cdr v) (cdr pat) body)))
-                 (true body))
-              (ref! false))))
-        (pe-env-def! root '$match-clauses
-          (cons 'static
-            (@ '%clos root '(v cs)
-              '($if (null? cs)
-                    ()
-                    (@ '$if
-                          ($match-pred v (car (car cs)))
-                          ($match-bind v (car (car cs))
-                                       ($if (null? (cdr (cdr (car cs))))
-                                            (cadr (car cs))
-                                            (cons '$begin (cdr (car cs)))))
-                          ($match-clauses v (cdr cs))))
-              (ref! false))))
-        (pe-env-def! root '$loop-cars
-          (cons 'static
-            (@ '%clos root '(bs)
-              '($if (null? bs) () (cons (car (car bs)) ($loop-cars (cdr bs))))
-              (ref! false))))
-        (pe-env-def! root '$loop-cadrs
-          (cons 'static
-            (@ '%clos root '(bs)
-              '($if (null? bs) () (cons (cadr (car bs)) ($loop-cadrs (cdr bs))))
-              (ref! false))))
-        (pe-eval root
-          '($begin
-             ($define! $defn!
-               ($vau (nm ps . body) e
-                 (e (@ '$define! nm
-                          (@ '$lambda ps
-                                ($if (null? (cdr body)) (car body) (cons '$begin body)))))))
-             ($define! $let*
-               ($vau (bs . body) e
-                 ($if (null? bs)
-                      (e ($if (null? (cdr body)) (car body) (cons '$begin body)))
-                      (e (@ '$let (@ (car bs)) (cons '$let* (cons (cdr bs) body)))))))
-             ($define! $loop
-               ($vau (nm bs . body) e
-                 (e (@ (@ '$lambda ()
-                                (@ '$begin
-                                      (@ '$define! nm
-                                            (@ '$lambda ($loop-cars bs)
-                                                  ($if (null? (cdr body)) (car body) (cons '$begin body))))
-                                      (cons nm ($loop-cadrs bs))))))))
-             ($define! $cond
-               ($vau clauses e
-                 ($if (null? clauses)
-                      ()
-                      ($if ($or (= (car (car clauses)) true) ($or (= (car (car clauses)) 'true) (= (car (car clauses)) 'else)))
-                           (e (cadr (car clauses)))
-                           (e (@ '$if (car (car clauses))
-                                         (cadr (car clauses))
-                                         (cons '$cond (cdr clauses))))))))
-             ($define! $and
-               ($vau args e
-                 ($if (null? args)
-                      true
-                      ($if (null? (cdr args))
-                           (e (car args))
-                           (e (@ '$if (car args) (cons '$and (cdr args)) false))))))
-             ($define! $or
-               ($vau args e
-                 ($if (null? args)
-                      false
-                      ($if (null? (cdr args))
-                           (e (car args))
-                           (e (@ '$if (car args) true (cons '$or (cdr args))))))))
-             ($define! $match
-               ($vau (expr . clauses) e
-                 (e (@ '$let (@ (@ '__mv expr))
-                          ($match-clauses '__mv clauses)))))
-             ($define! $when
-               ($vau (c . body) e
-                 (e (@ '$if c ($if (null? (cdr body)) (car body) (cons '$begin body)) ()))))
-             ($define! $unless
-               ($vau (c . body) e
-                 (e (@ '$if c () ($if (null? (cdr body)) (car body) (cons '$begin body))))))
-             ($define! $async!
-               ($vau body e
-                 (e (@ 'spawn! (@ '$lambda () ($if (null? (cdr body)) (car body) (cons '$begin body)))))))
-             ($define! *module-cache* ($comptime! (dict!)))
-             ($define! $import
-               ($vau (sym) _
-                 ($comptime!
-                   ($if (dict-has?! *module-cache* sym)
-                        (dict-get! *module-cache* sym)
-                        ($let ((mod ($let ((module (child ())))
-                                      (module (@ '$raw-import! sym)))))
-                          ($begin
-                            (dict-set! *module-cache* sym mod)
-                            mod))))))
-             ($define! $export-copy
-               ($vau (pub priv syms) e
-                 ($if (null? (e syms))
-                      ()
-                      ($begin
-                        ((e pub) (@ '$define! (car (e syms)) ((e priv) (car (e syms)))))
-                        ($export-copy (e pub) (e priv) (cdr (e syms)))))))
-             ($define! $export
-               ($vau exports private
-                 ($let ((public (child ())))
-                   ($begin
-                     ($export-copy public private exports)
-                     (unwrap public))))))
-          0)
         root)))
 
   ($defn! peval-program (ast)
