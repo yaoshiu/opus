@@ -115,16 +115,21 @@ single = sc *> expr <* eof
 preprocessIndent :: Text -> Text
 preprocessIndent input =
   let rawLines = T.lines input
-      codeLines =
-        [ (ind, trimmed)
-          | raw <- rawLines,
-            let noComment = stripLineComment raw,
-            let trimmed = T.stripEnd (T.dropWhile (== ' ') noComment),
-            not (T.null trimmed),
-            let ind = T.length (T.takeWhile (== ' ') noComment)
-        ]
+      codeLines = collectLines False [] rawLines
    in go [] [] codeLines
   where
+    collectLines _ acc [] = reverse acc
+    collectLines True ((ind, prev) : restAcc) (raw : rest) =
+      let (cleaned, stillInStr) = scanLine True raw
+       in collectLines stillInStr ((ind, prev <> "\n" <> cleaned) : restAcc) rest
+    collectLines _ acc (raw : rest) =
+      let (noComment, inStrAfter) = scanLine False raw
+          trimmed = T.stripEnd (T.dropWhile (== ' ') noComment)
+          ind = T.length (T.takeWhile (== ' ') noComment)
+       in if T.null trimmed
+            then collectLines False acc rest
+            else collectLines inStrAfter ((ind, trimmed) : acc) rest
+
     go stack acc [] =
       let closes = T.replicate (length stack) ")"
        in case acc of
@@ -139,20 +144,26 @@ preprocessIndent input =
             (prev : prevs) -> (prefix <> "(" <> body) : (prev <> closes) : prevs
        in go (ind : stack') acc' rest
 
-    stripLineComment :: Text -> Text
-    stripLineComment = T.pack . scan False False . T.unpack
+    scanLine :: Bool -> Text -> (Text, Bool)
+    scanLine startInStr t =
+      let (out, endInStr) = scan startInStr False (T.unpack t)
+       in (T.pack out, endInStr)
       where
-        scan _ _ [] = []
+        scan inS _ [] = ([], inS)
         scan True esc (c : cs)
-          | esc = c : scan True False cs
-          | c == '\\' = c : scan True True cs
-          | c == '"' = c : scan False False cs
-          | otherwise = c : scan True False cs
-        scan False _ ('#' : '\\' : c : cs) = '#' : '\\' : c : scan False False cs
-        scan False _ ('#' : c : cs) = '#' : c : scan False False cs
-        scan False _ ('"' : cs) = '"' : scan True False cs
-        scan False _ (';' : _) = []
-        scan False _ (c : cs) = c : scan False False cs
+          | esc = let (r, s) = scan True False cs in (c : r, s)
+          | c == '\\' = let (r, s) = scan True True cs in (c : r, s)
+          | c == '"' = let (r, s) = scan False False cs in (c : r, s)
+          | otherwise = let (r, s) = scan True False cs in (c : r, s)
+        scan False _ ('#' : '\\' : c : cs) =
+          let (r, s) = scan False False cs in ('#' : '\\' : c : r, s)
+        scan False _ ('#' : c : cs) =
+          let (r, s) = scan False False cs in ('#' : c : r, s)
+        scan False _ ('"' : cs) =
+          let (r, s) = scan True False cs in ('"' : r, s)
+        scan False _ (';' : _) = ([], False)
+        scan False _ (c : cs) =
+          let (r, s) = scan False False cs in (c : r, s)
 
 maybeIndent :: String -> Text -> Text
 maybeIndent sourceName input =

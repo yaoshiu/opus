@@ -84,25 +84,6 @@
     ($let ((n (atomic-add! fn-counter 1)))
       (string-append "opus_fn_" (show n))))
 
-  ($defn! desugar-cond (clauses)
-    ($if (null? clauses)
-         ()
-         ($let ((cl (car clauses))
-                (rest (cdr clauses)))
-           ($if ($or (= (car cl) 'true) (= (car cl) 'else))
-                (cadr cl)
-                (list '$if (car cl) (cadr cl) (desugar-cond rest))))))
-
-  ($defn! desugar-let* (bindings body)
-    ($if (null? bindings)
-         body
-         (list '$let (list (car bindings)) (desugar-let* (cdr bindings) body))))
-
-  ($defn! wrap-body (body-list)
-    ($if (null? (cdr body-list))
-         (car body-list)
-         (cons '$begin body-list)))
-
   ($defn! simple-params? (ps seen)
     ($cond
       ((null? ps) true)
@@ -257,13 +238,7 @@
                    (has-self-tail? self-name (caddr args))))
              ((= hd '$begin)
               ($if (null? args) false (has-self-tail? self-name (last-elem args))))
-             ((= hd '$cond)
-              (has-self-tail? self-name (desugar-cond args)))
              ((= hd '$let)
-              ($if (sym-in-list? self-name (map car (car args)))
-                   false
-                   (has-self-tail? self-name (cadr args))))
-             ((= hd '$let*)
               ($if (sym-in-list? self-name (map car (car args)))
                    false
                    (has-self-tail? self-name (cadr args))))
@@ -336,14 +311,10 @@
                              "  }\n"))
              ((= hd '$begin)
               (gen-tail-begin self-name args fast? arity))
-             ((= hd '$cond)
-              (gen-tail-stmt self-name (desugar-cond args) fast? arity))
              (($and fast? (= hd '$let))
               ($let* ((bindings (car args))
                       (body (cadr args)))
                 (gen-tail-stmt self-name (cons (list '$lambda (map car bindings) body) (map cadr bindings)) fast? arity)))
-             (($and fast? (= hd '$let*))
-              (gen-tail-stmt self-name (desugar-let* (car args) (cadr args)) fast? arity))
              (($and fast? (iife-fast? hd args))
               ($let* ((saved (deref! cur-locals))
                       (decls-pair (gen-iife-decls (cadr hd) args saved)))
@@ -1013,38 +984,12 @@
            ((= hd '$comptime!)
             (gen-expr (car args)))
 
-           ((= hd '$defn!)
-            (gen-expr-ctx (list '$define! (car args)
-                                (list '$lambda (cadr args) (wrap-body (cdr (cdr args)))))
-                          top-level?))
-
            ((= hd '$let)
             ($let* ((bindings (car args))
                     (body (cadr args))
                     (vars (map car bindings))
                     (vals (map cadr bindings)))
               (gen-expr (cons (list '$lambda vars body) vals))))
-
-           ((= hd '$let*)
-            (gen-expr (desugar-let* (car args) (cadr args))))
-
-           ((= hd '$cond)
-            (gen-expr (desugar-cond args)))
-
-           ((= hd '$and)
-            (gen-expr (list '$if (car args) (list '$if (cadr args) 'true 'false) 'false)))
-
-           ((= hd '$or)
-            (gen-expr (list '$if (car args) 'true (list '$if (cadr args) 'true 'false))))
-
-           ((= hd '$when)
-            (gen-expr (list '$if (car args) (wrap-body (cdr args)) ())))
-
-           ((= hd '$unless)
-            (gen-expr (list '$if (car args) () (wrap-body (cdr args)))))
-
-           ((= hd '$async!)
-            (gen-expr (list 'spawn! (list '$lambda () (wrap-body args)))))
 
            (($and (= hd 'env) (null? args))
             "v_env(_env)")

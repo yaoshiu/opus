@@ -417,22 +417,19 @@ peDispatch fuelRef muts env locals depth headExpr name opVal argsExpr origExpr =
 
   -- Pure native Op (show, string-append, string-split, pair?, list/@, wrap, ...):
   -- guaranteed untagged (effect-free) by SExpr.Op construction!
-  SOp (Op _)
-    | name == "string-append" ->
-        peStringAppend fuelRef muts env locals depth headExpr argsExpr
-    | otherwise ->
-        case argsExpr of
-          SPair (SPair (SOp (OpVauCtor _)) (SPair params (SPair (SSym (Sym _ "_")) (SPair body SNil)))) SNil -> do
-            let paramLocs = foldl (\m sid -> IntMap.insert sid (Dynamic (mkSym "_")) m) locals (collectParamIds params)
-            pBody <- peExpr fuelRef muts env paramLocs (depth + 1) body
-            bodyAst <- reifyIO pBody
-            pure $ Dynamic (listToSExpr [mkSym "$lambda", params, bodyAst])
-          SPair (SPair (SSym (Sym _ "$vau")) (SPair params (SPair (SSym (Sym _ "_")) (SPair body SNil)))) SNil -> do
-            let paramLocs = foldl (\m sid -> IntMap.insert sid (Dynamic (mkSym "_")) m) locals (collectParamIds params)
-            pBody <- peExpr fuelRef muts env paramLocs (depth + 1) body
-            bodyAst <- reifyIO pBody
-            pure $ Dynamic (listToSExpr [mkSym "$lambda", params, bodyAst])
-          _ -> pePureNativeCall fuelRef muts env locals depth headExpr opVal argsExpr
+  SOp (Op _) ->
+    case argsExpr of
+      SPair (SPair (SOp (OpVauCtor _)) (SPair params (SPair (SSym (Sym _ "_")) (SPair body SNil)))) SNil -> do
+        let paramLocs = foldl (\m sid -> IntMap.insert sid (Dynamic (mkSym "_")) m) locals (collectParamIds params)
+        pBody <- peExpr fuelRef muts env paramLocs (depth + 1) body
+        bodyAst <- reifyIO pBody
+        pure $ Dynamic (listToSExpr [mkSym "$lambda", params, bodyAst])
+      SPair (SPair (SSym (Sym _ "$vau")) (SPair params (SPair (SSym (Sym _ "_")) (SPair body SNil)))) SNil -> do
+        let paramLocs = foldl (\m sid -> IntMap.insert sid (Dynamic (mkSym "_")) m) locals (collectParamIds params)
+        pBody <- peExpr fuelRef muts env paramLocs (depth + 1) body
+        bodyAst <- reifyIO pBody
+        pure $ Dynamic (listToSExpr [mkSym "$lambda", params, bodyAst])
+      _ -> pePureNativeCall fuelRef muts env locals depth headExpr opVal argsExpr
 
   -- Any other value (e.g. first-class SThread future call `(t)`): IO-tainted -> Dynamic!
   _ ->
@@ -584,43 +581,6 @@ peLocalLambdaCall fuelRef muts env locals depth headExpr lamEnv lamLocs paramSym
           Nothing -> do
             asts <- mapM reifyIO peArgs
             pure $ Dynamic (SPair headExpr (listToSExpr asts))
-
-peStringAppend :: FuelRef -> IntSet.IntSet -> Env -> LocalMap -> Int -> SExpr -> SExpr -> IO PEVal
-peStringAppend fuelRef muts env locals depth headExpr argsExpr =
-  case sexprToList argsExpr of
-    Nothing -> pure $ Dynamic (SPair headExpr argsExpr)
-    Just argList -> do
-      peArgs <- mapM (peExpr fuelRef muts env locals (depth + 1)) argList
-      let flattened = concatMap flattenArg peArgs
-          merged = mergeAdj flattened
-      case merged of
-        [] -> pure (Static SNil)
-        [Static s] -> pure (Static s)
-        [Dynamic d] -> pure (Dynamic d)
-        xs -> do
-          asts <- mapM reifyIO xs
-          pure $ Dynamic (SPair (mkSym "string-append") (listToSExpr asts))
-  where
-    flattenArg (Dynamic (SPair (SSym (Sym _ "string-append")) innerArgs)) =
-      case sexprToList innerArgs of
-        Just xs -> map toPE xs
-        Nothing -> [Dynamic (SPair (mkSym "string-append") innerArgs)]
-    flattenArg other = [other]
-
-    toPE (SPair (SSym (Sym _ "$quote")) (SPair v SNil)) = Static v
-    toPE SNil = Static SNil
-    toPE x = Dynamic x
-
-    mergeAdj [] = []
-    mergeAdj (Static a : Static b : rest) =
-      case (asStr a, asStr b) of
-        (Just sa, Just sb) -> mergeAdj (Static (foldr (SPair . SChar) SNil (sa ++ sb)) : rest)
-        _ -> Static a : mergeAdj (Static b : rest)
-    mergeAdj (x : rest) = x : mergeAdj rest
-
-    asStr SNil = Just ""
-    asStr (SPair (SChar c) r) = (c :) <$> asStr r
-    asStr _ = Nothing
 
 -- | Evaluate a pure (untagged) native primitive when all arguments are untainted (Static).
 pePureNativeCall :: FuelRef -> IntSet.IntSet -> Env -> LocalMap -> Int -> SExpr -> SExpr -> SExpr -> IO PEVal

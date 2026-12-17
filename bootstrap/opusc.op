@@ -101,12 +101,12 @@
     ((null? args)
      ($begin
        (displayln! "Welcome to Opus (self-hosted native REPL)! Type :quit to exit.")
-       (repl-loop (child (env)) (pe-mk-env ()))))
+       (repl-loop (child (env)) (pe-init-root-env))))
 
     ((= (car args) "repl")
      ($begin
        (displayln! "Welcome to Opus (self-hosted native REPL)! Type :quit to exit.")
-       (repl-loop (child (env)) (pe-mk-env ()))))
+       (repl-loop (child (env)) (pe-init-root-env))))
 
     (($and (= (car args) "build") (pair? (cdr args)))
      ($let* ((in-path (cadr args))
