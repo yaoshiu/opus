@@ -16,8 +16,9 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Word (Word64)
-import Eval (countLen, evalC1, evalC2, evalC3, evalFast, inspectFunctionIR)
+import Eval (countLen, evalCN, evalFast, inspectFunctionIR)
 import Foreign (FunPtr, Ptr, alloca, peek)
+import Foreign.Marshal.Array (withArray)
 import Numeric (showHex)
 import SExpr
   ( CompiledOp (..),
@@ -40,6 +41,8 @@ type Native2 = Int64 -> Int64 -> Ptr Int64 -> IO Int64
 
 type Native3 = Int64 -> Int64 -> Int64 -> Ptr Int64 -> IO Int64
 
+type NativeN = Ptr Int64 -> Ptr Int64 -> IO Int64
+
 foreign import ccall "dynamic"
   mkNative1 :: FunPtr Native1 -> Native1
 
@@ -48,6 +51,9 @@ foreign import ccall "dynamic"
 
 foreign import ccall "dynamic"
   mkNative3 :: FunPtr Native3 -> Native3
+
+foreign import ccall "dynamic"
+  mkNativeN :: FunPtr NativeN -> NativeN
 
 fnv1a64 :: BS.ByteString -> Word64
 fnv1a64 = BS.foldl' (\h b -> (h `xor` fromIntegral b) * 1099511628211) 14695981039346656037
@@ -74,12 +80,16 @@ compileIRToSo ir = do
           (T.unpack ir)
       case ec of
         ExitSuccess -> do
-          -- Atomic rename into shared cache
           already <- doesFileExist soPath
           unless already $ renameFile tmpPath soPath
           pure (Right soPath)
         ExitFailure _ ->
           pure $ Left $ "clang -O3 failed:\n" <> T.pack err
+
+extractInt64s :: [SExpr] -> Maybe [Int64]
+extractInt64s [] = Just []
+extractInt64s (SInt n : rest) = (fromIntegral n :) <$> extractInt64s rest
+extractInt64s _ = Nothing
 
 llvmCompilePrim :: SExpr -> Eval SExpr
 llvmCompilePrim fn = do
@@ -104,8 +114,8 @@ llvmCompilePrim fn = do
                         deopt <- peek deoptPtr
                         pure $ if deopt == 0 then Just res else Nothing of
                         Just res -> (# SInt (fromIntegral res) | #)
-                        Nothing -> evalC1 cexpr v0
-                    _ -> evalC1 cexpr v0
+                        Nothing -> evalCN cexpr [v0]
+                    _ -> evalCN cexpr [v0]
               pure (COp1 wrapped)
             2 -> do
               fptr <- dlsym dl "opus_entry"
@@ -118,10 +128,10 @@ llvmCompilePrim fn = do
                         deopt <- peek deoptPtr
                         pure $ if deopt == 0 then Just res else Nothing of
                         Just res -> (# SInt (fromIntegral res) | #)
-                        Nothing -> evalC2 cexpr v0 v1
-                    _ -> evalC2 cexpr v0 v1
+                        Nothing -> evalCN cexpr [v0, v1]
+                    _ -> evalCN cexpr [v0, v1]
               pure (COp2 wrapped)
-            _ -> do
+            3 -> do
               fptr <- dlsym dl "opus_entry"
               let !f = mkNative3 fptr
                   wrapped :: SExpr -> SExpr -> SExpr -> (# SExpr | EvalError #)
@@ -132,9 +142,24 @@ llvmCompilePrim fn = do
                         deopt <- peek deoptPtr
                         pure $ if deopt == 0 then Just res else Nothing of
                         Just res -> (# SInt (fromIntegral res) | #)
-                        Nothing -> evalC3 cexpr v0 v1 v2
-                    _ -> evalC3 cexpr v0 v1 v2
+                        Nothing -> evalCN cexpr [v0, v1, v2]
+                    _ -> evalCN cexpr [v0, v1, v2]
               pure (COp3 wrapped)
+            _ -> do
+              fptr <- dlsym dl "opus_entry"
+              let !f = mkNativeN fptr
+                  wrapped :: [SExpr] -> (# SExpr | EvalError #)
+                  wrapped vals = case extractInt64s vals of
+                    Just ints ->
+                      case unsafePerformIO $ withArray ints $ \argsPtr ->
+                        alloca $ \deoptPtr -> do
+                          res <- f argsPtr deoptPtr
+                          deopt <- peek deoptPtr
+                          pure $ if deopt == 0 then Just res else Nothing of
+                        Just res -> (# SInt (fromIntegral res) | #)
+                        Nothing -> evalCN cexpr vals
+                    Nothing -> evalCN cexpr vals
+              pure (COpN wrapped)
           writeIORef cacheRef (Just (symDeps, [], Just compiled))
           pure fn
 

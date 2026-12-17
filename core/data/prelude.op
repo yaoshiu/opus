@@ -81,19 +81,11 @@
 
   ($define! $and
     ($vau (a b) env
-          ($if (env a)
-               ($if (env b)
-                    true
-                    false)
-               false)))
+          (env (@ $if a (@ $if b true false) false))))
 
   ($define! $or
     ($vau (a b) env
-          ($if (env a)
-               true
-               ($if (env b)
-                    true
-                    false))))
+          (env (@ $if a true (@ $if b true false)))))
 
   ($define! not
     ($lambda (x)
@@ -120,18 +112,17 @@
   ;; Control flow & syntax sugar (fexprs)
 
   ($define! $cond
-    ($vau clauses env
-          (($lambda (go)
-             ($begin
-               ($define! loop
-                 ($lambda (cs)
-                   ($if (null? cs)
-                        ()
-                        ($if (env (car (car cs)))
-                             (env (cadr (car cs)))
-                             (loop (cdr cs))))))
-               (loop clauses)))
-           ())))
+    (($lambda ()
+       ($begin
+         ($define! expand-cond
+           ($lambda (cs)
+             ($if (null? cs)
+                  ()
+                  (@ $if (car (car cs))
+                         (cadr (car cs))
+                         (expand-cond (cdr cs))))))
+         ($vau clauses env
+               (env (expand-cond clauses)))))))
 
   ($define! $when
     ($vau (cond . body) env

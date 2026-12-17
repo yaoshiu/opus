@@ -216,6 +216,8 @@ data CExpr
   | CLocal0
   | CLocal1
   | CLocal2
+  | CLocal !Int
+  | CLet !Int !CExpr !CExpr
   | CIf !CExpr !CExpr !CExpr
   | CIfEq !CExpr !CExpr !CExpr !CExpr
   | CIfLt !CExpr !CExpr !CExpr !CExpr
@@ -231,10 +233,12 @@ data CExpr
   | CSelfCall1 !CExpr
   | CSelfCall2 !CExpr !CExpr
   | CSelfCall3 !CExpr !CExpr !CExpr
+  | CSelfCallN ![CExpr]
   | CSelfTail0
   | CSelfTail1 !CExpr
   | CSelfTail2 !CExpr !CExpr
   | CSelfTail3 !CExpr !CExpr !CExpr
+  | CSelfTailN ![CExpr]
 
 data CExprIO
   = CIOLit !SExpr
@@ -253,6 +257,7 @@ data CompiledOp
   | COp1 !(SExpr -> (# SExpr | EvalError #))
   | COp2 !(SExpr -> SExpr -> (# SExpr | EvalError #))
   | COp3 !(SExpr -> SExpr -> SExpr -> (# SExpr | EvalError #))
+  | COpN !([SExpr] -> (# SExpr | EvalError #))
   | COp2HO !(CExpr)
   | COp3HO !(CExpr)
   | CIOOp0 !(IO EvalResult)
@@ -278,6 +283,7 @@ data Op
   | OpApp1 !Env !Int !SExpr !AppCache
   | OpApp2 !Env !Int !Int !SExpr !AppCache
   | OpApp3 !Env !Int !Int !Int !SExpr !AppCache
+  | OpAppN !Env ![Int] !Int !SExpr !AppCache
 
 instance Eq Op where
   _ == _ = False

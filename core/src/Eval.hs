@@ -17,10 +17,13 @@ module Eval
     evalC1,
     evalC2,
     evalC3,
+    evalCN,
   )
 where
 
 import Control.Concurrent.MVar (readMVar)
+import Control.Monad.Except (throwError)
+import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Text (Text)
@@ -321,6 +324,7 @@ substLocal0 arg = go
 usesLocal0Call :: CExpr -> Bool
 usesLocal0Call (CCallLocal0_1 _) = True
 usesLocal0Call (CCallLocal0_2 _ _) = True
+usesLocal0Call (CLet _ v b) = usesLocal0Call v || usesLocal0Call b
 usesLocal0Call (CIf c t f) = usesLocal0Call c || usesLocal0Call t || usesLocal0Call f
 usesLocal0Call (CIfEq a b t f) = usesLocal0Call a || usesLocal0Call b || usesLocal0Call t || usesLocal0Call f
 usesLocal0Call (CIfLt a b t f) = usesLocal0Call a || usesLocal0Call b || usesLocal0Call t || usesLocal0Call f
@@ -333,27 +337,101 @@ usesLocal0Call (CCdr e) = usesLocal0Call e
 usesLocal0Call (CSelfCall1 a) = usesLocal0Call a
 usesLocal0Call (CSelfCall2 a b) = usesLocal0Call a || usesLocal0Call b
 usesLocal0Call (CSelfCall3 a b c) = usesLocal0Call a || usesLocal0Call b || usesLocal0Call c
+usesLocal0Call (CSelfCallN as) = any usesLocal0Call as
 usesLocal0Call (CSelfTail1 a) = usesLocal0Call a
 usesLocal0Call (CSelfTail2 a b) = usesLocal0Call a || usesLocal0Call b
 usesLocal0Call (CSelfTail3 a b c) = usesLocal0Call a || usesLocal0Call b || usesLocal0Call c
+usesLocal0Call (CSelfTailN as) = any usesLocal0Call as
 usesLocal0Call _ = False
 
-compileCExprWith :: IORef [Int] -> Env -> [Int] -> AppCache -> Int -> Bool -> SExpr -> IO (Maybe CExpr)
-compileCExprWith depsRef staticParent params selfCache !depth = go
+hasLetOrLocal :: CExpr -> Bool
+hasLetOrLocal (CLocal _) = True
+hasLetOrLocal (CLet _ _ _) = True
+hasLetOrLocal (CSelfCallN _) = True
+hasLetOrLocal (CSelfTailN _) = True
+hasLetOrLocal (CIf c t f) = hasLetOrLocal c || hasLetOrLocal t || hasLetOrLocal f
+hasLetOrLocal (CIfEq a b t f) = hasLetOrLocal a || hasLetOrLocal b || hasLetOrLocal t || hasLetOrLocal f
+hasLetOrLocal (CIfLt a b t f) = hasLetOrLocal a || hasLetOrLocal b || hasLetOrLocal t || hasLetOrLocal f
+hasLetOrLocal (CIfNull a t f) = hasLetOrLocal a || hasLetOrLocal t || hasLetOrLocal f
+hasLetOrLocal (CBin _ l r) = hasLetOrLocal l || hasLetOrLocal r
+hasLetOrLocal (CAddInt e _) = hasLetOrLocal e
+hasLetOrLocal (CSubInt e _) = hasLetOrLocal e
+hasLetOrLocal (CCar e) = hasLetOrLocal e
+hasLetOrLocal (CCdr e) = hasLetOrLocal e
+hasLetOrLocal (CCallLocal0_1 a) = hasLetOrLocal a
+hasLetOrLocal (CCallLocal0_2 a b) = hasLetOrLocal a || hasLetOrLocal b
+hasLetOrLocal (CSelfCall1 a) = hasLetOrLocal a
+hasLetOrLocal (CSelfCall2 a b) = hasLetOrLocal a || hasLetOrLocal b
+hasLetOrLocal (CSelfCall3 a b c) = hasLetOrLocal a || hasLetOrLocal b || hasLetOrLocal c
+hasLetOrLocal (CSelfTail1 a) = hasLetOrLocal a
+hasLetOrLocal (CSelfTail2 a b) = hasLetOrLocal a || hasLetOrLocal b
+hasLetOrLocal (CSelfTail3 a b c) = hasLetOrLocal a || hasLetOrLocal b || hasLetOrLocal c
+hasLetOrLocal _ = False
+
+-- | Generic compile-time partial evaluation of AST-rewriting $vau macros.
+tryMacroExpand :: Env -> ParamSpec -> Int -> SExpr -> SExpr -> IO (Maybe SExpr)
+tryMacroExpand vauParent vauSpec envSid vauBody args = do
+  capturedRef <- newIORef (0 :: Int, Nothing :: Maybe SExpr)
+  sentinelRef <- newIORef (SNil :: SExpr)
+  let sentinel = SRef sentinelRef
+      captureEnvOp = SOp $ Op $ \envArgs -> case envArgs of
+        SPair ast SNil -> do
+          ast' <- eval ast
+          liftIO $ modifyIORef' capturedRef (\(c, _) -> (c + 1, Just ast'))
+          pure sentinel
+        _ -> throwError $ ArityError 1 0
+  case bindSpec vauSpec args of
+    Left _ -> pure Nothing
+    Right fd -> do
+      localFrame <- newIORef (frameInsert envSid captureEnvOp fd)
+      res <- runEval (EnvChild vauParent localFrame) (eval vauBody)
+      case res of
+        Right (SRef r) | r == sentinelRef -> do
+          (cnt, mAst) <- readIORef capturedRef
+          pure $ if cnt == 1 then mAst else Nothing
+        _ -> pure Nothing
+
+sexprToList :: SExpr -> Maybe [SExpr]
+sexprToList SNil = Just []
+sexprToList (SPair x rest) = (x :) <$> sexprToList rest
+sexprToList _ = Nothing
+
+extractParamSids :: SExpr -> Maybe [Int]
+extractParamSids SNil = Just []
+extractParamSids (SPair (SSym (Sym sid _)) rest)
+  | sid /= underscoreId = (sid :) <$> extractParamSids rest
+extractParamSids _ = Nothing
+
+compileCExprWith :: IORef [Int] -> IORef Int -> Env -> [Int] -> [(Int, Int)] -> AppCache -> Int -> Bool -> SExpr -> IO (Maybe CExpr)
+compileCExprWith depsRef nextSlotRef staticParent params extraLocals selfCache !depth = go
   where
     recordDep sid = modifyIORef' depsRef (\ds -> if sid `elem` ds then ds else sid : ds)
 
-    findLocal sid = case params of
-      [p0] | sid == p0 -> Just CLocal0
-      [p0, p1]
-        | sid == p0 -> Just CLocal0
-        | sid == p1 -> Just CLocal1
-      [p0, p1, p2]
-        | sid == p0 -> Just CLocal0
-        | sid == p1 -> Just CLocal1
-        | sid == p2 -> Just CLocal2
-      _ -> Nothing
+    allocSlot = do
+      n <- readIORef nextSlotRef
+      writeIORef nextSlotRef (n + 1)
+      pure n
 
+    findLocal sid = case lookup sid extraLocals of
+      Just idx -> Just (CLocal idx)
+      Nothing -> case params of
+        [p0] | sid == p0 -> Just CLocal0
+        [p0, p1]
+          | sid == p0 -> Just CLocal0
+          | sid == p1 -> Just CLocal1
+        [p0, p1, p2]
+          | sid == p0 -> Just CLocal0
+          | sid == p1 -> Just CLocal1
+          | sid == p2 -> Just CLocal2
+        _ -> findIdx 0 params
+      where
+        findIdx _ [] = Nothing
+        findIdx !i (p : ps)
+          | sid == p = Just (CLocal i)
+          | otherwise = findIdx (i + 1) ps
+
+    mkIf (CLit (SBool True)) t _ = t
+    mkIf (CLit (SBool False)) _ f = f
     mkIf (CBin BEq a (CLit SNil)) t f = CIfNull a t f
     mkIf (CBin BEq (CLit SNil) a) t f = CIfNull a t f
     mkIf (CBin BEq a b) t f = CIfEq a b t f
@@ -363,6 +441,93 @@ compileCExprWith depsRef staticParent params selfCache !depth = go
     mkBin BAdd l (CLit (SInt k)) = CAddInt l k
     mkBin BSub l (CLit (SInt k)) = CSubInt l k
     mkBin b l r = CBin b l r
+
+    compileArgsList SNil = pure (Just [])
+    compileArgsList (SPair a rest) = do
+      ma <- go False a
+      mrest <- compileArgsList rest
+      pure $ (:) <$> ma <*> mrest
+    compileArgsList _ = pure Nothing
+
+    compileLetBindings isTail [] [] bodyExpr =
+      compileCExprWith depsRef nextSlotRef staticParent params extraLocals selfCache depth isTail bodyExpr
+    compileLetBindings isTail sids argExprs bodyExpr = do
+      mVals <- mapM (go False) argExprs
+      case sequence mVals of
+        Nothing -> pure Nothing
+        Just cVals -> do
+          slots <- mapM (\_ -> allocSlot) sids
+          let extra' = zip sids slots ++ extraLocals
+          mBody <- compileCExprWith depsRef nextSlotRef staticParent params extra' selfCache depth isTail bodyExpr
+          pure $ (\b -> foldr (\(slot, v) acc -> CLet slot v acc) b (zip slots cVals)) <$> mBody
+
+    compileOpCall isTail opVal args = case opVal of
+      SOp OpIf -> case args of
+        SPair c (SPair t (SPair f SNil)) -> do
+          mc <- go False c
+          mt <- go isTail t
+          mf <- go isTail f
+          pure $ mkIf <$> mc <*> mt <*> mf
+        _ -> pure Nothing
+      SOp (OpBin b) -> case args of
+        SPair l (SPair r SNil) -> do
+          ml <- go False l
+          mr <- go False r
+          pure $ mkBin b <$> ml <*> mr
+        _ -> pure Nothing
+      SOp (OpEnv _) -> case args of
+        SPair argExpr SNil -> do
+          mArg <- go False argExpr
+          case mArg of
+            Just (CBin BCons (CLit (SOp OpProjHead)) x) -> pure $ Just (CCar x)
+            Just (CBin BCons (CLit (SOp OpProjTail)) x) -> pure $ Just (CCdr x)
+            _ -> pure Nothing
+        _ -> pure Nothing
+      SOp (OpApp0 _ _ c) | c == selfCache -> case args of
+        SNil -> pure $ Just (if isTail then CSelfTail0 else CSelfCall0)
+        _ -> pure Nothing
+      SOp (OpApp1 _ _ _ c) | c == selfCache -> case args of
+        SPair a1 SNil -> fmap (if isTail then CSelfTail1 else CSelfCall1) <$> go False a1
+        _ -> pure Nothing
+      SOp (OpApp1 sp1 p1 e1 c1) | depth < 4 && c1 /= selfCache -> case args of
+        SPair a1 SNil -> do
+          m1 <- go False a1
+          case m1 of
+            Nothing -> pure Nothing
+            Just ca1 -> do
+              slotRef1 <- newIORef 1
+              mInline <- compileCExprWith depsRef slotRef1 sp1 [p1] [] c1 (depth + 1) False e1
+              case mInline of
+                Just body | not (usesLocal0Call body) && not (hasSelfCall body) && not (hasLetOrLocal body) ->
+                  pure $ Just (substLocal0 ca1 body)
+                _ -> pure Nothing
+        _ -> pure Nothing
+      SOp (OpApp2 _ _ _ _ c) | c == selfCache -> case args of
+        SPair a1 (SPair a2 SNil) -> do
+          m1 <- go False a1
+          m2 <- go False a2
+          pure $ (if isTail then CSelfTail2 else CSelfCall2) <$> m1 <*> m2
+        _ -> pure Nothing
+      SOp (OpApp3 _ _ _ _ _ c) | c == selfCache -> case args of
+        SPair a1 (SPair a2 (SPair a3 SNil)) -> do
+          m1 <- go False a1
+          m2 <- go False a2
+          m3 <- go False a3
+          pure $ (if isTail then CSelfTail3 else CSelfCall3) <$> m1 <*> m2 <*> m3
+        _ -> pure Nothing
+      SOp (OpAppN _ _ n _ c) | c == selfCache -> do
+        mAs <- compileArgsList args
+        case mAs of
+          Just as | length as == n ->
+            pure $ Just (if isTail then CSelfTailN as else CSelfCallN as)
+          _ -> pure Nothing
+      SOp (OpVau vauParent vauSpec (Just envSid) vauBody) | depth < 12 -> do
+        mExpanded <- tryMacroExpand vauParent vauSpec envSid vauBody args
+        case mExpanded of
+          Just expandedAst ->
+            compileCExprWith depsRef nextSlotRef staticParent params extraLocals selfCache (depth + 1) isTail expandedAst
+          Nothing -> pure Nothing
+      _ -> pure Nothing
 
     go _ (SInt n) = pure $ Just (CLit (SInt n))
     go _ (SNum n) = pure $ Just (CLit (SNum n))
@@ -392,59 +557,27 @@ compileCExprWith depsRef staticParent params selfCache !depth = go
           recordDep sid
           mOp <- lookupEnvIO sid staticParent
           case mOp of
-            Just (SOp OpIf) -> case args of
-              SPair c (SPair t (SPair f SNil)) -> do
-                mc <- go False c
-                mt <- go isTail t
-                mf <- go isTail f
-                pure $ mkIf <$> mc <*> mt <*> mf
-              _ -> pure Nothing
-            Just (SOp (OpBin b)) -> case args of
-              SPair l (SPair r SNil) -> do
-                ml <- go False l
-                mr <- go False r
-                pure $ mkBin b <$> ml <*> mr
-              _ -> pure Nothing
-            Just (SOp (OpEnv _)) -> case args of
-              SPair argExpr SNil -> do
-                mArg <- go False argExpr
-                case mArg of
-                  Just (CBin BCons (CLit (SOp OpProjHead)) x) -> pure $ Just (CCar x)
-                  Just (CBin BCons (CLit (SOp OpProjTail)) x) -> pure $ Just (CCdr x)
-                  _ -> pure Nothing
-              _ -> pure Nothing
-            Just (SOp (OpApp0 _ _ c)) | c == selfCache -> case args of
-              SNil -> pure $ Just (if isTail then CSelfTail0 else CSelfCall0)
-              _ -> pure Nothing
-            Just (SOp (OpApp1 _ _ _ c)) | c == selfCache -> case args of
-              SPair a1 SNil -> fmap (if isTail then CSelfTail1 else CSelfCall1) <$> go False a1
-              _ -> pure Nothing
-            Just (SOp (OpApp1 sp1 p1 e1 c1)) | depth < 3 && c1 /= selfCache -> case args of
-              SPair a1 SNil -> do
-                m1 <- go False a1
-                case m1 of
-                  Nothing -> pure Nothing
-                  Just ca1 -> do
-                    mInline <- compileCExprWith depsRef sp1 [p1] c1 (depth + 1) False e1
-                    case mInline of
-                      Just body | not (usesLocal0Call body) && not (hasSelfCall body) ->
-                        pure $ Just (substLocal0 ca1 body)
-                      _ -> pure Nothing
-              _ -> pure Nothing
-            Just (SOp (OpApp2 _ _ _ _ c)) | c == selfCache -> case args of
-              SPair a1 (SPair a2 SNil) -> do
-                m1 <- go False a1
-                m2 <- go False a2
-                pure $ (if isTail then CSelfTail2 else CSelfCall2) <$> m1 <*> m2
-              _ -> pure Nothing
-            Just (SOp (OpApp3 _ _ _ _ _ c)) | c == selfCache -> case args of
-              SPair a1 (SPair a2 (SPair a3 SNil)) -> do
-                m1 <- go False a1
-                m2 <- go False a2
-                m3 <- go False a3
-                pure $ (if isTail then CSelfTail3 else CSelfCall3) <$> m1 <*> m2 <*> m3
-              _ -> pure Nothing
+            Just opVal -> compileOpCall isTail opVal args
+            Nothing -> pure Nothing
+    go isTail (SPair (SOp op) args) = compileOpCall isTail (SOp op) args
+    go isTail (SPair (SPair lamOp (SPair lamParams (SPair lamBody SNil))) argExprs) | depth < 12 = do
+      mLamVal <- case lamOp of
+        SSym (Sym sid _) -> do
+          recordDep sid
+          lookupEnvIO sid staticParent
+        SOp _ -> pure (Just lamOp)
+        _ -> pure Nothing
+      case mLamVal of
+        Just (SOp (OpVau vp vs (Just es) vb)) -> do
+          mExp <- tryMacroExpand vp vs es vb (SPair lamParams (SPair lamBody SNil))
+          case mExp of
+            Just (SPair _ (SPair (SPair _ (SPair p' (SPair _ (SPair b' SNil)))) SNil)) ->
+              case (extractParamSids p', sexprToList argExprs) of
+                (Just sids, Just aList) | length sids == length aList ->
+                  compileLetBindings isTail sids aList b'
+                _ -> pure Nothing
             _ -> pure Nothing
+        _ -> pure Nothing
     go _ _ = pure Nothing
 
 hasSelfCall :: CExpr -> Bool
@@ -452,10 +585,13 @@ hasSelfCall CSelfCall0 = True
 hasSelfCall (CSelfCall1 _) = True
 hasSelfCall (CSelfCall2 _ _) = True
 hasSelfCall (CSelfCall3 _ _ _) = True
+hasSelfCall (CSelfCallN _) = True
 hasSelfCall CSelfTail0 = True
 hasSelfCall (CSelfTail1 _) = True
 hasSelfCall (CSelfTail2 _ _) = True
 hasSelfCall (CSelfTail3 _ _ _) = True
+hasSelfCall (CSelfTailN _) = True
+hasSelfCall (CLet _ v b) = hasSelfCall v || hasSelfCall b
 hasSelfCall (CIf c t f) = hasSelfCall c || hasSelfCall t || hasSelfCall f
 hasSelfCall (CIfEq a b t f) = hasSelfCall a || hasSelfCall b || hasSelfCall t || hasSelfCall f
 hasSelfCall (CIfLt a b t f) = hasSelfCall a || hasSelfCall b || hasSelfCall t || hasSelfCall f
@@ -465,12 +601,15 @@ hasSelfCall (CAddInt e _) = hasSelfCall e
 hasSelfCall (CSubInt e _) = hasSelfCall e
 hasSelfCall (CCar e) = hasSelfCall e
 hasSelfCall (CCdr e) = hasSelfCall e
+hasSelfCall (CCallLocal0_1 a) = hasSelfCall a
+hasSelfCall (CCallLocal0_2 a b) = hasSelfCall a || hasSelfCall b
 hasSelfCall _ = False
 
 compileCExpr :: Env -> [Int] -> AppCache -> Bool -> SExpr -> IO ([Int], Maybe CExpr)
 compileCExpr staticParent params selfCache isTail0 expr0 = do
   depsRef <- newIORef []
-  res <- compileCExprWith depsRef staticParent params selfCache 0 isTail0 expr0
+  nextSlotRef <- newIORef (length params)
+  res <- compileCExprWith depsRef nextSlotRef staticParent params [] selfCache 0 isTail0 expr0
   deps <- readIORef depsRef
   pure (deps, res)
 
@@ -1140,23 +1279,139 @@ tryCompileRecInt3 cexpr = do
       _ -> evalC3 cexpr v0 v1 v2
     _ -> evalC3 cexpr v0 v1 v2
 
+evalCN :: CExpr -> [SExpr] -> (# SExpr | EvalError #)
+evalCN !root initArgs = go root (IntMap.fromList (zip [0 ..] initArgs))
+  where
+    evalAll [] _ = (# [] | #)
+    evalAll (e : es) locs = case go e locs of
+      (# v | #) -> case evalAll es locs of
+        (# vs | #) -> (# v : vs | #)
+        (# | err #) -> (# | err #)
+      (# | err #) -> (# | err #)
+
+    go (CLit v) _ = (# v | #)
+    go CLocal0 locs = case IntMap.lookup 0 locs of
+      Just v -> (# v | #)
+      Nothing -> (# | RuntimeError "missing local 0" #)
+    go CLocal1 locs = case IntMap.lookup 1 locs of
+      Just v -> (# v | #)
+      Nothing -> (# | RuntimeError "missing local 1" #)
+    go CLocal2 locs = case IntMap.lookup 2 locs of
+      Just v -> (# v | #)
+      Nothing -> (# | RuntimeError "missing local 2" #)
+    go (CLocal i) locs = case IntMap.lookup i locs of
+      Just v -> (# v | #)
+      Nothing -> (# | RuntimeError "missing local" #)
+    go (CLet i valE bodyE) locs = case go valE locs of
+      (# v | #) -> go bodyE (IntMap.insert i v locs)
+      err -> err
+    go (CIf c t f) locs = case go c locs of
+      (# SBool False | #) -> go f locs
+      (# _ | #) -> go t locs
+      err -> err
+    go (CIfEq a b t f) locs = case go a locs of
+      (# a' | #) -> case go b locs of
+        (# b' | #) -> if eqSExprFast a' b' then go t locs else go f locs
+        err -> err
+      err -> err
+    go (CIfLt a b t f) locs = case go a locs of
+      (# a' | #) -> case go b locs of
+        (# b' | #) -> if ltSExprFast a' b' then go t locs else go f locs
+        err -> err
+      err -> err
+    go (CIfNull a t f) locs = case go a locs of
+      (# SNil | #) -> go t locs
+      (# _ | #) -> go f locs
+      err -> err
+    go (CAddInt e k) locs = case go e locs of
+      (# SInt l | #) -> (# addIntSafe l k | #)
+      (# SNum l | #) -> (# SNum (l + toInteger k) | #)
+      (# _ | #) -> (# | TypeError "expect 2 numbers" #)
+      err -> err
+    go (CSubInt e k) locs = case go e locs of
+      (# SInt l | #) -> (# subIntSafe l k | #)
+      (# SNum l | #) -> (# SNum (l - toInteger k) | #)
+      (# _ | #) -> (# | TypeError "expect 2 numbers" #)
+      err -> err
+    go (CBin b l r) locs = case go l locs of
+      (# l' | #) -> case go r locs of
+        (# r' | #) -> applyBinC b l' r'
+        err -> err
+      err -> err
+    go (CCar e) locs = case go e locs of
+      (# SPair h _ | #) -> (# h | #)
+      (# SNil | #) -> (# | ArityError 2 0 #)
+      (# _ | #) -> (# | TypeError "improper list" #)
+      err -> err
+    go (CCdr e) locs = case go e locs of
+      (# SPair _ t | #) -> (# t | #)
+      (# SNil | #) -> (# | ArityError 2 0 #)
+      (# _ | #) -> (# | TypeError "improper list" #)
+      err -> err
+    go CSelfCall0 _ = go root IntMap.empty
+    go (CSelfCall1 a1) locs = case go a1 locs of
+      (# v1 | #) -> go root (IntMap.singleton 0 v1)
+      err -> err
+    go (CSelfCall2 a1 a2) locs = case go a1 locs of
+      (# v1 | #) -> case go a2 locs of
+        (# v2 | #) -> go root (IntMap.fromList [(0, v1), (1, v2)])
+        err -> err
+      err -> err
+    go (CSelfCall3 a1 a2 a3) locs = case go a1 locs of
+      (# v1 | #) -> case go a2 locs of
+        (# v2 | #) -> case go a3 locs of
+          (# v3 | #) -> go root (IntMap.fromList [(0, v1), (1, v2), (2, v3)])
+          err -> err
+        err -> err
+      err -> err
+    go (CSelfCallN as) locs = case evalAll as locs of
+      (# vs | #) -> go root (IntMap.fromList (zip [0 ..] vs))
+      (# | err #) -> (# | err #)
+    go CSelfTail0 _ = go root IntMap.empty
+    go (CSelfTail1 a1) locs = case go a1 locs of
+      (# v1 | #) -> go root (IntMap.singleton 0 v1)
+      err -> err
+    go (CSelfTail2 a1 a2) locs = case go a1 locs of
+      (# v1 | #) -> case go a2 locs of
+        (# v2 | #) -> go root (IntMap.fromList [(0, v1), (1, v2)])
+        err -> err
+      err -> err
+    go (CSelfTail3 a1 a2 a3) locs = case go a1 locs of
+      (# v1 | #) -> case go a2 locs of
+        (# v2 | #) -> case go a3 locs of
+          (# v3 | #) -> go root (IntMap.fromList [(0, v1), (1, v2), (2, v3)])
+          err -> err
+        err -> err
+      err -> err
+    go (CSelfTailN as) locs = case evalAll as locs of
+      (# vs | #) -> go root (IntMap.fromList (zip [0 ..] vs))
+      (# | err #) -> (# | err #)
+    go _ _ = (# | RuntimeError "invalid compiled expr" #)
+
 specializeOp :: Int -> CExpr -> CompiledOp
-specializeOp 0 cexpr = COp0 (\() -> evalC0 cexpr)
-specializeOp 1 cexpr = COp1 (evalC1 cexpr)
+specializeOp 0 cexpr
+  | hasLetOrLocal cexpr = COp0 (\() -> evalCN cexpr [])
+  | otherwise = COp0 (\() -> evalC0 cexpr)
+specializeOp 1 cexpr
+  | hasLetOrLocal cexpr = COp1 (\v0 -> evalCN cexpr [v0])
+  | otherwise = COp1 (evalC1 cexpr)
 specializeOp 2 cexpr
   | usesLocal0Call cexpr = COp2HO cexpr
+  | hasLetOrLocal cexpr = COp2 (\v0 v1 -> evalCN cexpr [v0, v1])
   | otherwise = case tryCompileNumLoop2 cexpr of
       Just fn -> COp2 fn
       Nothing -> case tryCompileRecInt2 cexpr of
         Just fn -> COp2 fn
         Nothing -> COp2 (evalC2 cexpr)
-specializeOp _ cexpr
+specializeOp 3 cexpr
   | usesLocal0Call cexpr = COp3HO cexpr
+  | hasLetOrLocal cexpr = COp3 (\v0 v1 v2 -> evalCN cexpr [v0, v1, v2])
   | otherwise = case tryCompileNumLoop3 cexpr of
       Just fn -> COp3 fn
       Nothing -> case tryCompileRecInt3 cexpr of
         Just fn -> COp3 fn
         Nothing -> COp3 (evalC3 cexpr)
+specializeOp _ cexpr = COpN (evalCN cexpr)
 
 symDepsValid :: [(Int, Int)] -> IO Bool
 symDepsValid [] = pure True
@@ -1638,6 +1893,18 @@ runApp3 staticParent s1 s2 s3 expr cache !v1 !v2 !v3 k = do
       localFrame <- newIORef (F3 s1 v1 s2 v2 s3 v3)
       eval' expr (EnvChild staticParent localFrame) k
 
+runAppN :: Env -> [Int] -> SExpr -> AppCache -> [SExpr] -> (SExpr -> IO EvalResult) -> IO EvalResult
+runAppN staticParent sids expr cache vals k = do
+  mC <- getCompiled staticParent sids expr cache
+  case mC of
+    Just (COpN fn) -> case fn vals of
+      (# res | #) -> k res
+      (# | err #) -> pure (Left err)
+    _ -> do
+      let fd = foldl (\acc (sid, v) -> frameInsert sid v acc) FEmpty (zip sids vals)
+      localFrame <- newIORef fd
+      eval' expr (EnvChild staticParent localFrame) k
+
 evalDirect# :: SExpr -> Env -> State# RealWorld -> (# State# RealWorld, FastRes #)
 evalDirect# (SInt n) _ s = (# s, (# SInt n | | #) #)
 evalDirect# (SNum n) _ s = (# s, (# SNum n | | #) #)
@@ -1817,6 +2084,15 @@ apply' (SOp (OpApp3 staticParent s1 s2 s3 expr cache)) args callerEnv k = case a
           )
           s1'
   _ -> arityErr 3 args
+apply' (SOp (OpAppN staticParent sids expected expr cache)) args callerEnv k =
+  evalArgsN args [] 0
+  where
+    evalArgsN SNil acc !got
+      | got == expected = runAppN staticParent sids expr cache (reverse acc) k
+      | otherwise = pure $ Left $ ArityError expected got
+    evalArgsN (SPair a rest) acc !got =
+      evalFast a callerEnv $ \v -> evalArgsN rest (v : acc) (got + 1)
+    evalArgsN _ _ _ = pure $ Left $ TypeError "improper list"
 apply' (SOp (OpVau staticParent spec mEnvName expr)) args env k =
   applyVau' staticParent spec mEnvName expr args env k
 apply' (SThread mv) SNil _ k = do
@@ -1877,7 +2153,8 @@ inspectFunctionIR fn = case fn of
   SOp (OpApp1 sp s1 expr cache) -> go 1 sp [s1] expr cache
   SOp (OpApp2 sp s1 s2 expr cache) -> go 2 sp [s1, s2] expr cache
   SOp (OpApp3 sp s1 s2 s3 expr cache) -> go 3 sp [s1, s2, s3] expr cache
-  _ -> pure $ Left $ TypeError $ "llvm-ir!/llvm-compile! expects a 1..3-arg lambda, got " <> renderVal True fn
+  SOp (OpAppN sp sids n expr cache) -> go n sp sids expr cache
+  _ -> pure $ Left $ TypeError $ "llvm-ir!/llvm-compile! expects a lambda with 1+ fixed params, got " <> renderVal True fn
   where
     go arity sp params expr cache = do
       (depIds, mCexpr) <- compileCExpr sp params cache True expr

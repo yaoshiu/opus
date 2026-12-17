@@ -121,6 +121,10 @@ parseParams root = go [] 0 root
       r' <- parseParamName rest
       pure $ PVar (reverse acc) n r'
 
+allUnique :: [Int] -> Bool
+allUnique [] = True
+allUnique (x : xs) = not (x `elem` xs) && allUnique xs
+
 wrap :: SExpr -> Eval SExpr
 wrap (SOp (OpVau staticParent spec Nothing expr)) =
   case spec of
@@ -136,6 +140,11 @@ wrap (SOp (OpVau staticParent spec Nothing expr)) =
     PExact [Just s1, Just s2, Just s3] 3 | s1 /= s2 && s1 /= s3 && s2 /= s3 -> do
       cache <- liftIO $ newIORef Nothing
       pure $ SOp $ OpApp3 staticParent s1 s2 s3 expr cache
+    PExact ps n | n >= 4 -> case sequence ps of
+      Just sids | allUnique sids -> do
+        cache <- liftIO $ newIORef Nothing
+        pure $ SOp $ OpAppN staticParent sids n expr cache
+      _ -> pure $ wrapGeneral (SOp (OpVau staticParent spec Nothing expr))
     _ -> pure $ wrapGeneral (SOp (OpVau staticParent spec Nothing expr))
 wrap op = pure $ wrapGeneral op
 
