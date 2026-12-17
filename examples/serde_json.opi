@@ -153,70 +153,70 @@ $begin
     $if (= n 0) v (list 'cdr (schema-cdr-n v (- n 1)))
 
   $defn! schema-nth-expr (v idx)
-    $cond
-      (= idx 0) (list 'car v)
-      (= idx 1) (list 'cadr v)
-      (= idx 2) (list 'caddr v)
-      true (list 'car (schema-cdr-n v idx))
+    $match idx
+      0 (list 'car v)
+      1 (list 'cadr v)
+      2 (list 'caddr v)
+      _ (list 'car (schema-cdr-n v idx))
 
   $defn! schema-enc-fn (ty)
-    $cond
-      (= ty 'int)    'json-encode-int
-      (= ty 'float)  'json-encode-float
-      (= ty 'string) 'json-encode-str
-      (= ty 'bool)   'json-encode-bool
-      (sym? ty) (string->sym (string-append (sym->string ty) "->json"))
-      true 'show
+    $match ty
+      'int    'json-encode-int
+      'float  'json-encode-float
+      'string 'json-encode-str
+      'bool   'json-encode-bool
+      _       ($if (sym? ty) (string->sym (string-append (sym->string ty) "->json")) 'show)
 
   $defn! schema-enc-expr (ty val-expr)
-    $cond
-      (= ty 'int)    (list 'json-encode-int val-expr)
-      (= ty 'float)  (list 'json-encode-float val-expr)
-      (= ty 'string) (list 'json-encode-str val-expr)
-      (= ty 'bool)   (list 'json-encode-bool val-expr)
-      ($and (pair? ty) (= (car ty) 'list)) (list 'json-encode-list (schema-enc-fn (cadr ty)) val-expr)
-      (sym? ty) (list (string->sym (string-append (sym->string ty) "->json")) val-expr)
-      true (list 'show val-expr)
+    $match ty
+      'int         (list 'json-encode-int val-expr)
+      'float       (list 'json-encode-float val-expr)
+      'string      (list 'json-encode-str val-expr)
+      'bool        (list 'json-encode-bool val-expr)
+      ('list elem) (list 'json-encode-list (schema-enc-fn elem) val-expr)
+      _            ($if (sym? ty) (list (string->sym (string-append (sym->string ty) "->json")) val-expr) (list 'show val-expr))
 
   $defn! schema-dec-fn (ty)
-    $cond
-      (= ty 'int)    'j-check-int
-      (= ty 'float)  'j-check-float
-      (= ty 'string) 'j-check-str
-      (= ty 'bool)   'j-check-bool
-      (sym? ty) (string->sym (string-append "dict->" (sym->string ty)))
-      true 'id
+    $match ty
+      'int    'j-check-int
+      'float  'j-check-float
+      'string 'j-check-str
+      'bool   'j-check-bool
+      _       ($if (sym? ty) (string->sym (string-append "dict->" (sym->string ty))) 'id)
 
   $defn! schema-dec-expr (ty val-expr)
-    $cond
-      (= ty 'int)    (list 'j-check-int val-expr)
-      (= ty 'float)  (list 'j-check-float val-expr)
-      (= ty 'string) (list 'j-check-str val-expr)
-      (= ty 'bool)   (list 'j-check-bool val-expr)
-      ($and (pair? ty) (= (car ty) 'list)) (list 'j-check-list (schema-dec-fn (cadr ty)) val-expr)
-      (sym? ty) (list (string->sym (string-append "dict->" (sym->string ty))) val-expr)
-      true val-expr
+    $match ty
+      'int         (list 'j-check-int val-expr)
+      'float       (list 'j-check-float val-expr)
+      'string      (list 'j-check-str val-expr)
+      'bool        (list 'j-check-bool val-expr)
+      ('list elem) (list 'j-check-list (schema-dec-fn elem) val-expr)
+      _            ($if (sym? ty) (list (string->sym (string-append "dict->" (sym->string ty))) val-expr) val-expr)
 
   $defn! schema-ser-parts (fields idx first?)
-    $if (null? fields)
-      list (list '$quote "}")
-      $let* ((f (car fields)) (fname (sym->string (car f))) (fty (cadr f)) (prefix (string-append ($if first? "{\"" ",\"") fname "\":")) (vexpr (schema-nth-expr '__u idx)))
-        cons (list '$quote prefix) (cons (schema-enc-expr fty vexpr) (schema-ser-parts (cdr fields) (+ idx 1) false))
+    $match fields
+      () (list (list '$quote "}"))
+      ((f-sym fty) . rest)
+        $let ((prefix (string-append ($if first? "{\"" ",\"") (sym->string f-sym) "\":")) (vexpr (schema-nth-expr '__u idx)))
+          cons (list '$quote prefix) (cons (schema-enc-expr fty vexpr) (schema-ser-parts rest (+ idx 1) false))
 
   $defn! schema-getters (tstr fields idx)
-    $if (null? fields)
-      id ()
-      $let* ((f (car fields)) (gname (string->sym (string-append tstr "-" (sym->string (car f))))))
-        cons (list '$defn! gname '(__u) (schema-nth-expr '__u idx)) (schema-getters tstr (cdr fields) (+ idx 1))
+    $match fields
+      () ()
+      ((f-sym _) . rest)
+        $let ((gname (string->sym (string-append tstr "-" (sym->string f-sym)))))
+          cons (list '$defn! gname '(__u) (schema-nth-expr '__u idx)) (schema-getters tstr rest (+ idx 1))
 
   $defn! schema-de-args (fields)
-    $if (null? fields)
-      id ()
-      $let* ((f (car fields)) (fname (sym->string (car f))) (fty (cadr f)))
-        cons (schema-dec-expr fty (list 'dict-get! '__d (list '$quote fname))) (schema-de-args (cdr fields))
+    $match fields
+      () ()
+      ((f-sym fty) . rest)
+        cons (schema-dec-expr fty (list 'dict-get! '__d (list '$quote (sym->string f-sym)))) (schema-de-args rest)
 
   $defn! schema-field-names (fields)
-    $if (null? fields) () (cons (car (car fields)) (schema-field-names (cdr fields)))
+    $match fields
+      () ()
+      ((f-sym _) . rest) (cons f-sym (schema-field-names rest))
 
   $define! $def-schema
     $vau (type-name . fields) env
