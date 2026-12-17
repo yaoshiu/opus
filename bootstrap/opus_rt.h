@@ -730,6 +730,66 @@ static Val p_le(Env *e, Val a) { (void)e; return v_bool(v_cmp_num(v_car(a), v_ca
 static Val p_gt(Env *e, Val a) { (void)e; return v_bool(v_cmp_num(v_car(a), v_car(v_cdr(a))) > 0); }
 static Val p_ge(Env *e, Val a) { (void)e; return v_bool(v_cmp_num(v_car(a), v_car(v_cdr(a))) >= 0); }
 static Val p_not(Env *e, Val a) { (void)e; return v_bool(!v_truthy(v_car(a))); }
+
+/* Zero-allocation static inline fast paths for AOT codegen */
+static inline Val rt_add(Val x, Val y) {
+    if (__builtin_expect(x.tag == T_INT && y.tag == T_INT, 1)) {
+        int64_t r;
+        if (__builtin_expect(!__builtin_add_overflow(x.as.i, y.as.i, &r), 1)) return v_int(r);
+    }
+    return p_add(NULL, v_cons(x, v_cons(y, v_nil())));
+}
+
+static inline Val rt_sub(Val x, Val y) {
+    if (__builtin_expect(x.tag == T_INT && y.tag == T_INT, 1)) {
+        int64_t r;
+        if (__builtin_expect(!__builtin_sub_overflow(x.as.i, y.as.i, &r), 1)) return v_int(r);
+    }
+    return p_sub(NULL, v_cons(x, v_cons(y, v_nil())));
+}
+
+static inline Val rt_mul(Val x, Val y) {
+    if (__builtin_expect(x.tag == T_INT && y.tag == T_INT, 1)) {
+        int64_t r;
+        if (__builtin_expect(!__builtin_mul_overflow(x.as.i, y.as.i, &r), 1)) return v_int(r);
+    }
+    return p_mul(NULL, v_cons(x, v_cons(y, v_nil())));
+}
+
+static inline Val rt_div(Val x, Val y) {
+    if (__builtin_expect(x.tag == T_INT && y.tag == T_INT && y.as.i != 0 && !(x.as.i == INT64_MIN && y.as.i == -1), 1)) {
+        return v_int(x.as.i / y.as.i);
+    }
+    return p_div(NULL, v_cons(x, v_cons(y, v_nil())));
+}
+
+static inline Val rt_eq(Val x, Val y) {
+    if (__builtin_expect(x.tag == T_INT && y.tag == T_INT, 1)) return v_bool(x.as.i == y.as.i);
+    return v_bool(v_eq(x, y));
+}
+
+static inline Val rt_lt(Val x, Val y) {
+    if (__builtin_expect(x.tag == T_INT && y.tag == T_INT, 1)) return v_bool(x.as.i < y.as.i);
+    return v_bool(v_cmp_num(x, y) < 0);
+}
+
+static inline Val rt_le(Val x, Val y) {
+    if (__builtin_expect(x.tag == T_INT && y.tag == T_INT, 1)) return v_bool(x.as.i <= y.as.i);
+    return v_bool(v_cmp_num(x, y) <= 0);
+}
+
+static inline Val rt_gt(Val x, Val y) {
+    if (__builtin_expect(x.tag == T_INT && y.tag == T_INT, 1)) return v_bool(x.as.i > y.as.i);
+    return v_bool(v_cmp_num(x, y) > 0);
+}
+
+static inline Val rt_ge(Val x, Val y) {
+    if (__builtin_expect(x.tag == T_INT && y.tag == T_INT, 1)) return v_bool(x.as.i >= y.as.i);
+    return v_bool(v_cmp_num(x, y) >= 0);
+}
+
+static inline Val rt_null(Val x) { return v_bool(x.tag == T_NIL); }
+static inline Val rt_not(Val x) { return v_bool(!v_truthy(x)); }
 static Val p_abs(Env *e, Val a) { Val x = v_car(a); return v_cmp_num(x, v_int(0)) < 0 ? p_neg(e, a) : x; }
 static Val p_min(Env *e, Val a) { (void)e; Val x = v_car(a), y = v_car(v_cdr(a)); return v_cmp_num(x, y) < 0 ? x : y; }
 static Val p_max(Env *e, Val a) { (void)e; Val x = v_car(a), y = v_car(v_cdr(a)); return v_cmp_num(x, y) > 0 ? x : y; }
