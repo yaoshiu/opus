@@ -194,7 +194,11 @@ static void rt_print_backtrace(void) {
     }
 }
 
+static __thread int rt_try_active = 0;
+static __thread jmp_buf rt_try_jb;
+
 static void rt_die(const char *msg) {
+    if (rt_try_active) longjmp(rt_try_jb, 1);
     fprintf(stderr, "RuntimeError: %s\n", msg);
     rt_print_backtrace();
     exit(1);
@@ -1062,6 +1066,8 @@ static inline Val rt_div(Val x, Val y) {
 }
 
 static inline Val rt_eq(Val x, Val y) {
+    if (y.tag == T_NIL) return v_bool(x.tag == T_NIL);
+    if (x.tag == T_NIL) return v_bool(y.tag == T_NIL);
     if (__builtin_expect(x.tag == T_INT && y.tag == T_INT, 1)) return v_bool(x.as.i == y.as.i);
     return v_bool(v_eq(x, y));
 }
@@ -2329,6 +2335,54 @@ static inline Val rt_str_join(Val sep, Val xs) {
 }
 static Val p_str_join(Env *e, Val a) { (void)e; return rt_str_join(v_car(a), v_car(v_cdr(a))); }
 
+static Env *rt_pure_env = NULL;
+
+static void rt_def_pure(Env *g, const char *name, OpusFn fn) {
+    Val c = v_clos(fn, g);
+    rt_env_define(g, name, c);
+    rt_env_define(rt_pure_env, name, c);
+}
+
+static int rt_pure_lookup(const char *k, Val *out) {
+    if (!rt_pure_env) return 0;
+    for (Binding *b = rt_pure_env->head; b; b = b->next) {
+        if (b->name == k) {
+            if (out) *out = b->val;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static Val p_pure_primq(Env *e, Val a) {
+    (void)e;
+    Val s = v_car(a);
+    if (s.tag != T_SYM) return v_bool(0);
+    return v_bool(rt_pure_lookup(s.as.sym, NULL));
+}
+
+static Val p_try_apply_pure(Env *e, Val a) {
+    (void)e;
+    Val s = v_car(a);
+    Val args = v_car(v_cdr(a));
+    Val fn;
+    if (s.tag != T_SYM || !rt_pure_lookup(s.as.sym, &fn) || fn.tag != T_CLOSURE) return v_bool(0);
+    int prev = rt_try_active;
+    jmp_buf saved;
+    if (prev) memcpy(&saved, &rt_try_jb, sizeof(jmp_buf));
+    rt_try_active = 1;
+    if (setjmp(rt_try_jb) == 0) {
+        Val r = fn.as.clos->fn(fn.as.clos->env, args);
+        rt_try_active = prev;
+        if (prev) memcpy(&rt_try_jb, &saved, sizeof(jmp_buf));
+        return v_cons(v_sym("static"), r);
+    } else {
+        rt_try_active = prev;
+        if (prev) memcpy(&rt_try_jb, &saved, sizeof(jmp_buf));
+        return v_bool(0);
+    }
+}
+
 static Env *rt_init(int argc, char **argv) {
 #ifdef OPUS_USE_GC
     GC_INIT();
@@ -2344,48 +2398,51 @@ static Env *rt_init(int argc, char **argv) {
     rt_argc = argc;
     rt_argv = argv;
     Env *g = rt_env_new(NULL);
+    rt_pure_env = rt_env_new(NULL);
     rt_env_define(g, "true", v_bool(1));
     rt_env_define(g, "false", v_bool(0));
     rt_env_define(g, "else", v_bool(1));
     rt_env_define(g, "wrap", v_clos(p_wrap, g));
     rt_env_define(g, "child", v_clos(p_child, g));
     rt_env_define(g, "call/cc", v_clos(p_callcc, g));
-    rt_env_define(g, "+", v_clos(p_add, g));
-    rt_env_define(g, "-", v_clos(p_sub, g));
-    rt_env_define(g, "*", v_clos(p_mul, g));
-    rt_env_define(g, "/", v_clos(p_div, g));
-    rt_env_define(g, "mod", v_clos(p_mod, g));
-    rt_env_define(g, "neg", v_clos(p_neg, g));
-    rt_env_define(g, "abs", v_clos(p_abs, g));
-    rt_env_define(g, "min", v_clos(p_min, g));
-    rt_env_define(g, "max", v_clos(p_max, g));
-    rt_env_define(g, "even?", v_clos(p_even, g));
-    rt_env_define(g, "odd?", v_clos(p_odd, g));
-    rt_env_define(g, "=", v_clos(p_eq, g));
-    rt_env_define(g, "!=", v_clos(p_neq, g));
-    rt_env_define(g, "<", v_clos(p_lt, g));
-    rt_env_define(g, "<=", v_clos(p_le, g));
-    rt_env_define(g, ">", v_clos(p_gt, g));
-    rt_env_define(g, ">=", v_clos(p_ge, g));
+    rt_env_define(g, "pure-prim?", v_clos(p_pure_primq, g));
+    rt_env_define(g, "try-apply-pure", v_clos(p_try_apply_pure, g));
+    rt_def_pure(g, "+", p_add);
+    rt_def_pure(g, "-", p_sub);
+    rt_def_pure(g, "*", p_mul);
+    rt_def_pure(g, "/", p_div);
+    rt_def_pure(g, "mod", p_mod);
+    rt_def_pure(g, "neg", p_neg);
+    rt_def_pure(g, "abs", p_abs);
+    rt_def_pure(g, "min", p_min);
+    rt_def_pure(g, "max", p_max);
+    rt_def_pure(g, "even?", p_even);
+    rt_def_pure(g, "odd?", p_odd);
+    rt_def_pure(g, "=", p_eq);
+    rt_def_pure(g, "!=", p_neq);
+    rt_def_pure(g, "<", p_lt);
+    rt_def_pure(g, "<=", p_le);
+    rt_def_pure(g, ">", p_gt);
+    rt_def_pure(g, ">=", p_ge);
     rt_env_define(g, "not", v_clos(p_not, g));
     rt_env_define(g, "id", v_clos(p_id, g));
-    rt_env_define(g, "cons", v_clos(p_cons, g));
-    rt_env_define(g, "car", v_clos(p_car, g));
-    rt_env_define(g, "cdr", v_clos(p_cdr, g));
+    rt_def_pure(g, "cons", p_cons);
+    rt_def_pure(g, "car", p_car);
+    rt_def_pure(g, "cdr", p_cdr);
     rt_env_define(g, "cadr", v_clos(p_cadr, g));
     rt_env_define(g, "caddr", v_clos(p_caddr, g));
     rt_env_define(g, "null?", v_clos(p_null, g));
     rt_env_define(g, "list", v_clos(p_list, g));
     rt_env_define(g, "@", v_clos(p_list, g));
-    rt_env_define(g, "pair?", v_clos(p_pairq, g));
-    rt_env_define(g, "sym?", v_clos(p_symq, g));
-    rt_env_define(g, "int?", v_clos(p_intq, g));
-    rt_env_define(g, "char?", v_clos(p_charq, g));
-    rt_env_define(g, "bool?", v_clos(p_boolq, g));
-    rt_env_define(g, "sym->string", v_clos(p_sym2str, g));
-    rt_env_define(g, "string->sym", v_clos(p_str2sym, g));
-    rt_env_define(g, "char->int", v_clos(p_char2int, g));
-    rt_env_define(g, "int->char", v_clos(p_int2char, g));
+    rt_def_pure(g, "pair?", p_pairq);
+    rt_def_pure(g, "sym?", p_symq);
+    rt_def_pure(g, "int?", p_intq);
+    rt_def_pure(g, "char?", p_charq);
+    rt_def_pure(g, "bool?", p_boolq);
+    rt_def_pure(g, "sym->string", p_sym2str);
+    rt_def_pure(g, "string->sym", p_str2sym);
+    rt_def_pure(g, "char->int", p_char2int);
+    rt_def_pure(g, "int->char", p_int2char);
     rt_env_define(g, "reverse", v_clos(p_reverse, g));
     rt_env_define(g, "length", v_clos(p_length, g));
     rt_env_define(g, "nth", v_clos(p_nth, g));
@@ -2403,36 +2460,36 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "member?", v_clos(p_member, g));
     rt_env_define(g, "for-each!", v_clos(p_foreach, g));
     rt_env_define(g, "pmap", v_clos(p_pmap, g));
-    rt_env_define(g, "show", v_clos(p_show, g));
-    rt_env_define(g, "string-append", v_clos(p_str_append, g));
+    rt_def_pure(g, "show", p_show);
+    rt_def_pure(g, "string-append", p_str_append);
     rt_env_define(g, "string-join", v_clos(p_str_join, g));
-    rt_env_define(g, "string-split", v_clos(p_str_split, g));
-    rt_env_define(g, "string-starts-with?", v_clos(p_str_starts_with, g));
-    rt_env_define(g, "string-length", v_clos(p_str_len, g));
-    rt_env_define(g, "string->int", v_clos(p_str2int, g));
-    rt_env_define(g, "float?", v_clos(p_floatq, g));
-    rt_env_define(g, "int->float", v_clos(p_int2float, g));
-    rt_env_define(g, "float->int", v_clos(p_float2int, g));
-    rt_env_define(g, "string->float", v_clos(p_str2float, g));
-    rt_env_define(g, "sqrt", v_clos(p_sqrt, g));
-    rt_env_define(g, "sin", v_clos(p_sin, g));
-    rt_env_define(g, "cos", v_clos(p_cos, g));
-    rt_env_define(g, "tan", v_clos(p_tan, g));
-    rt_env_define(g, "exp", v_clos(p_exp, g));
-    rt_env_define(g, "log", v_clos(p_log, g));
-    rt_env_define(g, "pow", v_clos(p_pow, g));
-    rt_env_define(g, "floor", v_clos(p_floor, g));
-    rt_env_define(g, "ceil", v_clos(p_ceil, g));
-    rt_env_define(g, "round", v_clos(p_round, g));
-    rt_env_define(g, "text", v_clos(p_text, g));
-    rt_env_define(g, "text?", v_clos(p_textq, g));
-    rt_env_define(g, "text->string", v_clos(p_text2str, g));
-    rt_env_define(g, "text-append", v_clos(p_text_append, g));
-    rt_env_define(g, "text-split", v_clos(p_text_split, g));
-    rt_env_define(g, "text-starts-with?", v_clos(p_text_starts_with, g));
-    rt_env_define(g, "text-length", v_clos(p_text_len, g));
-    rt_env_define(g, "text->int", v_clos(p_text2int, g));
-    rt_env_define(g, "int->text", v_clos(p_int2text, g));
+    rt_def_pure(g, "string-split", p_str_split);
+    rt_def_pure(g, "string-starts-with?", p_str_starts_with);
+    rt_def_pure(g, "string-length", p_str_len);
+    rt_def_pure(g, "string->int", p_str2int);
+    rt_def_pure(g, "float?", p_floatq);
+    rt_def_pure(g, "int->float", p_int2float);
+    rt_def_pure(g, "float->int", p_float2int);
+    rt_def_pure(g, "string->float", p_str2float);
+    rt_def_pure(g, "sqrt", p_sqrt);
+    rt_def_pure(g, "sin", p_sin);
+    rt_def_pure(g, "cos", p_cos);
+    rt_def_pure(g, "tan", p_tan);
+    rt_def_pure(g, "exp", p_exp);
+    rt_def_pure(g, "log", p_log);
+    rt_def_pure(g, "pow", p_pow);
+    rt_def_pure(g, "floor", p_floor);
+    rt_def_pure(g, "ceil", p_ceil);
+    rt_def_pure(g, "round", p_round);
+    rt_def_pure(g, "text", p_text);
+    rt_def_pure(g, "text?", p_textq);
+    rt_def_pure(g, "text->string", p_text2str);
+    rt_def_pure(g, "text-append", p_text_append);
+    rt_def_pure(g, "text-split", p_text_split);
+    rt_def_pure(g, "text-starts-with?", p_text_starts_with);
+    rt_def_pure(g, "text-length", p_text_len);
+    rt_def_pure(g, "text->int", p_text2int);
+    rt_def_pure(g, "int->text", p_int2text);
     rt_env_define(g, "display!", v_clos(p_display, g));
     rt_env_define(g, "displayln!", v_clos(p_displayln, g));
     rt_env_define(g, "newline!", v_clos(p_newline, g));

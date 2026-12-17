@@ -683,6 +683,12 @@ oddQPrim (SInt n) = pure $ SBool (odd n)
 oddQPrim (SNum n) = pure $ SBool (odd n)
 oddQPrim x = throwError $ TypeError $ "odd? expects an integer, got " <> renderVal True x
 
+carPrim, cdrPrim :: SExpr -> Eval SExpr
+carPrim (SPair h _) = pure h
+carPrim x = throwError $ TypeError $ "car expects a pair, got " <> renderVal True x
+cdrPrim (SPair _ t) = pure t
+cdrPrim x = throwError $ TypeError $ "cdr expects a pair, got " <> renderVal True x
+
 primitives :: [(Text, SExpr)]
 primitives =
   [ ("$define!", SOp OpDef),
@@ -701,6 +707,8 @@ primitives =
     ("even?", unaryApp evenQPrim),
     ("odd?", unaryApp oddQPrim),
     ("cons", SOp $ OpBin BCons),
+    ("car", unaryApp carPrim),
+    ("cdr", unaryApp cdrPrim),
     ("display!", unaryIO display),
     ("show", unaryApp show'),
     ("=", SOp $ OpBin BEq),

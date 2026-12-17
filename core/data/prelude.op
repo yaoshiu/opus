@@ -18,21 +18,6 @@
           (env (@ wrap
                      (@ $vau params '_ expr)))))
 
-  ; since $vau immediately binds/drops the 'rest' parameter
-  ; car is an O(1) operation
-  ($define! car
-    (($lambda ($car)
-              ($lambda (lst)
-                       (raw-root! (cons $car lst))))
-     ; to avoid constructing an operative each time
-     ($vau (x . _) _ x)))
-
-  ($define! cdr
-    (($lambda ($cdr)
-              ($lambda (lst)
-                       (raw-root! (cons $cdr lst))))
-     ($vau (_ . x) _ x)))
-
   ($define! null? ($lambda (lst) (= lst ())))
 
   ($define! map
@@ -60,8 +45,8 @@
     ($vau (bindings . body) env
           (env
             (cons
-              (@ $lambda (map car bindings)
-                 ($if (null? (cdr body)) (car body) (cons $begin body)))
+              (@ '$lambda (map car bindings)
+                 ($if (null? (cdr body)) (car body) (cons '$begin body)))
               (map cadr bindings)))))
 
   ;; true and false are built-in boolean literals in the parser.
@@ -69,7 +54,7 @@
   ($define! child ($lambda (parent)
                            (parent (@ $let () (@ env)))))
 
-  ($define! *module-cache* (dict!))
+  ($define! *module-cache* ($comptime! (dict!)))
 
   ($define! $import
     ($vau (sym) _
