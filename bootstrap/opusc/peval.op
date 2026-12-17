@@ -15,41 +15,41 @@
   ($define! pe-lam-depth (ref! 0))
   ($define! pe-static-stack (ref! ()))
 
-  ($defn! pe-reentered-in-lambda? (box cur-d stk)
+  ($define! (pe-reentered-in-lambda? box cur-d stk)
     ($if (null? stk)
          false
          ($if ($and (= box (car (car stk))) (> cur-d (cdr (car stk))))
               true
               (pe-reentered-in-lambda? box cur-d (cdr stk)))))
 
-  ($defn! pe-fresh-lift (hint)
+  ($define! (pe-fresh-lift hint)
     ($let ((n (+ (deref! pe-lift-counter) 1)))
       (ref-set! pe-lift-counter n)
       (string->sym
         (string-append ($if (sym? hint) (string-append (sym->string hint) "$p") "__pe_lift_")
                        (show n)))))
 
-  ($defn! pe-fresh-tmp ()
+  ($define! (pe-fresh-tmp)
     ($let ((n (+ (deref! pe-tmp-counter) 1)))
       (ref-set! pe-tmp-counter n)
       (string->sym (string-append "__pe_" (show n)))))
 
-  ($defn! pe-mk-env (parent)
+  ($define! (pe-mk-env parent)
     (@ 'senv (dict!) parent ($if (null? parent) false (pe-env-isolated? parent))))
 
-  ($defn! pe-mk-nonisolated-env (parent)
+  ($define! (pe-mk-nonisolated-env parent)
     (@ 'senv (dict!) parent false))
 
-  ($defn! pe-mk-isolated-env (parent)
+  ($define! (pe-mk-isolated-env parent)
     (@ 'senv (dict!) parent true))
 
-  ($defn! pe-env-isolated? (senv)
+  ($define! (pe-env-isolated? senv)
     ($if (null? senv) false (cadr (cdr (cdr senv)))))
 
-  ($defn! pe-env-def! (senv sym val)
+  ($define! (pe-env-def! senv sym val)
     (dict-set! (cadr senv) sym val))
 
-  ($defn! pe-env-get (senv sym)
+  ($define! (pe-env-get senv sym)
     ($if (null? senv)
          false
          ($let ((tbl (cadr senv)))
@@ -58,7 +58,7 @@
                 (pe-env-get (caddr senv) sym)))))
 
   ;; First-class compile-time objects live directly inside '(static . val)
-  ($defn! pe-obj-tag (v)
+  ($define! (pe-obj-tag v)
     ($if ($and (pair? v) (sym? (car v)))
          ($let ((t (car v)))
            ($if ($or (= t '%vau)
@@ -68,7 +68,7 @@
                 false))
          false))
 
-  ($defn! pe-bind-ptree! (senv ptree val)
+  ($define! (pe-bind-ptree! senv ptree val)
     ($cond
       ((null? ptree) true)
       ((= ptree '_) true)
@@ -79,7 +79,7 @@
              (pe-bind-ptree! senv (cdr ptree) (cdr val))))
       (true false)))
 
-  ($defn! pe-bind-dyn-ptree! (senv ptree)
+  ($define! (pe-bind-dyn-ptree! senv ptree)
     ($cond
       ((null? ptree) ())
       ((= ptree '_) ())
@@ -90,7 +90,7 @@
          (pe-bind-dyn-ptree! senv (cdr ptree))))
       (true ())))
 
-  ($defn! pe-lift-clos (info depth)
+  ($define! (pe-lift-clos info depth)
     ($let* ((def-senv (car info))
             (params (cadr info))
             (body (caddr info))
@@ -110,13 +110,13 @@
                                (deref! pe-hoisted-defs)))
                nm)))))
 
-  ($defn! pe-has-nested-obj? (v)
+  ($define! (pe-has-nested-obj? v)
     ($cond
       ((pe-obj-tag v) true)
       ((pair? v) ($or (pe-has-nested-obj? (car v)) (pe-has-nested-obj? (cdr v))))
       (true false)))
 
-  ($defn! pe-val->ast (v)
+  ($define! (pe-val->ast v)
     ($let ((otag (pe-obj-tag v)))
       ($cond
         ((= otag '%prim) (cdr v))
@@ -155,37 +155,37 @@
          (@ 'cons (pe-val->ast (car v)) (pe-val->ast (cdr v))))
         (true (@ '$quote v)))))
 
-  ($defn! pe-res->ast (r)
+  ($define! (pe-res->ast r)
     ($if (= (car r) 'static)
          (pe-val->ast (cdr r))
          (cdr r)))
 
-  ($defn! pe-truthy? (v)
+  ($define! (pe-truthy? v)
     ($cond
       ((bool? v) v)
       ((null? v) false)
       (true true)))
 
-  ($defn! pe-strip-cond-bool (e)
+  ($define! (pe-strip-cond-bool e)
     ($match e
       (('$if c true false) (pe-strip-cond-bool c))
       (_ e)))
 
-  ($defn! pe-all-static? (rs)
+  ($define! (pe-all-static? rs)
     ($if (null? rs)
          true
          ($if (= (car (car rs)) 'static)
               (pe-all-static? (cdr rs))
               false)))
 
-  ($defn! pe-has-obj? (rs)
+  ($define! (pe-has-obj? rs)
     ($if (null? rs)
          false
          ($if ($and (= (car (car rs)) 'static) (pe-obj-tag (cdr (car rs))))
               true
               (pe-has-obj? (cdr rs)))))
 
-  ($defn! pe-apply-pure (s vals)
+  ($define! (pe-apply-pure s vals)
     ($let ((n (length vals)))
       ($cond
         ;; Compile-time dictionaries (any dict! created inside $comptime!)
@@ -194,16 +194,16 @@
         (($and (= s 'dict-set!) (= n 3)) ($begin (dict-set! (car vals) (cadr vals) (caddr vals)) (cons 'static ())))
         (true (try-apply-pure s vals)))))
 
-  ($defn! pe-def-head (x)
+  ($define! (pe-def-head x)
     ($if (pair? x) (pe-def-head (car x)) x))
 
-  ($defn! pe-count-defs-go (e tbl)
+  ($define! (pe-count-defs-go e tbl)
     ($if (not (pair? e))
          ()
          ($let ((hd (car e))
                 (args (cdr e)))
            ($begin
-             ($when ($and ($or (= hd '$define!) (= hd '$defn!)) (pair? args))
+             ($when ($and (= hd '$define!) (pair? args))
                ($let ((s (pe-def-head (car args))))
                  ($when (sym? s)
                    ($let ((cur ($if (dict-has?! tbl s) (dict-get! tbl s) 0)))
@@ -211,25 +211,25 @@
              (pe-count-defs-go hd tbl)
              (pe-count-defs-go args tbl)))))
 
-  ($defn! pe-immutable-sym? (s)
+  ($define! (pe-immutable-sym? s)
     ($let ((tbl (deref! pe-def-counts)))
       ($if tbl
            (<= ($if (dict-has?! tbl s) (dict-get! tbl s) 0) 1)
            false)))
 
-  ($defn! pe-flatten-begin (es acc)
+  ($define! (pe-flatten-begin es acc)
     ($match es
       (()                         (reverse acc))
       ((('$begin . inner) . rest) (pe-flatten-begin rest (append (reverse inner) acc)))
       ((x . rest)                 (pe-flatten-begin rest (cons x acc)))))
 
-  ($defn! pe-eval-list (senv es depth)
+  ($define! (pe-eval-list senv es depth)
     ($if (null? es)
          ()
          (cons (pe-eval senv (car es) depth)
                (pe-eval-list senv (cdr es) depth))))
 
-  ($defn! pe-eval-begin (senv es depth acc)
+  ($define! (pe-eval-begin senv es depth acc)
     ($if (null? es)
          ($let ((flat (pe-flatten-begin (reverse acc) ())))
            ($cond
@@ -250,14 +250,7 @@
                      (pe-eval-begin senv rest depth acc)
                      (pe-eval-begin senv rest depth (cons (pe-res->ast r) acc)))))))
 
-  ($defn! pe-bind-let-vals! (cenv vars rs)
-    ($if (null? vars)
-         ()
-         ($begin
-           (pe-env-def! cenv (car vars) (car rs))
-           (pe-bind-let-vals! cenv (cdr vars) (cdr rs)))))
-
-  ($defn! pe-resolve-path (target)
+  ($define! (pe-resolve-path target)
     ($cond
       ((sym? target) (sym->string target))
       ((is-char-list? target) target)
@@ -265,25 +258,25 @@
        (cadr target))
       (true false)))
 
-  ($defn! pe-ast-size (e)
+  ($define! (pe-ast-size e)
     ($if (not (pair? e))
          1
          (+ (pe-ast-size (car e)) (pe-ast-size (cdr e)))))
 
-  ($defn! pe-count-occ (s e)
+  ($define! (pe-count-occ s e)
     ($cond
       ((sym? e) ($if (= e s) 1 0))
       ((not (pair? e)) 0)
       ((= (car e) '$quote) 0)
       (true (+ (pe-count-occ s (car e)) (pe-count-occ s (cdr e))))))
 
-  ($defn! pe-atomic-dyn? (r)
+  ($define! (pe-atomic-dyn? r)
     ($if (= (car r) 'static)
          true
          ($let ((a (cdr r)))
            ($or (sym? a) ($or (int? a) ($or (float? a) ($or (bool? a) (null? a))))))))
 
-  ($defn! pe-inline-params? (ps ars seen)
+  ($define! (pe-inline-params? ps ars seen)
     ($match ps
       (()       (null? ars))
       ((p . pt) ($and (sym? p) ($or (= p '_) (not (member? p seen)))
@@ -291,19 +284,19 @@
                       (pe-inline-params? pt (cdr ars) (cons p seen))))
       (p        ($and (sym? p) ($or (= p '_) (not (member? p seen)))))))
 
-  ($defn! pe-normalize-arg (ar binds)
+  ($define! (pe-normalize-arg ar binds)
     ($if (pe-atomic-dyn? ar)
          (cons ar binds)
          ($let ((tmp (pe-fresh-tmp)))
            (cons (cons 'dyn tmp) (cons (@ tmp (cdr ar)) binds)))))
 
-  ($defn! pe-normalize-rest (ars binds acc)
+  ($define! (pe-normalize-rest ars binds acc)
     ($match ars
       (()       (cons (reverse acc) binds))
       ((r . rs) ($let ((nb (pe-normalize-arg r binds)))
                   (pe-normalize-rest rs (cdr nb) (cons (car nb) acc))))))
 
-  ($defn! pe-pack-rest (ars)
+  ($define! (pe-pack-rest ars)
     ($match ars
       (()       (cons 'static ()))
       ((r . rs) ($let ((tail (pe-pack-rest rs)))
@@ -311,7 +304,7 @@
                        (cons 'static (cons (cdr r) (cdr tail)))
                        (cons 'dyn (@ 'cons (pe-res->ast r) (pe-res->ast tail))))))))
 
-  ($defn! pe-bind-inline! (cenv ps ars body binds)
+  ($define! (pe-bind-inline! cenv ps ars body binds)
     ($match ps
       (()       (cons (reverse binds) ()))
       ((p . pt) ($let ((nb (pe-normalize-arg (car ars) binds)))
@@ -328,13 +321,13 @@
                          ($when (!= p '_) (pe-env-def! cenv p packed))
                          (cons outer-binds ())))))))
 
-  ($defn! pe-wrap-let (binds res)
+  ($define! (pe-wrap-let binds res)
     ($if (null? binds)
          res
          (cons 'dyn (cons (@ '$lambda (map car binds) (pe-res->ast res))
                           (map cadr binds)))))
 
-  ($defn! pe-try-inline-clos (info ars depth)
+  ($define! (pe-try-inline-clos info ars depth)
     ($let* ((def-senv (car info))
             (params (cadr info))
             (body (caddr info))
@@ -352,7 +345,7 @@
              (pe-wrap-let (car bp) (pe-wrap-let (cdr bp) br)))
            false)))
 
-  ($defn! pe-eval (senv e depth)
+  ($define! (pe-eval senv e depth)
     ($cond
       ((> depth 512) (cons 'dyn e))
       ((null? e) (cons 'static ()))
@@ -482,10 +475,7 @@
                              ($begin
                                (pe-env-def! senv lhs (cons 'dyn lhs))
                                (cons 'dyn (@ '$define! lhs (pe-res->ast rr))))))))))
-                (true
-                 ($let ((rr (pe-eval senv rhs (+ depth 1))))
-                   (pe-bind-dyn-ptree! senv lhs)
-                   (cons 'dyn (@ '$define! lhs (pe-res->ast rr))))))))
+                (true (cons 'dyn e)))))
 
            ((= hd '$vau)
             ($if ($and (deref! pe-preexpanding) (!= (cadr args) '_))
@@ -610,12 +600,12 @@
   ($define! pe-kernel-axioms
     '($if $begin $define! $vau $raw-import! $comptime! wrap))
 
-  ($defn! pe-seed-prims! (senv syms)
+  ($define! (pe-seed-prims! senv syms)
     ($when (pair? syms)
       (pe-env-def! senv (car syms) (cons 'static (cons '%prim (car syms))))
       (pe-seed-prims! senv (cdr syms))))
 
-  ($defn! pe-init-root-env ()
+  ($define! (pe-init-root-env)
     ($let ((pre (pe-mk-isolated-env ())))
       (pe-seed-prims! pre pe-kernel-axioms)
       (pe-eval pre *prelude-ast* 0)
@@ -624,7 +614,7 @@
         (ref-set! pe-root-env root)
         root)))
 
-  ($defn! peval-program (ast)
+  ($define! (peval-program ast)
     ($let ((tbl (dict!)))
       ($begin
         (ref-set! pe-lift-counter 0)

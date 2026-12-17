@@ -100,8 +100,6 @@ collectMutableSyms root =
       case defHeadId lhs of
         Just sid -> go rest (IntMap.insertWith (+) sid 1 d)
         Nothing -> go rest d
-    go (SPair (SSym (Sym _ "$defn!")) (SPair (SSym (Sym sid _)) rest)) d =
-      go rest (IntMap.insertWith (+) sid 1 d)
     go (SPair h t) acc = go t (go h acc)
     go _ acc = acc
 

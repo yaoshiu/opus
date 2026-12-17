@@ -6,35 +6,35 @@
   ;; Base class: Animal
   ($define! Animal
     ($class ()
-      ($defn! init (self name energy)
+      ($define! (init self name energy)
         ($def-attr! self name name)
         ($def-attr! self energy energy))
 
-      ($defn! speak (self)
+      ($define! (speak self)
         (string-append (self 'name) " makes a sound"))
 
       ;; Calls ($-> self speak) -> dynamically dispatches to the most derived subclass!
-      ($defn! intro (self)
+      ($define! (intro self)
         (string-append "Hi! " ($-> self speak) " (energy=" (show (self 'energy)) ")"))
 
-      ($defn! eat! (self food)
+      ($define! (eat! self food)
         ($set-attr! self energy (+ (self 'energy) food))
         (self 'energy))))
 
   ;; Subclass: Dog extends Animal
   ($define! Dog
     ($class Animal
-      ($defn! init (self name breed)
+      ($define! (init self name breed)
         ($super self init name 100)
         ($def-attr! self breed breed))
 
-      ($defn! speak (self)
+      ($define! (speak self)
         (string-append (self 'name) " the " (self 'breed) " says Woof!"))))
 
   ;; 3rd-level subclass: GuideDog extends Dog
   ($define! GuideDog
     ($class Dog
-      ($defn! speak (self)
+      ($define! (speak self)
         (string-append ($super self speak) " [on duty]"))))
 
   ($define! a (new! Animal "Mimi" 50))
@@ -58,6 +58,6 @@
 
   ;; Live monkey-patching: add a method to Animal at runtime!
   ;; Existing Dog and GuideDog instances inherit it immediately via prototype chain!
-  (Animal '($defn! shout (self)
+  (Animal '($define! (shout self)
              (string-append ">>> " ($-> self speak) " <<<")))
   (displayln! ($-> g shout)))

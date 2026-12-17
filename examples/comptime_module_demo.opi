@@ -5,7 +5,7 @@ $begin
   $define! Math ($import examples/mod_math.opi)
 
   ; Local `helper` does NOT collide with mod_math.opi's private `helper`!
-  $defn! helper (x)
+  $define! (helper x)
     * x 100
 
   ; 2. Compile-time IO via $comptime!: evaluated at build time and baked as constants

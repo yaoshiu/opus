@@ -5,9 +5,9 @@
 
 ($begin
   ;; 1. Arbitrary-precision BigInt + True TCO (100k deep, O(1) stack!)
-  ($defn! fib-iter (n a b)
+  ($define! (fib-iter n a b)
     ($if (= n 0) a (fib-iter (- n 1) b (+ a b))))
-  ($defn! sum-tco (n acc)
+  ($define! (sum-tco n acc)
     ($if (= n 0) acc (sum-tco (- n 1) (+ acc n))))
 
   (displayln! (string-append "1. BigInt fib(200)  = " (show (fib-iter 200 0 1))))
@@ -54,5 +54,5 @@
   ($define! $dyn-lookup
     ($vau (env-var) caller-env
       (caller-env (string->sym (or-default (getenv! (caller-env env-var)) "secret-val")))))
-  ($defn! or-default (x def) ($if x x def))
+  ($define! (or-default x def) ($if x x def))
   (displayln! (string-append "6. Dynamic $vau/env = " (show ($dyn-lookup "OPUS_NONEXISTENT_VAR")))))

@@ -11,16 +11,16 @@
   ;; 5. Standalone Self-Hosted Driver (build / run / repl / <in> <out>)
   ;; ============================================================
 
-  ($defn! drop-last-n (xs n)
+  ($define! (drop-last-n xs n)
     (reverse (drop n (reverse xs))))
 
-  ($defn! default-out-path (p)
+  ($define! (default-out-path p)
     ($cond
       ((str-ends-with? ".opi" p) (drop-last-n p 4))
       ((str-ends-with? ".op" p)  (drop-last-n p 3))
       (true (string-append p ".out"))))
 
-  ($defn! parse-build-flags (xs out keep)
+  ($define! (parse-build-flags xs out keep)
     ($cond
       ((null? xs) (@ out keep))
       (($and (= (car xs) "-o") (pair? (cdr xs)))
@@ -32,7 +32,7 @@
          (displayln! (string-append "Unknown build flag: " (car xs)))
          (exit! 1)))))
 
-  ($defn! compile-file! (in-path out-bin keep-temps)
+  ($define! (compile-file! in-path out-bin keep-temps)
     ($let* ((out-c (string-append out-bin ".c"))
             (raw-src (read-file! in-path))
             (src (maybe-indent in-path raw-src))
@@ -71,7 +71,7 @@
                    (exit! rc))
                  (displayln! (string-append "Compiled " in-path " -> " out-bin))))))))
 
-  ($defn! run-file! (in-path)
+  ($define! (run-file! in-path)
     ($let* ((raw-src (read-file! in-path))
             (src (maybe-indent in-path raw-src))
             (ast0 (expand-imports (car (parse-expr src)))))
@@ -80,7 +80,7 @@
              (renv (child (env))))
         (renv ast))))
 
-  ($defn! repl-loop (renv senv)
+  ($define! (repl-loop renv senv)
     ($begin
       (display! "opus> ")
       ($let ((line (read-line!)))

@@ -3,9 +3,9 @@
 ;; while tracking IO effects (!) so impure operations are never executed early or duplicated.
 
 ($begin
-  ($defn! fib-iter (n a b)
+  ($define! (fib-iter n a b)
     ($if (= n 0) a (fib-iter (- n 1) b (+ a b))))
-  ($defn! fib (n) (fib-iter n 0 1))
+  ($define! (fib n) (fib-iter n 0 1))
 
   ;; User-defined pure $vau macro that wraps an IO action
   ($define! $log-tag
@@ -107,8 +107,8 @@
 
   ;; Demo 7: Pure tag-based taint tracking (zero naming heuristics!)
   ;; Even an unbanged wrapper calling display! nested 2 levels deep is never executed early!
-  ($defn! sneaky-io (x) (displayln! x))
-  ($defn! sneaky-nested (x) (sneaky-io (+ x 10)))
+  ($define! (sneaky-io x) (displayln! x))
+  ($define! (sneaky-nested x) (sneaky-io (+ x 10)))
   ($define! res7 (peval! '(sneaky-nested (+ 1 2))))
   (displayln! "=== Demo 7: Unbanged nested IO wrapper stays tainted ===")
   (displayln! (show res7)))

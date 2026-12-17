@@ -5,7 +5,7 @@
   ;; 3. C String Escaping & Datum Codegen
   ;; ============================================================
 
-  ($defn! escape-c-chars (cs acc)
+  ($define! (escape-c-chars cs acc)
     ($if (null? cs)
          (reverse acc)
          ($let* ((c (car cs))
@@ -19,7 +19,7 @@
              ((= code 9)  (escape-c-chars rest (cons #t (cons #\\ acc))))
              (true        (escape-c-chars rest (cons c acc)))))))
 
-  ($defn! c-str-lit (s)
+  ($define! (c-str-lit s)
     (string-append "\"" (escape-c-chars s ()) "\""))
 
   ($define! const-counter (ref! 0))
@@ -27,7 +27,7 @@
   ($define! const-decls   (ref! ()))
   ($define! const-inits   (ref! ()))
 
-  ($defn! hoist-const! (init-c)
+  ($define! (hoist-const! init-c)
     ($let ((tbl (deref! const-map)))
       ($if (dict-has?! tbl init-c)
            (dict-get! tbl init-c)
@@ -39,12 +39,12 @@
              (emit! const-inits (string-append "  " nm " = " init-c ";\n"))
              nm))))
 
-  ($defn! gen-int (d)
+  ($define! (gen-int d)
     ($if ($and (<= d 9000000000000000000) (>= d -9000000000000000000))
          (string-append "v_int(" (show d) "LL)")
          (hoist-const! (string-append "v_bigint_str(" (c-str-lit (show d)) ")"))))
 
-  ($defn! gen-datum (d)
+  ($define! (gen-datum d)
     ($cond
       ((null? d) "v_nil()")
       ((int? d)  (gen-int d))
@@ -73,34 +73,34 @@
   ($define! direct-fns     (ref! ()))
   ($define! redefined-syms (ref! ()))
 
-  ($defn! lookup-assoc (s xs)
+  ($define! (lookup-assoc s xs)
     ($if (null? xs)
          false
          ($if (= s (car (car xs)))
               (cdr (car xs))
               (lookup-assoc s (cdr xs)))))
 
-  ($defn! def-head-sym (x)
+  ($define! (def-head-sym x)
     ($if (pair? x) (def-head-sym (car x)) x))
 
-  ($defn! collect-redefined! (e)
+  ($define! (collect-redefined! e)
     ($if (not (pair? e))
          ()
          ($let ((hd (car e))
                 (args (cdr e)))
            ($begin
-             ($when ($and ($or (= hd '$define!) (= hd '$defn!)) (pair? args))
+             ($when ($and (= hd '$define!) (pair? args))
                ($let ((s (def-head-sym (car args))))
                  ($when (sym? s)
                    (ref-set! redefined-syms (cons s (deref! redefined-syms))))))
              (collect-redefined! hd)
              (collect-redefined! args)))))
 
-  ($defn! fresh-fn-name ()
+  ($define! (fresh-fn-name)
     ($let ((n (atomic-add! fn-counter 1)))
       (string-append "opus_fn_" (show n))))
 
-  ($defn! simple-params? (ps seen)
+  ($define! (simple-params? ps seen)
     ($cond
       ((null? ps) true)
       ((pair? ps)
@@ -113,11 +113,11 @@
   ($define! loc-counter (ref! 0))
   ($define! in-fast-fn? (ref! false))
 
-  ($defn! fresh-loc-name ()
+  ($define! (fresh-loc-name)
     ($let ((n (atomic-add! loc-counter 1)))
       (string-append "_v_" (show n))))
 
-  ($defn! iife-fast? (hd args)
+  ($define! (iife-fast? hd args)
     ($and (pair? hd)
           ($and (= (car hd) '$lambda)
                 ($and (pair? (cdr hd))
@@ -128,18 +128,7 @@
                                     ($and (= (length args) (length ps))
                                           ($and (fast-list? args) (fast-body? bd))))))))))
 
-  ($defn! fast-let-binds? (bs)
-    ($if (null? bs)
-         true
-         ($and (pair? bs)
-               ($let ((b (car bs)))
-                 ($and (pair? b)
-                       ($and (sym? (car b))
-                             ($and (!= (car b) '_)
-                                   ($and (fast-body? (cadr b))
-                                         (fast-let-binds? (cdr bs))))))))))
-
-  ($defn! fast-body? (e)
+  ($define! (fast-body? e)
     ($if (not (pair? e))
          true
          ($let ((hd (car e))
@@ -147,8 +136,6 @@
            ($cond
              ((= hd '$quote) true)
              ((= hd '$lambda) false)
-             ((= hd '$let)
-              ($and (fast-let-binds? (car args)) (fast-body? (cadr args))))
              ((= hd '$vau) false)
              ((= hd '$define!)
               ($and (pair? args)
@@ -160,25 +147,25 @@
              ((iife-fast? hd args) true)
              (true ($and (fast-body? hd) (fast-list? args)))))))
 
-  ($defn! fast-list? (xs)
+  ($define! (fast-list? xs)
     ($if (null? xs)
          true
          ($if (pair? xs)
               ($and (fast-body? (car xs)) (fast-list? (cdr xs)))
               false)))
 
-  ($defn! make-local-map (ps idx)
+  ($define! (make-local-map ps idx)
     ($if (null? ps)
          ()
          (cons (cons (car ps) (string-append "_l_" (show idx)))
                (make-local-map (cdr ps) (+ idx 1)))))
 
-  ($defn! gen-c-params (n idx)
+  ($define! (gen-c-params n idx)
     ($if (= idx n)
          ""
          (string-append ", Val _l_" (show idx) (gen-c-params n (+ idx 1)))))
 
-  ($defn! gen-unpack-args (n idx)
+  ($define! (gen-unpack-args n idx)
     ($if (= idx n)
          ""
          (string-append
@@ -186,29 +173,29 @@
            ($if (< (+ idx 1) n) "  _args = v_cdr(_args);\n" "")
            (gen-unpack-args n (+ idx 1)))))
 
-  ($defn! gen-call-a-args (n idx)
+  ($define! (gen-call-a-args n idx)
     ($if (= idx n)
          ""
          (string-append ", _a_" (show idx) (gen-call-a-args n (+ idx 1)))))
 
-  ($defn! gen-direct-arg-list (args)
+  ($define! (gen-direct-arg-list args)
     ($if (null? args)
          ""
          (string-append ", " (gen-expr (car args)) (gen-direct-arg-list (cdr args)))))
 
-  ($defn! gen-tco-temps (args idx)
+  ($define! (gen-tco-temps args idx)
     ($if (null? args)
          ""
          (string-append "  Val _t_" (show idx) " = " (gen-expr (car args)) ";\n"
                         (gen-tco-temps (cdr args) (+ idx 1)))))
 
-  ($defn! gen-tco-assigns (n idx)
+  ($define! (gen-tco-assigns n idx)
     ($if (= idx n)
          ""
          (string-append "  _l_" (show idx) " = _t_" (show idx) ";\n"
                         (gen-tco-assigns n (+ idx 1)))))
 
-  ($defn! gen-param-binds (params arg-var)
+  ($define! (gen-param-binds params arg-var)
     ($cond
       ((null? params) "")
       ((sym? params)
@@ -232,10 +219,10 @@
                              (gen-param-binds rest arg-var)))))
       (true "")))
 
-  ($defn! last-elem (xs)
+  ($define! (last-elem xs)
     ($if (null? (cdr xs)) (car xs) (last-elem (cdr xs))))
 
-  ($defn! has-self-tail? (self-name e)
+  ($define! (has-self-tail? self-name e)
     ($if (not (pair? e))
          false
          ($let ((hd (car e))
@@ -247,17 +234,13 @@
                    (has-self-tail? self-name (caddr args))))
              ((= hd '$begin)
               ($if (null? args) false (has-self-tail? self-name (last-elem args))))
-             ((= hd '$let)
-              ($if (member? self-name (map car (car args)))
-                   false
-                   (has-self-tail? self-name (cadr args))))
              ((iife-fast? hd args)
               ($if (member? self-name (cadr hd))
                    false
                    (has-self-tail? self-name (caddr hd))))
              (true false)))))
 
-  ($defn! gen-iife-decls (ps args new-locs)
+  ($define! (gen-iife-decls ps args new-locs)
     ($if (null? ps)
          (cons "" new-locs)
          ($let* ((vname (fresh-loc-name))
@@ -266,7 +249,7 @@
            (cons (string-append "  Val " vname " = " val-c ";\n" (car rest))
                  (cdr rest)))))
 
-  ($defn! gen-tail-begin-go (self-name stmts fast? arity)
+  ($define! (gen-tail-begin-go self-name stmts fast? arity)
     ($if (null? stmts)
          "  return v_nil();\n"
          ($let ((st (car stmts))
@@ -285,14 +268,14 @@
                      (string-append "  (void)(" (gen-expr st) ");\n"
                                     (gen-tail-begin-go self-name rest fast? arity)))))))
 
-  ($defn! gen-tail-begin (self-name stmts fast? arity)
+  ($define! (gen-tail-begin self-name stmts fast? arity)
     ($let ((saved (deref! cur-locals)))
       ($let ((code (gen-tail-begin-go self-name stmts fast? arity)))
         ($begin
           (ref-set! cur-locals saved)
           (string-append "  {\n" code "  }\n")))))
 
-  ($defn! gen-tail-stmt (self-name e fast? arity)
+  ($define! (gen-tail-stmt self-name e fast? arity)
     ($if (not (pair? e))
          (string-append "  return " (gen-expr e) ";\n")
          ($let ((hd (car e))
@@ -320,10 +303,6 @@
                              "  }\n"))
              ((= hd '$begin)
               (gen-tail-begin self-name args fast? arity))
-             (($and fast? (= hd '$let))
-              ($let* ((bindings (car args))
-                      (body (cadr args)))
-                (gen-tail-stmt self-name (cons (@ '$lambda (map car bindings) body) (map cadr bindings)) fast? arity)))
              (($and fast? (iife-fast? hd args))
               ($let* ((saved (deref! cur-locals))
                       (decls-pair (gen-iife-decls (cadr hd) args saved)))
@@ -339,17 +318,17 @@
   ;; Unboxed int64_t specialization with overflow deopt to Val/GMP!
   ($define! unboxed-fns (ref! ()))
 
-  ($defn! int-bin-op? (s)
+  ($define! (int-bin-op? s)
     ($if (member? s (deref! redefined-syms))
          false
          ($or (= s '+) (= s '-) (= s '*) (= s '/))))
 
-  ($defn! int-cmp-op? (s)
+  ($define! (int-cmp-op? s)
     ($if (member? s (deref! redefined-syms))
          false
          ($or (= s '=) (= s '<) (= s '<=) (= s '>) (= s '>=))))
 
-  ($defn! int-cmp-c (s)
+  ($define! (int-cmp-c s)
     ($cond
       ((= s '=) "==")
       ((= s '<) "<")
@@ -358,7 +337,7 @@
       ((= s '>=) ">=")
       (true "==")))
 
-  ($defn! int-bin-c (s)
+  ($define! (int-bin-c s)
     ($cond
       ((= s '+) "rt_uadd")
       ((= s '-) "rt_usub")
@@ -366,7 +345,7 @@
       ((= s '/) "rt_udiv")
       (true "rt_uadd")))
 
-  ($defn! int-list? (self-name arity params xs)
+  ($define! (int-list? self-name arity params xs)
     ($if (null? xs)
          true
          ($if (pair? xs)
@@ -374,7 +353,7 @@
                     (int-list? self-name arity params (cdr xs)))
               false)))
 
-  ($defn! int-cond? (self-name arity params e)
+  ($define! (int-cond? self-name arity params e)
     ($if (not (pair? e))
          false
          ($let ((hd (car e))
@@ -385,7 +364,7 @@
                              ($and (int-expr? self-name arity params (car args))
                                    (int-expr? self-name arity params (cadr args)))))))))
 
-  ($defn! int-expr? (self-name arity params e)
+  ($define! (int-expr? self-name arity params e)
     ($cond
       ((int? e) ($and (<= e 9000000000000000000) (>= e -9000000000000000000)))
       ((sym? e) (member? e params))
@@ -410,39 +389,39 @@
            (true false))))
       (true false)))
 
-  ($defn! make-u-local-map (ps idx)
+  ($define! (make-u-local-map ps idx)
     ($if (null? ps)
          ()
          (cons (cons (car ps) (string-append "_u_" (show idx)))
                (make-u-local-map (cdr ps) (+ idx 1)))))
 
-  ($defn! gen-u-params (n idx)
+  ($define! (gen-u-params n idx)
     ($if (= idx n)
          "int *_ovf"
          (string-append "int64_t _u_" (show idx) ", " (gen-u-params n (+ idx 1)))))
 
-  ($defn! gen-u-check (n idx)
+  ($define! (gen-u-check n idx)
     ($if (= idx n)
          "1"
          (string-append "_l_" (show idx) ".tag == T_INT && " (gen-u-check n (+ idx 1)))))
 
-  ($defn! gen-u-call-from-d (n idx)
+  ($define! (gen-u-call-from-d n idx)
     ($if (= idx n)
          "&_ovf"
          (string-append "_l_" (show idx) ".as.i, " (gen-u-call-from-d n (+ idx 1)))))
 
-  ($defn! gen-u-args (self-name uname umap args)
+  ($define! (gen-u-args self-name uname umap args)
     ($if (null? args)
          "_ovf"
          (string-append (gen-u-expr self-name uname umap (car args)) ", "
                         (gen-u-args self-name uname umap (cdr args)))))
 
-  ($defn! gen-u-cond (self-name uname umap e)
+  ($define! (gen-u-cond self-name uname umap e)
     (string-append "(" (gen-u-expr self-name uname umap (cadr e))
                    " " (int-cmp-c (car e)) " "
                    (gen-u-expr self-name uname umap (caddr e)) ")"))
 
-  ($defn! gen-u-expr (self-name uname umap e)
+  ($define! (gen-u-expr self-name uname umap e)
     ($cond
       ((int? e) (string-append (show e) "LL"))
       ((sym? e) (lookup-assoc e umap))
@@ -465,19 +444,19 @@
               (string-append (car uf) "(" (gen-u-args self-name uname umap args) ")"))))))
       (true "0LL")))
 
-  ($defn! gen-u-tco-temps (self-name uname umap args idx)
+  ($define! (gen-u-tco-temps self-name uname umap args idx)
     ($if (null? args)
          ""
          (string-append "  int64_t _ut_" (show idx) " = " (gen-u-expr self-name uname umap (car args)) ";\n"
                         (gen-u-tco-temps self-name uname umap (cdr args) (+ idx 1)))))
 
-  ($defn! gen-u-tco-assigns (n idx)
+  ($define! (gen-u-tco-assigns n idx)
     ($if (= idx n)
          ""
          (string-append "  _u_" (show idx) " = _ut_" (show idx) ";\n"
                         (gen-u-tco-assigns n (+ idx 1)))))
 
-  ($defn! gen-u-tail (self-name uname umap arity e)
+  ($define! (gen-u-tail self-name uname umap arity e)
     ($if (not (pair? e))
          (string-append "  return " (gen-u-expr self-name uname umap e) ";\n")
          ($let ((hd (car e))
@@ -500,7 +479,7 @@
 
   ($define! pre-fn-names (ref! ()))
 
-  ($defn! register-builtins-go! (entries)
+  ($define! (register-builtins-go! entries)
     ($if (null? entries)
          ()
          ($let ((e (car entries)))
@@ -511,7 +490,7 @@
                        (deref! direct-fns))))
              (register-builtins-go! (cdr entries))))))
 
-  ($defn! pre-register-stmts! (stmts)
+  ($define! (pre-register-stmts! stmts)
     ($if (null? stmts)
          ()
          ($let ((st (car stmts))
@@ -530,7 +509,7 @@
              (_ ()))
            (pre-register-stmts! rest))))
 
-  ($defn! pre-register-direct-fns! (ast)
+  ($define! (pre-register-direct-fns! ast)
     ($begin
       (ref-set! pre-fn-names ())
       (ref-set! direct-fns ())
@@ -631,11 +610,11 @@
   ;; Unboxed double floating-point specialization (pure native SSE/AVX registers, zero boxing!)
   ($define! unboxed-flt-fns (ref! ()))
 
-  ($defn! flt-un-op? (s)
+  ($define! (flt-un-op? s)
     ($and (not (member? s (deref! redefined-syms)))
           (member? s '(neg abs sqrt sin cos tan exp log floor ceil round))))
 
-  ($defn! flt-un-c (s)
+  ($define! (flt-un-c s)
     ($cond
       ((= s 'neg) "-")
       ((= s 'abs) "fabs")
@@ -650,7 +629,7 @@
       ((= s 'round) "round")
       (true "")))
 
-  ($defn! flt-bin-c (s)
+  ($define! (flt-bin-c s)
     ($cond
       ((= s '+) "+")
       ((= s '-) "-")
@@ -658,7 +637,7 @@
       ((= s '/) "/")
       (true "+")))
 
-  ($defn! has-float-hint? (e)
+  ($define! (has-float-hint? e)
     ($cond
       ((float? e) true)
       ((pair? e)
@@ -669,20 +648,20 @@
            (true ($or (has-float-hint? hd) (has-float-hint? (cdr e)))))))
       (true false)))
 
-  ($defn! flt-cond? (self-name arity params e)
+  ($define! (flt-cond? self-name arity params e)
     ($and (pair? e)
           ($and (int-cmp-op? (car e))
                 ($and (= (length (cdr e)) 2)
                       ($and (flt-expr? self-name arity params (cadr e))
                             (flt-expr? self-name arity params (caddr e)))))))
 
-  ($defn! flt-args-ok? (self-name arity params args)
+  ($define! (flt-args-ok? self-name arity params args)
     ($if (null? args)
          true
          ($and (flt-expr? self-name arity params (car args))
                (flt-args-ok? self-name arity params (cdr args)))))
 
-  ($defn! flt-expr? (self-name arity params e)
+  ($define! (flt-expr? self-name arity params e)
     ($cond
       ((float? e) true)
       ((int? e) ($and (<= e 9000000000000000) (>= e -9000000000000000)))
@@ -710,20 +689,20 @@
            (true false))))
       (true false)))
 
-  ($defn! make-f-local-map (ps idx)
+  ($define! (make-f-local-map ps idx)
     ($if (null? ps)
          ()
          (cons (cons (car ps) (string-append "_f_" (show idx)))
                (make-f-local-map (cdr ps) (+ idx 1)))))
 
-  ($defn! gen-f-params (n idx)
+  ($define! (gen-f-params n idx)
     ($if (= idx n)
          ""
          (string-append ($if (= idx 0) "" ", ")
                         "double _f_" (show idx)
                         (gen-f-params n (+ idx 1)))))
 
-  ($defn! gen-f-check (n idx)
+  ($define! (gen-f-check n idx)
     ($if (= idx n)
          "1"
          (string-append "(_l_" (show idx) ".tag == T_FLOAT || _l_" (show idx) ".tag == T_INT)"
@@ -731,26 +710,26 @@
                              (string-append " && " (gen-f-check n (+ idx 1)))
                              ""))))
 
-  ($defn! gen-f-call-from-d (n idx)
+  ($define! (gen-f-call-from-d n idx)
     ($if (= idx n)
          ""
          (string-append ($if (= idx 0) "" ", ")
                         "v_to_double(_l_" (show idx) ")"
                         (gen-f-call-from-d n (+ idx 1)))))
 
-  ($defn! gen-f-args (self-name fname fmap args first?)
+  ($define! (gen-f-args self-name fname fmap args first?)
     ($if (null? args)
          ""
          (string-append ($if first? "" ", ")
                         (gen-f-expr self-name fname fmap (car args))
                         (gen-f-args self-name fname fmap (cdr args) false))))
 
-  ($defn! gen-f-cond (self-name fname fmap e)
+  ($define! (gen-f-cond self-name fname fmap e)
     (string-append "(" (gen-f-expr self-name fname fmap (cadr e))
                    " " (int-cmp-c (car e)) " "
                    (gen-f-expr self-name fname fmap (caddr e)) ")"))
 
-  ($defn! gen-f-expr (self-name fname fmap e)
+  ($define! (gen-f-expr self-name fname fmap e)
     ($cond
       ((float? e) (show e))
       ((int? e) (string-append "(double)" (show e) "LL"))
@@ -776,19 +755,19 @@
               (string-append (car ff) "(" (gen-f-args self-name fname fmap args true) ")"))))))
       (true "0.0")))
 
-  ($defn! gen-f-tco-temps (self-name fname fmap args idx)
+  ($define! (gen-f-tco-temps self-name fname fmap args idx)
     ($if (null? args)
          ""
          (string-append "  double _ft_" (show idx) " = " (gen-f-expr self-name fname fmap (car args)) ";\n"
                         (gen-f-tco-temps self-name fname fmap (cdr args) (+ idx 1)))))
 
-  ($defn! gen-f-tco-assigns (n idx)
+  ($define! (gen-f-tco-assigns n idx)
     ($if (= idx n)
          ""
          (string-append "  _f_" (show idx) " = _ft_" (show idx) ";\n"
                         (gen-f-tco-assigns n (+ idx 1)))))
 
-  ($defn! gen-f-tail (self-name fname fmap arity e)
+  ($define! (gen-f-tail self-name fname fmap arity e)
     ($if (not (pair? e))
          (string-append "  return " (gen-f-expr self-name fname fmap e) ";\n")
          ($let ((hd (car e))
@@ -808,7 +787,7 @@
              (true
               (string-append "  return " (gen-f-expr self-name fname fmap e) ";\n"))))))
 
-  ($defn! gen-lambda-named (self-name params body top-level?)
+  ($define! (gen-lambda-named self-name params body top-level?)
     ($let* ((pre-fn ($if ($and top-level? (sym? self-name))
                          (lookup-assoc self-name (deref! pre-fn-names))
                          false))
@@ -942,15 +921,15 @@
                (emit! fn-defs def)
                (string-append "v_clos(" fname ", _env)"))))))
 
-  ($defn! gen-lambda (params body)
+  ($define! (gen-lambda params body)
     (gen-lambda-named false params body false))
 
-  ($defn! gen-args (args)
+  ($define! (gen-args args)
     ($if (null? args)
          "v_nil()"
          (string-append "v_cons(" (gen-expr (car args)) ", " (gen-args (cdr args)) ")")))
 
-  ($defn! gen-begin-stmts-go (stmts top-level?)
+  ($define! (gen-begin-stmts-go stmts top-level?)
     ($if (null? stmts)
          "v_nil();"
          ($let ((st (car stmts))
@@ -973,21 +952,21 @@
                      (string-append "(void)(" (gen-expr-ctx st top-level?) ");\n  "
                                     (gen-begin-stmts-go rest top-level?)))))))
 
-  ($defn! gen-begin-stmts (stmts top-level?)
+  ($define! (gen-begin-stmts stmts top-level?)
     ($let ((saved (deref! cur-locals)))
       ($let ((code (gen-begin-stmts-go stmts top-level?)))
         ($begin
           (ref-set! cur-locals saved)
           code))))
 
-  ($defn! lookup-direct-fn (s xs)
+  ($define! (lookup-direct-fn s xs)
     ($if (null? xs)
          false
          ($if (= s (car (car xs)))
               (cdr (car xs))
               (lookup-direct-fn s (cdr xs)))))
 
-  ($defn! lookup-direct-entry (s arity xs)
+  ($define! (lookup-direct-entry s arity xs)
     ($if (null? xs)
          false
          ($let ((e (car xs)))
@@ -995,17 +974,17 @@
                 (cdr e)
                 (lookup-direct-entry s arity (cdr xs))))))
 
-  ($defn! gen-bare-arg-list (args first?)
+  ($define! (gen-bare-arg-list args first?)
     ($if (null? args)
          ""
          (string-append ($if first? "" ", ")
                         (gen-expr (car args))
                         (gen-bare-arg-list (cdr args) false))))
 
-  ($defn! gen-expr (e)
+  ($define! (gen-expr e)
     (gen-expr-ctx e false))
 
-  ($defn! gen-expr-ctx (e top-level?)
+  ($define! (gen-expr-ctx e top-level?)
     ($cond
       ((null? e) "v_nil()")
       ((int? e)  (gen-int e))
@@ -1047,21 +1026,13 @@
                                    (gen-lambda-named lhs ps body top-level?) ")"))
                    (_
                     (string-append "rt_env_define(_env, " (c-str-lit (sym->string lhs)) ", " (gen-expr rhs) ")"))))
-                (true
-                 (string-append "rt_bind_ptree(_env, " (gen-datum lhs) ", " (gen-expr rhs) ")")))))
+                (true "v_nil()"))))
 
            ((= hd '$vau)
             (string-append "v_vau(_env, " (gen-datum (car args)) ", " (gen-datum (cadr args)) ", " (gen-datum (caddr args)) ")"))
 
            ((= hd '$lambda)
             (gen-lambda (car args) (cadr args)))
-
-           ((= hd '$let)
-            ($let* ((bindings (car args))
-                    (body ($if (null? (cdr (cdr args))) (cadr args) (cons '$begin (cdr args))))
-                    (vars (map car bindings))
-                    (vals (map cadr bindings)))
-              (gen-expr (cons (@ '$lambda vars body) vals))))
 
            (($and (= hd 'env) (null? args))
             "v_env(_env)")

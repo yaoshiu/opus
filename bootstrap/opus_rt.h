@@ -591,6 +591,23 @@ static Val rt_eval(Env *env, Val expr) {
                 }
                 if (strcmp(s, "$define!") == 0) {
                     Val lhs = v_car(args);
+                    if (lhs.tag == T_PAIR) {
+                        Val body = v_cdr(args);
+                        Val bexpr = (v_cdr(body).tag == T_NIL) ? v_car(body) : v_cons(v_sym("$begin"), body);
+                        Val cur_lhs = lhs;
+                        Val cur_rhs = bexpr;
+                        while (cur_lhs.tag == T_PAIR) {
+                            cur_rhs = v_cons(v_sym("$lambda"), v_cons(v_cdr(cur_lhs), v_cons(cur_rhs, v_nil())));
+                            cur_lhs = v_car(cur_lhs);
+                        }
+                        Val val = rt_eval(env, cur_rhs);
+                        return rt_bind_ptree(env, cur_lhs, val);
+                    }
+                    Val rhs = rt_eval(env, v_car(v_cdr(args)));
+                    return rt_bind_ptree(env, lhs, rhs);
+                }
+                if (strcmp(s, "raw-def!") == 0) {
+                    Val lhs = v_car(args);
                     Val rhs = rt_eval(env, v_car(v_cdr(args)));
                     return rt_bind_ptree(env, lhs, rhs);
                 }
@@ -2695,6 +2712,11 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "cli-args!", v_clos(p_cli_args, g));
     rt_env_define(g, "exit!", v_clos(p_exit, g));
     rt_env_define(g, "now-ms!", v_clos(p_now_ms, g));
+    rt_env_define(g, "raw-def!", v_sym("raw-def!"));
+    rt_env_define(g, "$define!", v_sym("$define!"));
+    rt_env_define(g, "$begin", v_sym("$begin"));
+    rt_env_define(g, "$if", v_sym("$if"));
+    rt_env_define(g, "$quote", v_sym("$quote"));
     return g;
 }
 

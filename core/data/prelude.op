@@ -76,8 +76,8 @@
 
   ;; true and false are built-in boolean literals in the parser.
 
-  ($define! child ($lambda (parent)
-                           (parent (@ $let () (@ env)))))
+  ($define! (child parent)
+    (parent '(($lambda () (env)))))
 
   ($define! *module-cache* ($comptime! (dict!)))
 
@@ -183,18 +183,10 @@
                      ($if (null? (cdr body)) (car body) (cons $begin body))))
                (cons name (map cadr bindings))))))
 
-  ($define! $defn!
-    ($vau (name params . body) env
-          (env (@ '$define! name
-                  (@ $lambda params
-                     ($if (null? (cdr body))
-                          (car body)
-                          (cons $begin body)))))))
-
   ;; Hygienic structural pattern matching (uses @ + first-class operatives!)
   ($define! $match
     ($let ()
-      ($defn! match-pred (v pat)
+      ($define! (match-pred v pat)
         ($cond
           ((= pat '_) true)
           ((null? pat) (@ null? v))
@@ -209,7 +201,7 @@
               (match-pred (@ car v) (car pat))
               (match-pred (@ cdr v) (cdr pat))))
           (true false)))
-      ($defn! match-bind (v pat body)
+      ($define! (match-bind v pat body)
         ($cond
           ((= pat '_) body)
           ((null? pat) body)
@@ -220,7 +212,7 @@
            (match-bind (@ car v) (car pat)
                        (match-bind (@ cdr v) (cdr pat) body)))
           (true body)))
-      ($defn! match-clauses (v cs)
+      ($define! (match-clauses v cs)
         ($if (null? cs)
              ()
              ($let* ((cl (car cs))
@@ -256,94 +248,94 @@
 
   ;; Lists & higher-order utilities
 
-  ($defn! caddr (lst) (car (cdr (cdr lst))))
+  ($define! (caddr lst) (car (cdr (cdr lst))))
 
-  ($defn! nth (lst n)
+  ($define! (nth lst n)
     ($if (= n 0) (car lst) (nth (cdr lst) (- n 1))))
 
   ;; Keep length & reverse tight for Tier-1/Tier-2 JIT fast path
   ($define! length
     ($let ()
-      ($defn! go (lst acc)
+      ($define! (go lst acc)
         ($if (null? lst) acc (go (cdr lst) (+ acc 1))))
       ($lambda (lst) (go lst 0))))
 
   ($define! reverse
     ($let ()
-      ($defn! go (lst acc)
+      ($define! (go lst acc)
         ($if (null? lst) acc (go (cdr lst) (cons (car lst) acc))))
       ($lambda (lst) (go lst ()))))
 
   ($define! append
     ($let ()
-      ($defn! rev-onto (a b)
+      ($define! (rev-onto a b)
         ($if (null? a) b (rev-onto (cdr a) (cons (car a) b))))
       ($lambda (a b) (rev-onto (reverse a) b))))
 
-  ($defn! range (n)
+  ($define! (range n)
     ($loop go ((k n) (acc ()))
       ($if (<= k 0) acc (go (- k 1) (cons (- k 1) acc)))))
 
   ($define! filter
     ($let ()
-      ($defn! go (pred lst acc)
+      ($define! (go pred lst acc)
         ($if (null? lst)
              (reverse acc)
              ($let ((h (car lst)))
                (go pred (cdr lst) ($if (pred h) (cons h acc) acc)))))
       ($lambda (pred lst) (go pred lst ()))))
 
-  ($defn! foldl (func acc lst)
+  ($define! (foldl func acc lst)
     ($match lst
       (() acc)
       ((h . t) (foldl func (func acc h) t))))
 
-  ($defn! foldr (func acc lst)
+  ($define! (foldr func acc lst)
     ($match lst
       (() acc)
       ((h . t) (func h (foldr func acc t)))))
 
-  ($defn! for-each! (func lst)
+  ($define! (for-each! func lst)
     ($match lst
       (() ())
       ((h . t) (func h) (for-each! func t))))
 
-  ($defn! any? (pred lst)
+  ($define! (any? pred lst)
     ($match lst
       (() false)
       ((h . t) ($if (pred h) true (any? pred t)))))
 
-  ($defn! all? (pred lst)
+  ($define! (all? pred lst)
     ($match lst
       (() true)
       ((h . t) ($if (pred h) (all? pred t) false))))
 
-  ($defn! zip (a b)
+  ($define! (zip a b)
     ($match (@ a b)
       (((ha . ta) (hb . tb)) (cons (@ ha hb) (zip ta tb)))
       (_ ())))
 
   ($define! take
     ($let ()
-      ($defn! go (n lst acc)
+      ($define! (go n lst acc)
         ($if ($or (<= n 0) (null? lst))
              (reverse acc)
              (go (- n 1) (cdr lst) (cons (car lst) acc))))
       ($lambda (n lst) (go n lst ()))))
 
-  ($defn! drop (n lst)
+  ($define! (drop n lst)
     ($if (<= n 0)
          lst
          ($match lst
            (() ())
            ((_ . t) (drop (- n 1) t)))))
 
-  ($defn! member? (x lst)
+  ($define! (member? x lst)
     ($match lst
       (() false)
       ((h . t) ($if (= x h) true (member? x t)))))
 
-  ($defn! string-join (sep xs)
+  ($define! (string-join sep xs)
     ($match xs
       (() "")
       ((x) x)
@@ -358,13 +350,13 @@
                               (car body)
                               (cons $begin body)))))))
 
-  ($defn! with-lock! (lock thunk)
+  ($define! (with-lock! lock thunk)
     (take! lock)
     ($let ((res (thunk)))
       (put! lock true)
       res))
 
-  ($defn! pfor-each! (func lst)
+  ($define! (pfor-each! func lst)
     (pmap func lst)
     ())
 
@@ -408,7 +400,7 @@
                  (sup (env 'super)))
             (env (cons (sup method) (cons (@ $quote s) args))))))
 
-  ($defn! is-a? (obj cls)
+  ($define! (is-a? obj cls)
     ($let ((target (cls '__id__)))
       ($loop walk ((c (obj '__class__)))
         ($cond

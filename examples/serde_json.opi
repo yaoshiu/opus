@@ -13,7 +13,7 @@ $begin
   ;; 1. Runtime JSON Encoder Helpers
   ;; ============================================================
 
-  $defn! json-escape-chars (cs acc)
+  $define! (json-escape-chars cs acc)
     $if (null? cs)
       reverse (cons #" acc)
       $let ((c (car cs)) (rest (cdr cs)))
@@ -24,19 +24,19 @@ $begin
           (= (char->int c) 9)  (json-escape-chars rest (cons #t (cons #\\ acc)))
           true (json-escape-chars rest (cons c acc))
 
-  $defn! json-encode-str (s)
+  $define! (json-encode-str s)
     json-escape-chars s (list #")
 
-  $defn! json-encode-bool (b)
+  $define! (json-encode-bool b)
     $if b "true" "false"
 
-  $defn! json-encode-int (n)
+  $define! (json-encode-int n)
     show n
 
-  $defn! json-encode-float (x)
+  $define! (json-encode-float x)
     show x
 
-  $defn! json-encode-list (elem-enc xs)
+  $define! (json-encode-list elem-enc xs)
     $loop go ((rest xs) (acc ()))
       $if (null? rest)
         string-append "[" (string-join "," (reverse acc)) "]"
@@ -46,16 +46,16 @@ $begin
   ;; 2. Runtime Recursive-Descent JSON Parser (Pure Opus)
   ;; ============================================================
 
-  $defn! j-ws? (c)
+  $define! (j-ws? c)
     $let ((k (char->int c)))
       $or (= k 32) (= k 10) (= k 13) (= k 9)
 
-  $defn! j-skip-ws (cs)
+  $define! (j-skip-ws cs)
     $if ($and (pair? cs) (j-ws? (car cs)))
       j-skip-ws (cdr cs)
       id cs
 
-  $defn! j-parse-str-go (cs acc)
+  $define! (j-parse-str-go cs acc)
     $if (null? cs)
       cons (reverse acc) ()
       $let ((c (car cs)) (rest (cdr cs)))
@@ -71,20 +71,20 @@ $begin
                 true (j-parse-str-go rem (cons nc acc))
           true (j-parse-str-go rest (cons c acc))
 
-  $defn! j-num-char? (c)
+  $define! (j-num-char? c)
     $let ((k (char->int c)))
       $or ($and (>= k 48) (<= k 57)) (= c #-) (= c #.) (= c #e) (= c #E) (= c #+)
 
-  $defn! j-take-num (cs acc has-dot)
+  $define! (j-take-num cs acc has-dot)
     $if ($and (pair? cs) (j-num-char? (car cs)))
       j-take-num (cdr cs) (cons (car cs) acc) ($or has-dot (= (car cs) #.) (= (car cs) #e) (= (car cs) #E))
       $let ((tok (reverse acc)))
         cons ($if has-dot (string->float tok) (string->int tok)) cs
 
-  $defn! j-drop-n (cs n)
+  $define! (j-drop-n cs n)
     $if ($or (<= n 0) (null? cs)) cs (j-drop-n (cdr cs) (- n 1))
 
-  $defn! j-parse-arr (cs acc)
+  $define! (j-parse-arr cs acc)
     $let ((cs1 (j-skip-ws cs)))
       $if ($and (pair? cs1) (= (car cs1) #]))
         cons (reverse acc) (cdr cs1)
@@ -95,7 +95,7 @@ $begin
               cons (reverse (cons v acc)) (cdr cs2)
               cons (reverse (cons v acc)) cs2
 
-  $defn! j-parse-obj (cs d)
+  $define! (j-parse-obj cs d)
     $let ((cs1 (j-skip-ws cs)))
       $if ($and (pair? cs1) (= (car cs1) #}))
         cons d (cdr cs1)
@@ -107,7 +107,7 @@ $begin
               cons d (cdr cs4)
               cons d cs4
 
-  $defn! j-parse-val (cs0)
+  $define! (j-parse-val cs0)
     $let ((cs (j-skip-ws cs0)))
       $if (null? cs)
         cons 'null ()
@@ -121,26 +121,26 @@ $begin
             (= c #n) (cons 'null (j-drop-n cs 4))
             true (j-take-num cs () false)
 
-  $defn! json-parse (str)
+  $define! (json-parse str)
     car (j-parse-val str)
 
   ;; ============================================================
   ;; 3. Runtime Field Type Validators (Used by Generated json->T)
   ;; ============================================================
 
-  $defn! j-check-int (v)
+  $define! (j-check-int v)
     $if ($and (int? v) (not (bool? v))) v (cons 'err "expected int")
 
-  $defn! j-check-float (v)
+  $define! (j-check-float v)
     $if ($or (float? v) ($and (int? v) (not (bool? v)))) v (cons 'err "expected float")
 
-  $defn! j-check-bool (v)
+  $define! (j-check-bool v)
     $if (bool? v) v (cons 'err "expected bool")
 
-  $defn! j-check-str (v)
+  $define! (j-check-str v)
     $if ($or (null? v) (pair? v)) v (cons 'err "expected string")
 
-  $defn! j-check-list (elem-chk xs)
+  $define! (j-check-list elem-chk xs)
     $if ($or (null? xs) (pair? xs))
       map elem-chk xs
       cons 'err "expected list"
@@ -149,17 +149,17 @@ $begin
   ;; 4. Compile-Time Zero-Reflection Schema Macro ($def-schema)
   ;; ============================================================
 
-  $defn! schema-cdr-n (v n)
+  $define! (schema-cdr-n v n)
     $if (= n 0) v (list 'cdr (schema-cdr-n v (- n 1)))
 
-  $defn! schema-nth-expr (v idx)
+  $define! (schema-nth-expr v idx)
     $match idx
       0 (list 'car v)
       1 (list 'cadr v)
       2 (list 'caddr v)
       _ (list 'car (schema-cdr-n v idx))
 
-  $defn! schema-enc-fn (ty)
+  $define! (schema-enc-fn ty)
     $match ty
       'int    'json-encode-int
       'float  'json-encode-float
@@ -167,7 +167,7 @@ $begin
       'bool   'json-encode-bool
       _       ($if (sym? ty) (string->sym (string-append (sym->string ty) "->json")) 'show)
 
-  $defn! schema-enc-expr (ty val-expr)
+  $define! (schema-enc-expr ty val-expr)
     $match ty
       'int         (list 'json-encode-int val-expr)
       'float       (list 'json-encode-float val-expr)
@@ -176,7 +176,7 @@ $begin
       ('list elem) (list 'json-encode-list (schema-enc-fn elem) val-expr)
       _            ($if (sym? ty) (list (string->sym (string-append (sym->string ty) "->json")) val-expr) (list 'show val-expr))
 
-  $defn! schema-dec-fn (ty)
+  $define! (schema-dec-fn ty)
     $match ty
       'int    'j-check-int
       'float  'j-check-float
@@ -184,7 +184,7 @@ $begin
       'bool   'j-check-bool
       _       ($if (sym? ty) (string->sym (string-append "dict->" (sym->string ty))) 'id)
 
-  $defn! schema-dec-expr (ty val-expr)
+  $define! (schema-dec-expr ty val-expr)
     $match ty
       'int         (list 'j-check-int val-expr)
       'float       (list 'j-check-float val-expr)
@@ -193,27 +193,27 @@ $begin
       ('list elem) (list 'j-check-list (schema-dec-fn elem) val-expr)
       _            ($if (sym? ty) (list (string->sym (string-append "dict->" (sym->string ty))) val-expr) val-expr)
 
-  $defn! schema-ser-parts (fields idx first?)
+  $define! (schema-ser-parts fields idx first?)
     $match fields
       () (list (list '$quote "}"))
       ((f-sym fty) . rest)
         $let ((prefix (string-append ($if first? "{\"" ",\"") (sym->string f-sym) "\":")) (vexpr (schema-nth-expr '__u idx)))
           cons (list '$quote prefix) (cons (schema-enc-expr fty vexpr) (schema-ser-parts rest (+ idx 1) false))
 
-  $defn! schema-getters (tstr fields idx)
+  $define! (schema-getters tstr fields idx)
     $match fields
       () ()
       ((f-sym _) . rest)
         $let ((gname (string->sym (string-append tstr "-" (sym->string f-sym)))))
-          cons (list '$defn! gname '(__u) (schema-nth-expr '__u idx)) (schema-getters tstr rest (+ idx 1))
+          cons (list '$define! (list gname '__u) (schema-nth-expr '__u idx)) (schema-getters tstr rest (+ idx 1))
 
-  $defn! schema-de-args (fields)
+  $define! (schema-de-args fields)
     $match fields
       () ()
       ((f-sym fty) . rest)
         cons (schema-dec-expr fty (list 'dict-get! '__d (list '$quote (sym->string f-sym)))) (schema-de-args rest)
 
-  $defn! schema-field-names (fields)
+  $define! (schema-field-names fields)
     $match fields
       () ()
       ((f-sym _) . rest) (cons f-sym (schema-field-names rest))
@@ -224,11 +224,11 @@ $begin
         env
           cons '$begin
             append
-              list (list '$defn! ctor-sym fnames (cons 'list fnames))
+              list (list '$define! (cons ctor-sym fnames) (cons 'list fnames))
               append getters
                 list
-                  list '$defn! ser-sym '(__u) ser-body
-                  list '$defn! ddec-sym '(__d) ddec-body
-                  list '$defn! jdec-sym '(__s) (list ddec-sym (list 'json-parse '__s))
+                  list '$define! (list ser-sym '__u) ser-body
+                  list '$define! (list ddec-sym '__d) ddec-body
+                  list '$define! (list jdec-sym '__s) (list ddec-sym (list 'json-parse '__s))
 
   $export json-encode-str json-encode-bool json-encode-int json-encode-float json-encode-list json-parse j-check-int j-check-float j-check-bool j-check-str j-check-list $def-schema

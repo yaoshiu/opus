@@ -10,7 +10,7 @@ $begin
   displayln! (string-append "1. Exception:     " r1)
 
   ;; 2. Nested Dependency Injection / Reader (auto-delegates unhandled effects!)
-  $defn! greet ()
+  $define! (greet)
     string-append "Hello, " (perform! 'ask-user) " from " (perform! 'ask-lang) "!"
   $define! r2
     $handle
@@ -20,7 +20,7 @@ $begin
   displayln! (string-append "2. Nested DI:     " r2)
 
   ;; 3. Generator / yield (with return clause!)
-  $defn! gen-squares (n)
+  $define! (gen-squares n)
     $loop go ((i 1))
       $when (<= i n)
         perform! 'yield (* i i)
@@ -39,7 +39,7 @@ $begin
       (flip k) (append (k true) (k false))
   displayln! (string-append "4a. Flip branch:  " (show r4a))
 
-  $defn! choose (xs)
+  $define! (choose xs)
     $match xs
       () (perform! 'empty)
       (h . t) ($if (perform! 'flip) h (choose t))
@@ -55,16 +55,16 @@ $begin
 
   ;; 5. Cooperative Coroutine Scheduler as a Pure Effect Handler!
   $define! coro-log (ref! ())
-  $defn! clog! (x) (ref-set! coro-log (append (deref! coro-log) (@ x)))
+  $define! (clog! x) (ref-set! coro-log (append (deref! coro-log) (@ x)))
   $define! ready-q (ref! ())
-  $defn! q-push! (f) (ref-set! ready-q (append (deref! ready-q) (@ f)))
-  $defn! q-run-next! ()
+  $define! (q-push! f) (ref-set! ready-q (append (deref! ready-q) (@ f)))
+  $define! (q-run-next!)
     $let ((q (deref! ready-q)))
       $when (pair? q)
         ref-set! ready-q (cdr q)
         (car q)
 
-  $defn! run-scheduler (main-thunk)
+  $define! (run-scheduler main-thunk)
     $handle (main-thunk)
       (return _) (q-run-next!)
       (yield k)

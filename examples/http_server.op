@@ -5,9 +5,9 @@
   ($define! crlf "\r\n")
 
   ;; Fast O(n) tail-recursive Fibonacci (compiled to unboxed/OSR native loop!)
-  ($defn! fib-iter (n a b)
+  ($define! (fib-iter n a b)
     ($if (= n 0) a (fib-iter (- n 1) b (+ a b))))
-  ($defn! fib (n) (fib-iter n 0 1))
+  ($define! (fib n) (fib-iter n 0 1))
 
   ;; Shared server state
   ($define! start-ms (now-ms!))
@@ -22,7 +22,7 @@
              ($if p p 8080)))))
 
   ;; Build an HTTP/1.1 response
-  ($defn! http-resp (status content-type body)
+  ($define! (http-resp status content-type body)
     (string-append
       "HTTP/1.1 " status crlf
       "Content-Type: " content-type crlf
@@ -33,7 +33,7 @@
       body))
 
   ;; Route handler
-  ($defn! route (path req-id)
+  ($define! (route path req-id)
     ($cond
       ((= path "/ping")
        (http-resp "200 OK" "text/plain" "pong"))
@@ -75,7 +75,7 @@
                   (string-append "Not Found: " path)))))
 
   ;; Per-connection green thread handler
-  ($defn! handle-client (sock)
+  ($define! (handle-client sock)
     ($define! raw (tcp-recv! sock 4096))
     ($unless (null? raw)
       ($let* ((lines (string-split crlf raw))
@@ -93,7 +93,7 @@
                              (show port)
                              " (" (show (num-cpus!)) " CPU cores)"))
 
-  ($defn! accept-loop ()
+  ($define! (accept-loop)
     ($define! client (tcp-accept! listener))
     ($async! (handle-client client))
     (accept-loop))

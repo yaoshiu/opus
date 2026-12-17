@@ -4,13 +4,13 @@
 $begin
   $define! secret 10
 
-  $defn! helper (x)
+  $define! (helper x)
     + x secret
 
-  $defn! cube (x)
+  $define! (cube x)
     * x (* x x)
 
-  $defn! shifted-cube (x)
+  $define! (shifted-cube x)
     helper (cube x)
 
   $export cube shifted-cube

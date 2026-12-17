@@ -2,7 +2,7 @@
 ;; Run with: opus examples/llvm_bench.op
 
 ($begin
-  ($defn! bench (label thunk)
+  ($define! (bench label thunk)
     ($let* ((t0 (now-ms!))
             (res (thunk))
             (dt (- (now-ms!) t0)))
@@ -11,20 +11,20 @@
         dt)))
 
   ;; 1. fib-rec(38)
-  ($defn! fib-hs (n)
+  ($define! (fib-hs n)
     ($if (< n 2) n (+ (fib-hs (- n 1)) (fib-hs (- n 2)))))
-  ($defn! fib-llvm (n)
+  ($define! (fib-llvm n)
     ($if (< n 2) n (+ (fib-llvm (- n 1)) (fib-llvm (- n 2)))))
   (llvm-compile! fib-llvm)
 
   ;; 2. tak(24, 16, 8)
-  ($defn! tak-hs (x y z)
+  ($define! (tak-hs x y z)
     ($if (< y x)
          (tak-hs (tak-hs (- x 1) y z)
                  (tak-hs (- y 1) z x)
                  (tak-hs (- z 1) x y))
          z))
-  ($defn! tak-llvm (x y z)
+  ($define! (tak-llvm x y z)
     ($if (< y x)
          (tak-llvm (tak-llvm (- x 1) y z)
                    (tak-llvm (- y 1) z x)
@@ -33,13 +33,13 @@
   (llvm-compile! tak-llvm)
 
   ;; 3. ack(3, 10)
-  ($defn! ack-hs (m n)
+  ($define! (ack-hs m n)
     ($if (= m 0)
          (+ n 1)
          ($if (= n 0)
               (ack-hs (- m 1) 1)
               (ack-hs (- m 1) (ack-hs m (- n 1))))))
-  ($defn! ack-llvm (m n)
+  ($define! (ack-llvm m n)
     ($if (= m 0)
          (+ n 1)
          ($if (= n 0)
@@ -48,9 +48,9 @@
   (llvm-compile! ack-llvm)
 
   ;; 4. sum(1..500,000,000)
-  ($defn! sum-hs (n acc)
+  ($define! (sum-hs n acc)
     ($if (= n 0) acc (sum-hs (- n 1) (+ acc n))))
-  ($defn! sum-llvm (n acc)
+  ($define! (sum-llvm n acc)
     ($if (= n 0) acc (sum-llvm (- n 1) (+ acc n))))
   (llvm-compile! sum-llvm)
 

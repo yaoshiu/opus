@@ -17,10 +17,10 @@ $module
   $define! *wwait*  (ref! (dict!))
 
   ;; Amortized O(1) FIFO ready queue
-  $defn! enqueue! (thunk)
+  $define! (enqueue! thunk)
     ref-set! *q-tail* (cons thunk (deref! *q-tail*))
 
-  $defn! dequeue! ()
+  $define! (dequeue!)
     $let ((h (deref! *q-head*)))
       $if (pair? h)
         $begin
@@ -35,7 +35,7 @@ $module
               car rev
 
   ;; Epoll interest sync (combines read=1 and write=2 waiters on same fd)
-  $defn! sync-epoll! (fd)
+  $define! (sync-epoll! fd)
     $let*
       (ep (deref! *epfd*))
         rw (deref! *rwait*)
@@ -46,7 +46,7 @@ $module
         epoll-del! ep fd
 
   ;; Timer queue helpers
-  $defn! wake-timers! ()
+  $define! (wake-timers!)
     $let ((now (now-ms!)))
       $loop go ((ts (deref! *timers*)) (keep ()))
         $match ts
@@ -58,7 +58,7 @@ $module
                 go rest keep
               go rest (cons (cons dl k) keep)
 
-  $defn! next-timeout-ms ()
+  $define! (next-timeout-ms)
     $let ((ts (deref! *timers*)))
       $if (null? ts)
         id -1
@@ -71,10 +71,10 @@ $module
                   $let ((r ($if (< rem 0) 0 rem)))
                     go rest ($if ($or (< best 0) (< r best)) r best)
 
-  $defn! has-waiters? ()
+  $define! (has-waiters?)
     $or (pair? (deref! *timers*)) (> (dict-len! (deref! *rwait*)) 0) (> (dict-len! (deref! *wwait*)) 0)
 
-  $defn! dispatch-io-events! (evs)
+  $define! (dispatch-io-events! evs)
     $let*
       (rw (deref! *rwait*))
         ww (deref! *wwait*)
@@ -94,21 +94,21 @@ $module
                 enqueue! ($lambda () (k ()))
             go rest
 
-  $defn! poll-io! ()
+  $define! (poll-io!)
     $let ((to (next-timeout-ms)))
       $let ((evs (epoll-wait! (deref! *epfd*) to)))
         dispatch-io-events! evs
         wake-timers!
 
   ;; Low-level suspension points (via delimited shift!)
-  $defn! await-read! (fd)
+  $define! (await-read! fd)
     shift!
       $lambda (k)
         $begin
           dict-set! (deref! *rwait*) fd k
           sync-epoll! fd
 
-  $defn! await-write! (fd)
+  $define! (await-write! fd)
     shift!
       $lambda (k)
         $begin
@@ -120,25 +120,25 @@ $module
   ;; ============================================================
 
   $pub
-    $defn! go! (thunk)
+    $define! (go! thunk)
       enqueue! thunk
 
-    $defn! yield! ()
+    $define! (yield!)
       shift!
         $lambda (k)
           enqueue! ($lambda () (k ()))
 
-    $defn! sleep-ms! (ms)
+    $define! (sleep-ms! ms)
       $let ((dl (+ (now-ms!) ms)))
         shift!
           $lambda (k)
             ref-set! *timers* (cons (cons dl k) (deref! *timers*))
 
     ;; Lock-free coroutine channel (FIFO)
-    $defn! chan! ()
+    $define! (chan!)
       @ (ref! ()) (ref! ()) (ref! ())
 
-    $defn! send! (ch val)
+    $define! (send! ch val)
       $let*
         (bh (car ch))
           bt (cadr ch)
@@ -150,7 +150,7 @@ $module
             enqueue! ($lambda () (k val))
           ref-set! bt (cons val (deref! bt))
 
-    $defn! recv! (ch)
+    $define! (recv! ch)
       $let*
         (bh (car ch))
           bt (cadr ch)
@@ -171,17 +171,17 @@ $module
                   ref-set! ws (append (deref! ws) (@ k))
 
     ;; Structured concurrency: run f concurrently across xs, preserve order
-    $defn! async-map (f xs)
+    $define! (async-map f xs)
       $let ((chs (map ($lambda (x) ($let ((ch (chan!))) ($begin (go! ($lambda () (send! ch (f x)))) ch))) xs)))
         map recv! chs
 
     ;; Non-blocking colorless TCP sockets
-    $defn! listen! (host port)
+    $define! (listen! host port)
       $let ((lfd (tcp-listen! host port)))
         fd-nonblock! lfd
         id lfd
 
-    $defn! accept! (lfd)
+    $define! (accept! lfd)
       $loop go ()
         $let ((r (tcp-accept-nb! lfd)))
           $if (= r 'would-block)
@@ -190,14 +190,14 @@ $module
               go
             id r
 
-    $defn! connect! (host port)
+    $define! (connect! host port)
       $let ((res (tcp-connect-nb! host port)))
         $let ((fd (car res)) (ready (cdr res)))
           $unless ready
             await-write! fd
           id fd
 
-    $defn! recv-str! (fd maxn)
+    $define! (recv-str! fd maxn)
       $loop go ()
         $let ((r (tcp-recv-nb! fd maxn)))
           $if (= r 'would-block)
@@ -206,7 +206,7 @@ $module
               go
             id r
 
-    $defn! send-str! (fd data)
+    $define! (send-str! fd data)
       $loop go ((rem data))
         $if (= (string-length rem) 0)
           id ()
@@ -217,14 +217,14 @@ $module
               (< n (string-length rem)) (go (drop n rem))
               true ()
 
-    $defn! close! (fd)
+    $define! (close! fd)
       dict-del! (deref! *rwait*) fd
       dict-del! (deref! *wwait*) fd
       epoll-del! (deref! *epfd*) fd
       tcp-close! fd
 
     ;; Run main thunk inside the epoll event loop until all fibers complete
-    $defn! run! (main-thunk)
+    $define! (run! main-thunk)
       $let ((ep (epoll-create!)) (res (ref! ())))
         ref-set! *epfd* ep
         ref-set! *q-head* ()
