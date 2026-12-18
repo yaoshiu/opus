@@ -33,8 +33,8 @@
      st-vtables st-vtable-seen st-effects st-eff-ctx st-abort-target
      st-ev-defs st-res-defs st-res-seen st-handler-fns
      st-type-origins st-gen-types st-gen-fns st-gen-fn-cache st-gen-impls
-     st-clos-id st-clos-sigs st-fn-sig-info st-fn-irs st-glob-irs st-fn-cnames
-     hook-eval-gen-type closure-struct? check-reset!
+     st-clos-id st-clos-sigs st-fn-sig-info st-fn-irs st-glob-irs st-fn-cnames st-fn-defs
+     hook-eval-gen-type hook-peval-ct-int closure-struct? check-reset!
      register-drop-type! register-type-def! assert-runtime-type! assert-independent!
      ir-type default-runtime-type make-init-ct-env resolve-ct-path resolve-val-path))
   ($import sys/own
@@ -50,6 +50,8 @@
      eval-type-expr))
   ($import sys/clos
     (clos-collect-fv clos-rewrite-expr find-fn-sig-for-type))
+  ($import sys/peval
+    (peval-fn-body peval-ct-int))
 
   ;; Ensure vtable for (Trait, ConcreteType) is registered
   ($define! (ensure-vtable! trait-sym conc-t)
@@ -1593,7 +1595,8 @@
             (env-def! benv (car ps) (car ts))
             (own-bind! (car ps) (car ts))
             (bind-ps (cdr ps) (cdr ts))))
-        ($let* ((body-ir (check-seq benv ct-env rest ret-t ()))
+        ($let* ((pe-rest (peval-fn-body pnames rest ct-env))
+                (body-ir (check-seq benv ct-env pe-rest ret-t ()))
                 (drops (own-pop-scope! pnames))
                 (full-body (wrap-drops body-ir drops)))
           (ref-set! st-eff-ctx ())
@@ -1814,10 +1817,23 @@
     ($define! (check-program raw-forms)
       (check-reset!)
       (ref-set! hook-eval-gen-type eval-gen-type!)
+      (ref-set! hook-peval-ct-int peval-ct-int)
       ($let* ((init-forms (flatten-top raw-forms ()))
               (ct-env (make-init-ct-env))
               (tenv (env-new ()))
               (expanded-rev (ref ())))
+
+        ;; Pass 0: Pre-register top-level runtime function bodies for CTFE & mixed-stage peval
+        ($loop p0 ((fs init-forms))
+          ($when (pair? fs)
+            ($let ((f (car fs)))
+              ($when ($and (pair? f) ($and (= (car f) '$def!) ($and (pair? (cdr f)) (pair? (cadr f)))))
+                ($let* ((lhs (cadr f))
+                        (body (cdr (cdr f))))
+                  ($when ($and (sym? (car lhs)) ($and (pair? body)
+                         (not ($or (is-type-def-rhs? (car body)) (is-module-rhs? (car body))))))
+                    (dict-set! (deref st-fn-defs) (car lhs) (list (cdr lhs) body))))))
+            (p0 (cdr fs))))
 
         ;; Pass 1: Comptime $vau expansion, value defs ($struct/$enum/$sig/$vau/$module/generators/aliases), $import, and $:
         ($loop p1 ((fs init-forms))

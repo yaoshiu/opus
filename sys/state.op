@@ -93,9 +93,11 @@
     ($define! st-fn-irs         (ref ()))
     ($define! st-glob-irs       (ref ()))
     ($define! st-fn-cnames      (ref (dict)))  ;; sym -> mangled C fn name
+    ($define! st-fn-defs        (ref (dict)))  ;; sym -> (pnames body-forms) for online peval / CTFE
 
-    ;; Forward hook set by sys/check.op so sys/teval.op stays acyclic
+    ;; Forward hooks set by sys/check.op so lower layers stay acyclic
     ($define! hook-eval-gen-type (ref false))
+    ($define! hook-peval-ct-int  (ref false))
 
     ($define! (closure-struct? t)
       ($and (struct-type? t) (dict-has? (deref st-clos-sigs) (struct-cname t))))
@@ -137,7 +139,8 @@
       (ref-set! st-fn-sig-info (dict))
       (ref-set! st-fn-irs ())
       (ref-set! st-glob-irs ())
-      (ref-set! st-fn-cnames (dict)))
+      (ref-set! st-fn-cnames (dict))
+      (ref-set! st-fn-defs (dict)))
 
     ($define! (register-drop-type! t)
       ($when (needs-drop? t)

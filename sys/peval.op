@@ -1,0 +1,493 @@
+;; sys/peval.op - Online Mixed-Stage Partial Evaluator (Static / Dynamic + Mixed-Stage $vau + CTFE)
+;; Layer 4 of the Opus-Sys front-end (depends on sys/types, sys/state, sys/teval).
+;;
+;; Every PE value is either:
+;;   ('static val)   -- compile-time known scalar, AST, or env pair (pe-env . ct-env)
+;;   ('dynamic ast)  -- residual Opus-Sys expression to be type/ownership-checked & compiled to C11
+;;   ('pe-bail)      -- fuel exhausted during unfolding; caller falls back to residual call
+
+($module
+  ($import sys/types
+    (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env type-size))
+  ($import sys/state
+    (env-new env-def! env-get resolve-ct-path st-fn-defs))
+  ($import sys/teval
+    (eval-type-expr))
+
+  ($define! pe-tmp-id (ref 0))
+
+  ($define! (pe-fresh-sym)
+    (string->sym (string-append "_pe_" (show (atomic-add! pe-tmp-id 1)))))
+
+  ($define! (pe-static? pv)
+    ($and (pair? pv) (= (car pv) 'static)))
+
+  ($define! (pe-bail? pv)
+    ($and (pair? pv) (= (car pv) 'pe-bail)))
+
+  ($define! (pe-scalar? v)
+    ($or (int? v) ($or (float? v) ($or (bool? v) (string? v)))))
+
+  ($define! (pe-static-scalar? pv)
+    ($and (pe-static? pv) (pe-scalar? (cadr pv))))
+
+  ($define! (pe-residualize pv)
+    ($cond
+      ((pe-static? pv)
+       ($let ((v (cadr pv)))
+         ($cond
+           ((bool? v) ($if v 'true 'false))
+           (true v))))
+      (($and (pair? pv) (= (car pv) 'dynamic)) (cadr pv))
+      (true pv)))
+
+  ;; Conservative purity check: only pure functions may be unfolded/specialized in peval
+  ($define! (pe-pure-expr? expr)
+    ($cond
+      ((not (pair? expr)) true)
+      (true
+       ($let ((hd (car expr)))
+         ($cond
+           (($or (= hd 'set!) ($or (= hd 'mut) ($or (= hd 'box-new) ($or (= hd 'array-set!)
+            ($or (= hd '$perform!) ($or (= hd '$handle) ($or (= hd 'live-boxes)
+            ($or (= hd '$lambda) ($or (= hd '$move-lambda)
+            ($or (= hd 'print-i64!) ($or (= hd 'print-usize!) ($or (= hd 'print-f64!)
+            ($or (= hd 'print-bool!) (= hd 'print-str!))))))))))))))
+            false)
+           (true (all? pe-pure-expr? (cdr expr))))))))
+
+  ($define! (pe-mentions? nm x)
+    ($cond
+      ((sym? x) (= x nm))
+      ((pair? x) ($or (pe-mentions? nm (car x)) (pe-mentions? nm (cdr x))))
+      (true false)))
+
+  ;; Check if a $let binding `nm` is safe to propagate as Static into `forms`
+  ;; (False if mutated, borrowed via ref/mut, or captured inside a closure!)
+  ($define! (pe-can-inline-let? nm forms)
+    ($define! (ok? e)
+      ($cond
+        ((not (pair? e)) true)
+        (true
+         ($let ((hd (car e)) (args (cdr e)))
+           ($cond
+             (($or (= hd 'set!) ($or (= hd 'ref) ($or (= hd 'mut) (= hd 'array-set!))))
+              ($if ($and (pair? args) ($or (= (car args) nm)
+                     ($and (pair? (car args)) ($and (= (car (car args)) '.) (= (cadr (car args)) nm)))))
+                   false
+                   (all? ok? args)))
+             (($or (= hd '$lambda) (= hd '$move-lambda))
+              (not (pe-mentions? nm args)))
+             (true (all? ok? e)))))))
+    (all? ok? forms))
+
+  ;; Bind $vau / function parameters in a PE env
+  ($define! (pe-bind-vau-params! env ps args)
+    ($cond
+      ((null? ps) ())
+      ((sym? ps)
+       ($unless (= ps '_)
+         (env-def! env ps (list 'static args))))
+      ((pair? ps)
+       ($begin
+         ($unless (= (car ps) '_)
+           (env-def! env (car ps) (list 'static (car args))))
+         (pe-bind-vau-params! env (cdr ps) (cdr args))))
+      (true ())))
+
+  ($define! (pe-num-op? s)
+    ($or (= s '+) ($or (= s '-) ($or (= s '*) ($or (= s '/) (= s 'mod))))))
+
+  ($define! (pe-cmp-op? s)
+    ($or (= s '=) ($or (= s '!=) ($or (= s '<) ($or (= s '<=) ($or (= s '>) (= s '>=)))))))
+
+  ($define! (pe-apply-num-op op a b)
+    ($cond
+      ((= op '+)   (+ a b))
+      ((= op '-)   (- a b))
+      ((= op '*)   (* a b))
+      ((= op '/)   (/ a b))
+      ((= op 'mod) (mod a b))
+      (true 0)))
+
+  ($define! (pe-apply-cmp-op op a b)
+    ($cond
+      ((= op '=)  (= a b))
+      ((= op '!=) (!= a b))
+      ((= op '<)  (< a b))
+      ((= op '<=) (<= a b))
+      ((= op '>)  (> a b))
+      ((= op '>=) (>= a b))
+      (true false)))
+
+  ($define! (pe-eval-binop op pa pb)
+    ($cond
+      (($or (pe-bail? pa) (pe-bail? pb)) '(pe-bail))
+      ;; Both static numbers -> fold at compile time!
+      (($and (pe-static? pa) ($and (pe-static? pb)
+             ($and ($or (int? (cadr pa)) (float? (cadr pa)))
+                   ($or (int? (cadr pb)) (float? (cadr pb))))))
+       ($let ((a (cadr pa)) (b (cadr pb)))
+         ($cond
+           (($and ($or (= op '/) (= op 'mod)) ($or (= b 0) (= b 0.0)))
+            (list 'dynamic (list op (pe-residualize pa) (pe-residualize pb))))
+           ((pe-num-op? op) (list 'static (pe-apply-num-op op a b)))
+           ((pe-cmp-op? op) (list 'static (pe-apply-cmp-op op a b)))
+           (true (list 'dynamic (list op (pe-residualize pa) (pe-residualize pb)))))))
+      ;; Both static bools/syms for = / !=
+      (($and (pe-static? pa) ($and (pe-static? pb) ($or (= op '=) (= op '!=))))
+       (list 'static ($if (= op '=) (= (cadr pa) (cadr pb)) (!= (cadr pa) (cadr pb)))))
+      ;; Algebraic simplifications on mixed Static + Dynamic!
+      (($and (= op '+) ($and (pe-static? pb) ($or (= (cadr pb) 0) (= (cadr pb) 0.0)))) pa)
+      (($and (= op '+) ($and (pe-static? pa) ($or (= (cadr pa) 0) (= (cadr pa) 0.0)))) pb)
+      (($and (= op '-) ($and (pe-static? pb) ($or (= (cadr pb) 0) (= (cadr pb) 0.0)))) pa)
+      (($and (= op '*) ($and (pe-static? pb) ($or (= (cadr pb) 1) (= (cadr pb) 1.0)))) pa)
+      (($and (= op '*) ($and (pe-static? pa) ($or (= (cadr pa) 1) (= (cadr pa) 1.0)))) pb)
+      (($and (= op '*) ($and (pe-static? pb) ($and (= (cadr pb) 0) ($and (= (car pa) 'dynamic) (sym? (cadr pa))))))
+       '(static 0))
+      (($and (= op '*) ($and (pe-static? pa) ($and (= (cadr pa) 0) ($and (= (car pb) 'dynamic) (sym? (cadr pb))))))
+       '(static 0))
+      (true (list 'dynamic (list op (pe-residualize pa) (pe-residualize pb))))))
+
+  ($define! (pe-eval-seq exprs pe-env ct-env fuel in-vau?)
+    ($cond
+      ((null? exprs) '(static ()))
+      ((null? (cdr exprs)) (pe-eval (car exprs) pe-env ct-env fuel in-vau?))
+      (true
+       ($let ((acc-rev (ref ())))
+         ($loop go ((es exprs))
+           ($if (null? (cdr es))
+                ($let ((last (pe-eval (car es) pe-env ct-env fuel in-vau?)))
+                  ($cond
+                    ((pe-bail? last) '(pe-bail))
+                    ((null? (deref acc-rev)) last)
+                    (true (list 'dynamic (cons '$begin (reverse (cons (pe-residualize last) (deref acc-rev))))))))
+                ($let ((r (pe-eval (car es) pe-env ct-env fuel in-vau?)))
+                  ($cond
+                    ((pe-bail? r) '(pe-bail))
+                    ((pe-static? r) (go (cdr es))) ;; Pure static side-effect-free expr in non-tail position
+                    (true
+                     ($begin
+                       (ref-set! acc-rev (cons (pe-residualize r) (deref acc-rev)))
+                       (go (cdr es))))))))))))
+
+  ;; Evaluate a loop inside peval (used for mixed-stage $vau loops like unroll-mul and CTFE loops)
+  ($define! (pe-run-loop lnm pnames init-pvs body pe-env ct-env fuel in-vau?)
+    ($if (<= fuel 0)
+         '(pe-bail)
+         ($let ((sub (env-new pe-env)))
+           (env-def! sub lnm (list 'pe-loop lnm pnames body pe-env))
+           ($loop bp ((ps pnames) (vs init-pvs))
+             ($when (pair? ps)
+               (env-def! sub (car ps) (car vs))
+               (bp (cdr ps) (cdr vs))))
+           (pe-eval-seq body sub ct-env (- fuel 1) in-vau?))))
+
+  ;; Core online partial evaluator
+  ($define! (pe-eval expr pe-env ct-env fuel in-vau?)
+    ($cond
+      ((<= fuel 0) '(pe-bail))
+      ((null? expr) '(static ()))
+      ((int? expr)    (list 'static expr))
+      ((float? expr)  (list 'static expr))
+      ((bool? expr)   (list 'static expr))
+      ((string? expr) (list 'static expr))
+      ((sym? expr)
+       ($cond
+         ((= expr 'true)  '(static true))
+         ((= expr 'false) '(static false))
+         (true
+          ($let ((v (env-get pe-env expr)))
+            ($if v v (list 'dynamic expr))))))
+      ((pair? expr)
+       ($let ((hd (car expr)) (args (cdr expr)))
+         ($cond
+           ;; Quoted AST (for $vau)
+           (($or (= hd 'quote) (= hd '$quote))
+            (list 'static (car args)))
+
+           ;; (eval expr env) inside mixed-stage $vau!
+           (($and in-vau? (= hd 'eval))
+            ($let ((e-val (pe-eval (car args) pe-env ct-env fuel in-vau?))
+                   (env-val (pe-eval (cadr args) pe-env ct-env fuel in-vau?)))
+              ($if ($and (pe-static? e-val) ($and (pe-static? env-val) (pair? (cadr env-val))))
+                   (pe-eval (cadr e-val) (car (cadr env-val)) (cdr (cadr env-val)) (- fuel 1) false)
+                   (list 'dynamic expr))))
+
+           ;; Comptime (sizeof T) -> Static(size)
+           ((= hd 'sizeof)
+            ($let ((t (eval-type-expr ct-env (car args) false)))
+              (list 'static (type-size t))))
+
+           ;; ($if cond then [else]) -> dead-branch pruning when cond is Static!
+           ((= hd '$if)
+            ($let ((c (pe-eval (car args) pe-env ct-env fuel in-vau?)))
+              ($cond
+                ((pe-bail? c) '(pe-bail))
+                (($and (pe-static? c) (bool? (cadr c)))
+                 ($if (cadr c)
+                      (pe-eval (cadr args) pe-env ct-env fuel in-vau?)
+                      ($if (pair? (cdr (cdr args)))
+                           (pe-eval (caddr args) pe-env ct-env fuel in-vau?)
+                           '(static ()))))
+                (true
+                 ($let* ((t (pe-eval (cadr args) pe-env ct-env fuel in-vau?))
+                         (e ($if (pair? (cdr (cdr args)))
+                                 (pe-eval (caddr args) pe-env ct-env fuel in-vau?)
+                                 false)))
+                   ($if ($or (pe-bail? t) ($and e (pe-bail? e)))
+                        '(pe-bail)
+                        (list 'dynamic
+                              ($if e
+                                   (list '$if (pe-residualize c) (pe-residualize t) (pe-residualize e))
+                                   (list '$if (pe-residualize c) (pe-residualize t))))))))))
+
+           ;; ($begin e1 e2 ...)
+           ((= hd '$begin)
+            (pe-eval-seq args pe-env ct-env fuel in-vau?))
+
+           ;; ($let / $let* bindings body...)
+           (($or (= hd '$let) (= hd '$let*))
+            ($let ((sub (env-new pe-env))
+                   (kept-rev (ref ()))
+                   (body (cdr args))
+                   (bailed (ref false)))
+              ($loop go-b ((bs (car args)))
+                ($when ($and (pair? bs) (not (deref bailed)))
+                  ($let* ((b (car bs))
+                          (nm (car b))
+                          (rv (pe-eval (cadr b) sub ct-env fuel in-vau?)))
+                    ($cond
+                      ((pe-bail? rv) (ref-set! bailed true))
+                      (($or in-vau? ($and (pe-static-scalar? rv) (pe-can-inline-let? nm body)))
+                       (env-def! sub nm rv))
+                      (true
+                       ($begin
+                         (env-def! sub nm (list 'dynamic nm))
+                         (ref-set! kept-rev (cons (list nm (pe-residualize rv)) (deref kept-rev)))))))
+                  (go-b (cdr bs))))
+              ($if (deref bailed)
+                   '(pe-bail)
+                   ($let ((br (pe-eval-seq body sub ct-env fuel in-vau?)))
+                     ($cond
+                       ((pe-bail? br) '(pe-bail))
+                       ((null? (deref kept-rev)) br)
+                       (true (list 'dynamic (list '$let (reverse (deref kept-rev)) (pe-residualize br)))))))))
+
+           ;; ($loop lnm ((v init) ...) body...)
+           ((= hd '$loop)
+            ($let* ((lnm (car args))
+                    (bs (cadr args))
+                    (body (cdr (cdr args)))
+                    (pnames (map car bs))
+                    (init-pvs (map ($lambda (b) (pe-eval (cadr b) pe-env ct-env fuel in-vau?)) bs))
+                    (zip-inits ($loop zb ((ps pnames) (vs init-pvs) (acc ()))
+                                 ($if (null? ps) (reverse acc)
+                                      (zb (cdr ps) (cdr vs) (cons (list (car ps) (pe-residualize (car vs))) acc))))))
+              ($cond
+                ((any? pe-bail? init-pvs) '(pe-bail))
+                ;; Unroll loop inside $vau or when all loop vars are Static (CTFE)
+                (($or in-vau? ($and (all? pe-static? init-pvs) (pe-pure-expr? (cons '$begin body))))
+                 ($let ((res (pe-run-loop lnm pnames init-pvs body pe-env ct-env fuel in-vau?)))
+                   ($if (pe-bail? res)
+                        ($if in-vau?
+                             '(pe-bail)
+                             ;; Fallback: residualize runtime $loop
+                             ($let ((sub (env-new pe-env)))
+                               (env-def! sub lnm (list 'dynamic lnm))
+                               ($loop bp ((ps pnames))
+                                 ($when (pair? ps)
+                                   (env-def! sub (car ps) (list 'dynamic (car ps)))
+                                   (bp (cdr ps))))
+                               ($let ((rb (pe-eval-seq body sub ct-env (- fuel 1) false)))
+                                 (list 'dynamic (list '$loop lnm zip-inits (pe-residualize rb))))))
+                        res)))
+                (true
+                 ;; Runtime loop: residualize with partially evaluated inits & body
+                 ($let ((sub (env-new pe-env)))
+                   (env-def! sub lnm (list 'dynamic lnm))
+                   ($loop bp ((ps pnames))
+                     ($when (pair? ps)
+                       (env-def! sub (car ps) (list 'dynamic (car ps)))
+                       (bp (cdr ps))))
+                   ($let ((rb (pe-eval-seq body sub ct-env (- fuel 1) false)))
+                     ($if (pe-bail? rb)
+                          '(pe-bail)
+                          (list 'dynamic (list '$loop lnm zip-inits (pe-residualize rb))))))))))
+
+           ;; Arithmetic & comparison operators
+           (($or (pe-num-op? hd) (pe-cmp-op? hd))
+            ($if ($and (= hd '-) (null? (cdr args)))
+                 ($let ((pa (pe-eval (car args) pe-env ct-env fuel in-vau?)))
+                   ($cond
+                     ((pe-bail? pa) '(pe-bail))
+                     (($and (pe-static? pa) ($or (int? (cadr pa)) (float? (cadr pa))))
+                      (list 'static (- 0 (cadr pa))))
+                     (true (list 'dynamic (list '- (pe-residualize pa))))))
+                 ($let ((pa (pe-eval (car args) pe-env ct-env fuel in-vau?))
+                        (pb (pe-eval (cadr args) pe-env ct-env fuel in-vau?)))
+                   (pe-eval-binop hd pa pb))))
+
+           ;; Boolean operators
+           ((= hd 'not)
+            ($let ((pa (pe-eval (car args) pe-env ct-env fuel in-vau?)))
+              ($cond
+                ((pe-bail? pa) '(pe-bail))
+                (($and (pe-static? pa) (bool? (cadr pa))) (list 'static (not (cadr pa))))
+                (true (list 'dynamic (list 'not (pe-residualize pa)))))))
+
+           ((= hd '$and)
+            ($let ((pa (pe-eval (car args) pe-env ct-env fuel in-vau?)))
+              ($cond
+                ((pe-bail? pa) '(pe-bail))
+                (($and (pe-static? pa) (bool? (cadr pa)))
+                 ($if (cadr pa) (pe-eval (cadr args) pe-env ct-env fuel in-vau?) '(static false)))
+                (true
+                 ($let ((pb (pe-eval (cadr args) pe-env ct-env fuel in-vau?)))
+                   ($if (pe-bail? pb) '(pe-bail)
+                        (list 'dynamic (list '$and (pe-residualize pa) (pe-residualize pb)))))))))
+
+           ((= hd '$or)
+            ($let ((pa (pe-eval (car args) pe-env ct-env fuel in-vau?)))
+              ($cond
+                ((pe-bail? pa) '(pe-bail))
+                (($and (pe-static? pa) (bool? (cadr pa)))
+                 ($if (cadr pa) '(static true) (pe-eval (cadr args) pe-env ct-env fuel in-vau?)))
+                (true
+                 ($let ((pb (pe-eval (cadr args) pe-env ct-env fuel in-vau?)))
+                   ($if (pe-bail? pb) '(pe-bail)
+                        (list 'dynamic (list '$or (pe-residualize pa) (pe-residualize pb)))))))))
+
+           ;; Preserve type/special forms (only PE expression sub-parts, never type ASTs!)
+           ((= hd ':)
+            ($let ((pe (pe-eval (car args) pe-env ct-env fuel in-vau?)))
+              ($if (pe-bail? pe) '(pe-bail)
+                   (list 'dynamic (list ': (pe-residualize pe) (cadr args))))))
+
+           ((= hd '.)
+            ($let ((pe (pe-eval (car args) pe-env ct-env fuel in-vau?)))
+              ($if (pe-bail? pe) '(pe-bail)
+                   (list 'dynamic (cons '. (cons (pe-residualize pe) (cdr args)))))))
+
+           ((= hd 'array-fill)
+            ($let ((pv (pe-eval (caddr args) pe-env ct-env fuel in-vau?)))
+              ($if (pe-bail? pv) '(pe-bail)
+                   (list 'dynamic (list 'array-fill (car args) (cadr args) (pe-residualize pv))))))
+
+           ;; Do not transform closures, $match, $handle, $with-ref/$with-mut, $perform!
+           (($or (= hd '$lambda) ($or (= hd '$move-lambda) ($or (= hd '$match)
+            ($or (= hd '$handle) ($or (= hd '$with-ref) ($or (= hd '$with-mut)
+            ($or (= hd '$perform!) ($or (= hd 'ref) (= hd 'mut)))))))))
+            (list 'dynamic expr))
+
+           ;; List/AST primitives inside $vau (backward-compatible with M5 AST-returning $vau!)
+           (($and in-vau? ($or (= hd 'list) ($or (= hd 'cons) ($or (= hd 'car) ($or (= hd 'cdr)
+            ($or (= hd 'append) ($or (= hd 'sym->string) ($or (= hd 'string->sym) (= hd 'string-append)))))))))
+            ($let ((pargs (map ($lambda (a) (pe-eval a pe-env ct-env fuel in-vau?)) args)))
+              ($if (any? pe-bail? pargs)
+                   '(pe-bail)
+                   ($let ((vs (map cadr pargs)))
+                     ($cond
+                       ((= hd 'list)          (list 'static vs))
+                       ((= hd 'cons)          (list 'static (cons (car vs) (cadr vs))))
+                       ((= hd 'car)           (list 'static (car (car vs))))
+                       ((= hd 'cdr)           (list 'static (cdr (car vs))))
+                       ((= hd 'append)        (list 'static (append (car vs) (cadr vs))))
+                       ((= hd 'sym->string)   (list 'static (sym->string (car vs))))
+                       ((= hd 'string->sym)   (list 'static (string->sym (car vs))))
+                       ((= hd 'string-append) (list 'static (string-join "" vs)))
+                       (true (list 'dynamic expr)))))))
+
+           ;; PE loop recursive step inside $loop
+           (($and (sym? hd) ($and (env-get pe-env hd) ($and (pair? (env-get pe-env hd)) (= (car (env-get pe-env hd)) 'pe-loop))))
+            ($let* ((linfo (env-get pe-env hd))
+                    (lnm (cadr linfo))
+                    (pnames (caddr linfo))
+                    (lbody (car (cdr (cdr (cdr linfo)))))
+                    (lenv (car (cdr (cdr (cdr (cdr linfo))))))
+                    (pargs (map ($lambda (a) (pe-eval a pe-env ct-env fuel in-vau?)) args)))
+              ($if (any? pe-bail? pargs)
+                   '(pe-bail)
+                   (pe-run-loop lnm pnames pargs lbody lenv ct-env fuel in-vau?))))
+
+           ;; Mixed-stage $vau operative call!
+           (($and (sym? hd) ($and (resolve-ct-path ct-env hd) (ct-vau? (resolve-ct-path ct-env hd))))
+            ($let* ((vau-val (resolve-ct-path ct-env hd))
+                    (sub (env-new pe-env))
+                    (ep (ct-vau-eparam vau-val)))
+              (pe-bind-vau-params! sub (ct-vau-params vau-val) args)
+              ($when ($and (sym? ep) (!= ep '_))
+                (env-def! sub ep (list 'static (cons pe-env ct-env))))
+              ($let ((res (pe-eval-seq (ct-vau-body vau-val) sub ct-env (- fuel 1) true)))
+                ($cond
+                  ((pe-bail? res) '(pe-bail))
+                  ;; If $vau returned a quoted AST list/sym (M5 macro style), PE the generated AST!
+                  (($and (pe-static? res) ($or (pair? (cadr res)) (sym? (cadr res))))
+                   (pe-eval (cadr res) pe-env ct-env (- fuel 1) false))
+                  (true res)))))
+
+           ;; Mixed-stage pure function specialization & CTFE!
+           (($and (sym? hd) (dict-has? (deref st-fn-defs) hd))
+            ($let* ((pargs (map ($lambda (a) (pe-eval a pe-env ct-env fuel in-vau?)) args))
+                    (has-static (any? pe-static-scalar? pargs))
+                    (has-borrow (any? ($lambda (v)
+                                        ($and (pair? v) ($and (= (car v) 'dynamic)
+                                              ($and (pair? (cadr v)) ($or (= (car (cadr v)) 'ref) (= (car (cadr v)) 'mut))))))
+                                      pargs)))
+              ($cond
+                ((any? pe-bail? pargs) '(pe-bail))
+                (($and has-static (not has-borrow))
+                 ($let* ((finfo (dict-get (deref st-fn-defs) hd))
+                         (pnames (car finfo))
+                         (fbody (cadr finfo)))
+                   ($if ($and (= (length pnames) (length pargs)) (pe-pure-expr? (cons '$begin fbody)))
+                        ($let ((sub (env-new ()))
+                               (hoist-rev (ref ())))
+                          ($loop bind-p ((ps pnames) (vs pargs))
+                            ($when (pair? ps)
+                              ($let ((p (car ps)) (v (car vs)))
+                                ($cond
+                                  ((pe-static? v) (env-def! sub p v))
+                                  (($and (= (car v) 'dynamic) (sym? (cadr v))) (env-def! sub p v))
+                                  (true
+                                   ($let ((tmp (pe-fresh-sym)))
+                                     (ref-set! hoist-rev (cons (list tmp (cadr v)) (deref hoist-rev)))
+                                     (env-def! sub p (list 'dynamic tmp))))))
+                              (bind-p (cdr ps) (cdr vs))))
+                          ($let ((res (pe-eval-seq fbody sub ct-env (- fuel 1) false)))
+                            ($cond
+                              ((pe-bail? res)
+                               (list 'dynamic (cons hd (map pe-residualize pargs))))
+                              ((null? (deref hoist-rev)) res)
+                              (true
+                               (list 'dynamic (list '$let (reverse (deref hoist-rev)) (pe-residualize res)))))))
+                        (list 'dynamic (cons hd (map pe-residualize pargs))))))
+                (true (list 'dynamic (cons hd (map pe-residualize pargs)))))))
+
+           ;; General call: partially evaluate arguments, keep call residual
+           (true
+            ($let ((pargs (map ($lambda (a) (pe-eval a pe-env ct-env fuel in-vau?)) args)))
+              ($if (any? pe-bail? pargs)
+                   '(pe-bail)
+                   (list 'dynamic (cons hd (map pe-residualize pargs)))))))))
+      (true (list 'dynamic expr))))
+
+  ($pub
+    ;; Partially evaluate a function body (list of forms) with its parameter names as Dynamic
+    ($define! (peval-fn-body pnames body-forms ct-env)
+      ($let ((pe-env (env-new ())))
+        ($loop bp ((ps pnames))
+          ($when (pair? ps)
+            (env-def! pe-env (car ps) (list 'dynamic (car ps)))
+            (bp (cdr ps))))
+        (map ($lambda (e)
+               ($let ((r (pe-eval e pe-env ct-env 64 false)))
+                 ($if (pe-bail? r) e (pe-residualize r))))
+             body-forms)))
+
+    ;; Evaluate a compile-time integer expression (CTFE) for array lengths, etc.
+    ($define! (peval-ct-int ct-env expr)
+      ($let ((r (pe-eval expr (env-new ()) ct-env 128 false)))
+        ($if ($and (pe-static? r) (int? (cadr r)))
+             (cadr r)
+             expr)))))

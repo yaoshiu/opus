@@ -13,7 +13,7 @@
      register-drop-type! register-type-def! assert-independent!
      st-type-cache st-type-id st-ct-fns st-traits st-dyn-traits st-dyn-seen
      st-effects st-ev-defs st-res-defs st-res-seen st-type-origins st-fn-sig-info
-     hook-eval-gen-type))
+     hook-eval-gen-type hook-peval-ct-int))
   ($import sys/ct
     (ct-expand-one ct-expand-list))
 
@@ -254,7 +254,12 @@
                   (list 'mut inner)))
                ((= hd 'array)
                 ($let* ((elem-t (eval-type-expr ct-env (car args) false))
-                        (n (cadr args)))
+                        (raw-n (cadr args))
+                        (n ($if (int? raw-n)
+                                raw-n
+                                ($if (deref hook-peval-ct-int)
+                                     ((deref hook-peval-ct-int) ct-env raw-n)
+                                     raw-n))))
                   (assert-independent! "array element" elem-t)
                   ($unless ($and (int? n) (>= n 0))
                     (error! (string-append "TypeError: array length must be a non-negative ComptimeInt, got " (show n))))

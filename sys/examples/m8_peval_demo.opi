@@ -1,0 +1,66 @@
+;; sys/examples/m8_peval_demo.opi - Online Mixed-Stage Partial Evaluator (Milestone 8)
+;; Demonstrates:
+;;   1. CTFE of ordinary Opus-Sys functions: (fib 6) -> 8 used directly inside (array i64 (fib 6))!
+;;   2. Mixed-stage specialization: (power base 4) unfolds into (* base (* base (* base base)))
+;;      with ZERO runtime function call, loop, or branch in generated C11!
+;;   3. Static dead-branch pruning BEFORE type-checking: ($if (= (sizeof i64) 8) ... (dead-unbound-fn))
+;;   4. True mixed-stage $vau with ZERO 'quote / AST splicing:
+;;      (unroll-mul base 5) residualizes (* base ...), while (unroll-mul 3 4) folds to 81!
+
+;; Ordinary pure recursive functions (work both at runtime AND in CTFE / mixed-stage peval!)
+$: fib (fn (i64) i64)
+$def! (fib n)
+  $if (<= n 1) n (+ (fib (- n 1)) (fib (- n 2)))
+
+$: power (fn (i64 i64) i64)
+$def! (power x n)
+  $if (= n 0) 1 (* x (power x (- n 1)))
+
+;; True mixed-stage $vau: ZERO 'quote, ZERO (list '* ...) AST splicing!
+;; Uses (eval expr env) to pull Static or Dynamic values directly from the caller's PE env.
+$def! unroll-mul
+  $vau (x-expr n-expr) env
+    $let ((x (eval x-expr env)) (n (eval n-expr env)))
+      $loop go ((k n) (acc 1))
+        $if (= k 0) acc (go (- k 1) (* x acc))
+
+;; Dynamic parameter `base` + Static exponent `4`: peval unfolds (power base 4) to pure multiplication!
+$: fast-pow4 (fn (i64) i64)
+$def! (fast-pow4 base)
+  power base 4
+
+;; Dynamic parameter `base` + Static `5` via mixed-stage $vau: ZERO quotes, ZERO loops in C11!
+$: fast-vau-pow5 (fn (i64) i64)
+$def! (fast-vau-pow5 base)
+  unroll-mul base 5
+
+;; Static dead-branch pruning: dead branch references an unbound symbol and is pruned BEFORE type-checking!
+$: arch-bits (fn () i64)
+$def! (arch-bits)
+  $if (= (sizeof i64) 8) 64 (dead-branch-never-typechecked 999)
+
+;; CTFE in type position: (array i64 (fib 6)) == (array i64 8) -> sizeof == 64 bytes!
+$def! FibBuf
+  $struct
+    $: data (array i64 (fib 6))
+
+$: main (fn () i32)
+$def! (main)
+  print-str! "=== Opus-Sys M8: Online Mixed-Stage Partial Evaluator ==="
+
+  print-str! "CTFE sizeof(FibBuf) with (array i64 (fib 6)) (expect 64):"
+  print-usize! (sizeof FibBuf)
+
+  print-str! "Mixed-stage specialized fast-pow4(3) (expect 81):"
+  print-i64! (fast-pow4 3)
+
+  print-str! "Zero-quote mixed-stage $vau fast-vau-pow5(2) (expect 32):"
+  print-i64! (fast-vau-pow5 2)
+
+  print-str! "All-static $vau unroll-mul(3, 4) folded to 81 (expect 81):"
+  print-i64! (unroll-mul 3 4)
+
+  print-str! "Static (sizeof i64) dead-branch pruning arch-bits() (expect 64):"
+  print-i64! (arch-bits)
+
+  : 0 i32
