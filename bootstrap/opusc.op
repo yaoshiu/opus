@@ -7,6 +7,7 @@
   ($raw-import! bootstrap/opusc/codegen.op)
   ($raw-import! bootstrap/opusc/unbox.op)
   ($raw-import! bootstrap/opusc/lift.op)
+  ($raw-import! bootstrap/opusc/modcache.op)
 
   ;; ============================================================
   ;; 5. Standalone Self-Hosted Driver (build / run / repl / <in> <out>)
@@ -28,16 +29,27 @@
        (parse-build-flags (cdr (cdr xs)) (cadr xs) keep))
       ((= (car xs) "--keep-temps")
        (parse-build-flags (cdr xs) out true))
+      ((= (car xs) "--no-cache")
+       ($begin (ref-set! mc-enabled? false) (parse-build-flags (cdr xs) out keep)))
       (true
        ($begin
          (displayln! (string-append "Unknown build flag: " (car xs)))
          (exit! 1)))))
+
+  ($define! (gen-main-mod-inits ids)
+    ($if (null? ids)
+         ""
+         (string-append "  opus_mod_init_" (car ids) "(_env);\n"
+                        (gen-main-mod-inits (cdr ids)))))
 
   ($define! (compile-file! in-path out-bin keep-temps)
     ($let* ((out-c (string-append out-bin ".c"))
             (raw-src (read-file! in-path))
             (src (maybe-indent in-path raw-src))
             (ast0 (expand-imports (parse-file in-path src))))
+      (mc-reset-top!)
+      (ref-set! ext-decls-map (dict!))
+      (ref-set! ext-decls ())
       (collect-redefined! ast0)
       ($let ((ast (lambda-lift-program (peval-program ast0))))
         (ref-set! redefined-syms ())
@@ -48,9 +60,16 @@
         (collect-redefined! ast)
         (pre-register-direct-fns! ast)
         ($let* ((main-expr-c (gen-expr-ctx ast true))
+                (_ (for-each! ensure-ext-mod! (deref! mc-mod-inits)))
+                (mod-inits-c (gen-main-mod-inits (deref! mc-mod-inits)))
+                (objs-str ($if (null? (deref! mc-link-objs))
+                               ""
+                               (string-append " " (string-join " " (deref! mc-link-objs)))))
                 (c-code
                   (string-append
                     "#include \"opus_rt.h\"\n\n"
+                    (join-chunks (deref! ext-decls))
+                    "\n"
                     (join-chunks (deref! const-decls))
                     "\n"
                     (join-chunks (deref! fn-protos))
@@ -59,12 +78,13 @@
                     "int main(int argc, char **argv) {\n"
                     "  rt_set_stack_base(__builtin_frame_address(0));\n"
                     "  Env *_env = rt_init(argc, argv);\n"
+                    mod-inits-c
                     (join-chunks (deref! const-inits))
                     "  (void)(" main-expr-c ");\n"
                     "  return 0;\n"
                     "}\n")))
           (write-file! out-c c-code)
-          ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c " -o " out-bin " -lgc -lgmp -lffi -ldl -lm")))))
+          ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c objs-str " -o " out-bin " -lgc -lgmp -lffi -ldl -lm")))))
             ($unless keep-temps (remove-file! out-c))
             ($if (!= rc 0)
                  ($begin
@@ -112,11 +132,13 @@
        (repl-loop (child (env)) (pe-init-root-env))))
 
     (($and (= (car args) "build") (pair? (cdr args)))
-     ($let* ((in-path (cadr args))
-             (opts (parse-build-flags (cdr (cdr args)) (default-out-path in-path) false))
-             (out-bin (car opts))
-             (keep (cadr opts)))
-       (compile-file! in-path out-bin keep)))
+     ($begin
+       (ref-set! mc-enabled? true)
+       ($let* ((in-path (cadr args))
+               (opts (parse-build-flags (cdr (cdr args)) (default-out-path in-path) false))
+               (out-bin (car opts))
+               (keep (cadr opts)))
+         (compile-file! in-path out-bin keep))))
 
     (($and (= (car args) "run") (pair? (cdr args)))
      (run-file! (cadr args)))
@@ -125,14 +147,16 @@
      (run-file! (car args)))
 
     ((null? (cdr (cdr args)))
-     (compile-file! (car args) (cadr args) true))
+     ($begin
+       (ref-set! mc-enabled? true)
+       (compile-file! (car args) (cadr args) true)))
 
     (true
      ($begin
        (displayln! "Usage:")
        (displayln! "  opusc [repl]                                 Start native REPL")
        (displayln! "  opusc [run] <input.op|.opi>                  Run file natively")
-       (displayln! "  opusc build <input.op|.opi> [-o <out>] [--keep-temps]")
+       (displayln! "  opusc build <input.op|.opi> [-o <out>] [--keep-temps] [--no-cache]")
        (displayln! "  opusc <input.op|.opi> <output-bin>           Compile directly")
        (exit! 1)))))
 

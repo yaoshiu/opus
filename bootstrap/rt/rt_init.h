@@ -90,8 +90,13 @@ static inline Val rt_str_join(Val sep, Val xs) {
 }
 static Val p_str_join(Env *e, Val a) { (void)e; return rt_str_join(v_car(a), v_car(v_cdr(a))); }
 
-static Env *rt_pure_env = NULL;
-static Env *rt_root_env = NULL;
+#ifdef OPUS_RT_MOD
+extern Env *rt_pure_env;
+extern Env *rt_root_env;
+#else
+Env *rt_pure_env = NULL;
+Env *rt_root_env = NULL;
+#endif
 
 static void rt_def_pure(Env *g, const char *name, OpusFn fn) {
     Val c = v_clos(fn, g);
@@ -303,6 +308,8 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "append-file!", v_clos(p_append_file, g));
     rt_env_define(g, "file-exists?!", v_clos(p_file_exists, g));
     rt_env_define(g, "list-dir!", v_clos(p_list_dir, g));
+    rt_env_define(g, "mkdir-p!", v_clos(p_mkdir_p, g));
+    rt_def_pure(g, "str-hash", p_str_hash);
     rt_env_define(g, "remove-file!", v_clos(p_remove_file, g));
     rt_env_define(g, "read-line!", v_clos(p_read_line, g));
     rt_env_define(g, "ffi-open!", v_clos(p_ffi_open, g));

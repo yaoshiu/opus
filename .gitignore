@@ -2,3 +2,4 @@ dist-newstyle
 .direnv
 result
 .stfolder
+.opus-cache/

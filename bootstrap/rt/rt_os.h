@@ -109,3 +109,46 @@ static Val p_list_dir(Env *e, Val a) {
     return res;
 }
 
+#include <sys/stat.h>
+
+static Val p_mkdir_p(Env *e, Val a) {
+    (void)e;
+    char *path = v_to_cstr(v_car(a));
+    for (char *p = path + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(path, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(path, 0755);
+    free(path);
+    return v_nil();
+}
+
+static Val p_str_hash(Env *e, Val a) {
+    (void)e;
+    Val v = v_car(a);
+    const unsigned char *data;
+    size_t len;
+    char *tmp = NULL;
+    if (v.tag == T_TEXT) {
+        data = (const unsigned char *)v.as.txt->data;
+        len = v.as.txt->len;
+    } else {
+        tmp = v_to_cstr(v);
+        data = (const unsigned char *)tmp;
+        len = strlen(tmp);
+    }
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)data[i];
+        h *= 1099511628211ULL;
+    }
+    if (tmp) free(tmp);
+    char buf[17];
+    snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)h);
+    return v_text_n(buf, 16);
+}
+
+

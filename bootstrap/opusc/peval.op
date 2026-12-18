@@ -63,7 +63,9 @@
          ($let ((t (car v)))
            ($if ($or (= t '%vau)
                      ($or (= t '%clos)
-                          ($or (= t '%env) (= t '%prim))))
+                          ($or (= t '%env)
+                               ($or (= t '%prim)
+                                    ($or (= t '%ext-ref) (= t '%ext-val))))))
                 t
                 false))
          false))
@@ -120,6 +122,8 @@
     ($let ((otag (pe-obj-tag v)))
       ($cond
         ((= otag '%prim) (cdr v))
+        ((= otag '%ext-ref) (cons '$ext-ref (cdr v)))
+        ((= otag '%ext-val) (cons '$ext-val (cdr v)))
         ((= otag '%clos)
          ($if (deref! pe-preexpanding)
               v
@@ -395,14 +399,17 @@
            ((= hd '$raw-import!)
             ($let ((path (pe-resolve-path (car args))))
               ($if path
-                   ($let* ((raw (read-file! path))
-                           (src (maybe-indent path raw))
-                           (mod-ast (expand-imports (parse-file path src)))
-                           (saved-ct (deref! pe-in-comptime)))
-                     (ref-set! pe-in-comptime 0)
-                     ($let ((res (pe-eval senv mod-ast (+ depth 1))))
-                       (ref-set! pe-in-comptime saved-ct)
-                       res))
+                   ($let ((cached (mc-load-or-compile-mod! path)))
+                     ($if cached
+                          cached
+                          ($let* ((raw (read-file! path))
+                                  (src (maybe-indent path raw))
+                                  (mod-ast (expand-imports (parse-file path src)))
+                                  (saved-ct (deref! pe-in-comptime)))
+                            (ref-set! pe-in-comptime 0)
+                            ($let ((res (pe-eval senv mod-ast (+ depth 1))))
+                              (ref-set! pe-in-comptime saved-ct)
+                              res))))
                    (cons 'dyn e))))
 
            ((= hd '$if)
@@ -573,6 +580,11 @@
                    ($if (= (car ar) 'static)
                         (pe-eval (cdr (cdr hr)) (cdr ar) (+ depth 1))
                         (cons 'dyn (@ ($if (deref! pe-preexpanding) hd (pe-res->ast hr)) (pe-res->ast ar))))))
+
+                ;; External precompiled module function call
+                ((= hotag '%ext-ref)
+                 ($let ((ars (pe-eval-list senv args (+ depth 1))))
+                   (cons 'dyn (cons (pe-val->ast (cdr hr)) (map pe-res->ast ars)))))
 
                 ;; First-class primitive call (e.g. (map car bindings) where func is '(%prim . car))
                 ((= hotag '%prim)

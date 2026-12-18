@@ -174,8 +174,13 @@ static inline Val v_char(int32_t c) { Val v; v.tag = T_CHAR; v.as.c = c; return 
 static inline Val v_env(Env *e) { Val v; v.tag = T_ENV; v.as.env = e; return v; }
 
 #define RT_BT_CAP 16
-static _Thread_local const char *rt_bt_ring[RT_BT_CAP];
-static _Thread_local uint32_t rt_bt_pos = 0;
+#ifdef OPUS_RT_MOD
+extern _Thread_local const char *rt_bt_ring[RT_BT_CAP];
+extern _Thread_local uint32_t rt_bt_pos;
+#else
+_Thread_local const char *rt_bt_ring[RT_BT_CAP];
+_Thread_local uint32_t rt_bt_pos = 0;
+#endif
 
 static inline void rt_bt_record(const char *fn) {
     rt_bt_ring[rt_bt_pos++ & (RT_BT_CAP - 1)] = fn;
@@ -196,8 +201,13 @@ static void rt_print_backtrace(void) {
     }
 }
 
-static __thread int rt_try_active = 0;
-static __thread jmp_buf rt_try_jb;
+#ifdef OPUS_RT_MOD
+extern __thread int rt_try_active;
+extern __thread jmp_buf rt_try_jb;
+#else
+__thread int rt_try_active = 0;
+__thread jmp_buf rt_try_jb;
+#endif
 
 static void rt_die(const char *msg) {
     if (rt_try_active) longjmp(rt_try_jb, 1);
@@ -258,8 +268,13 @@ typedef struct SymNode {
     struct SymNode *next;
 } SymNode;
 
-static SymNode *rt_sym_buckets[4096];
-static pthread_mutex_t rt_sym_mu = PTHREAD_MUTEX_INITIALIZER;
+#ifdef OPUS_RT_MOD
+extern SymNode *rt_sym_buckets[4096];
+extern pthread_mutex_t rt_sym_mu;
+#else
+SymNode *rt_sym_buckets[4096];
+pthread_mutex_t rt_sym_mu = PTHREAD_MUTEX_INITIALIZER;
+#endif
 
 static const char *rt_intern(const char *s) {
     uint32_t h = 2166136261u;
@@ -434,9 +449,15 @@ static Val rt_thread_join(ThreadBox *tb) {
  * First-class multi-shot continuations (call/cc) via C stack copying
  * Zero overhead for code that does not invoke call/cc!
  * ============================================================ */
-static _Thread_local void *rt_stack_base = NULL;
-static _Thread_local Val rt_cc_val;
-static _Thread_local ContBox *rt_cc_target = NULL;
+#ifdef OPUS_RT_MOD
+extern _Thread_local void *rt_stack_base;
+extern _Thread_local Val rt_cc_val;
+extern _Thread_local ContBox *rt_cc_target;
+#else
+_Thread_local void *rt_stack_base = NULL;
+_Thread_local Val rt_cc_val;
+_Thread_local ContBox *rt_cc_target = NULL;
+#endif
 
 static void rt_set_stack_base(void *p) {
     rt_stack_base = p;
@@ -663,8 +684,13 @@ static int v_eq(Val a, Val b) {
 }
 
 /* SipHash-2-4 (keyed per-process for hash-DoS resistance) */
-static uint64_t rt_sip_k0 = 0x0706050403020100ULL;
-static uint64_t rt_sip_k1 = 0x0f0e0d0c0b0a0908ULL;
+#ifdef OPUS_RT_MOD
+extern uint64_t rt_sip_k0;
+extern uint64_t rt_sip_k1;
+#else
+uint64_t rt_sip_k0 = 0x0706050403020100ULL;
+uint64_t rt_sip_k1 = 0x0f0e0d0c0b0a0908ULL;
+#endif
 
 static inline uint64_t rt_rotl64(uint64_t x, int b) {
     return (x << b) | (x >> (64 - b));
@@ -901,6 +927,11 @@ static void v_render(StrBuf *sb, Val v) {
 }
 
 /* CLI args storage */
-static int rt_argc = 0;
-static char **rt_argv = NULL;
+#ifdef OPUS_RT_MOD
+extern int rt_argc;
+extern char **rt_argv;
+#else
+int rt_argc = 0;
+char **rt_argv = NULL;
+#endif
 

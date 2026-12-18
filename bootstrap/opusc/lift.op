@@ -38,6 +38,7 @@
                 (args (cdr e)))
            ($cond
              ((= hd '$quote) true)
+             (($or (= hd '$ext-ref) (= hd '$ext-val)) true)
              ((= hd 'env) false)
              ((= hd '$vau) false)
              (true ($and (ll-safe-body? hd) (ll-safe-list? args)))))))
@@ -77,6 +78,7 @@
               (args (cdr e)))
          ($cond
            ((= hd '$quote) acc)
+           (($or (= hd '$ext-ref) (= hd '$ext-val)) acc)
            ((= hd '$lambda)
             (ll-collect-fvs (cadr args) (append (ll-param-syms (car args)) bound) scope acc))
            ((= hd '$begin)
@@ -120,6 +122,7 @@
               (args (cdr e)))
          ($cond
            ((= hd '$quote) true)
+           (($or (= hd '$ext-ref) (= hd '$ext-val)) true)
            ((= hd '$lambda)
             ($if (member? fn-sym (ll-param-syms (car args)))
                  true
@@ -152,6 +155,7 @@
                 (args (cdr e)))
            ($cond
              ((= hd '$quote) false)
+             (($or (= hd '$ext-ref) (= hd '$ext-val)) false)
              ((= hd '$lambda)
               ($or (ll-any-in? fvs (ll-param-syms (car args)))
                    (ll-shadows-any? fvs (cadr args))))
@@ -205,6 +209,7 @@
                    (args (cdr e)))
               ($cond
                 ((= hd '$quote) e)
+                (($or (= hd '$ext-ref) (= hd '$ext-val)) e)
                 ((= hd '$lambda)
                  ($let ((em1 (ll-filter-map (ll-param-syms (car args)) env-map)))
                    (@ '$lambda (car args) (ll-rewrite em1 (cadr args)))))
@@ -347,6 +352,7 @@
                 (args (cdr e)))
            ($cond
              ((= hd '$quote) e)
+             (($or (= hd '$ext-ref) (= hd '$ext-val)) e)
              ((= hd '$begin)
               ($let ((stmts1 (ll-lift-begin args scope)))
                 ($if ($and (pair? stmts1) (null? (cdr stmts1)))

@@ -70,6 +70,26 @@
   ($define! cur-locals     (ref! ()))
   ($define! direct-fns     (ref! ()))
   ($define! redefined-syms (ref! ()))
+  ($define! mod-sym-prefix (ref! ""))
+  ($define! mod-fn-exports (ref! ()))
+  ($define! ext-decls-map  (ref! (dict!)))
+  ($define! ext-decls      (ref! ()))
+
+  ($define! (emit-ext-decl! decl)
+    ($let ((tbl (deref! ext-decls-map)))
+      ($unless (dict-has?! tbl decl)
+        (dict-set! tbl decl true)
+        (emit! ext-decls decl))))
+
+  ($define! (ensure-ext-mod! mod-id)
+    (emit-ext-decl! (string-append "extern Env *opus_mod_env_" mod-id ";\n"))
+    (emit-ext-decl! (string-append "extern void opus_mod_init_" mod-id "(Env *);\n")))
+
+  ($define! (ensure-ext-fn! mod-id c-clos c-direct arity)
+    (ensure-ext-mod! mod-id)
+    (emit-ext-decl! (string-append "extern Val " c-clos "(Env *, Val);\n"))
+    ($when (!= c-direct "")
+      (emit-ext-decl! (string-append "extern Val " c-direct "(Env *" (gen-c-params arity 0) ");\n"))))
 
   ($define! (lookup-assoc s xs)
     ($if (null? xs)
@@ -96,7 +116,7 @@
 
   ($define! (fresh-fn-name)
     ($let ((n (atomic-add! fn-counter 1)))
-      (string-append "opus_fn_" (show n))))
+      (string-append (deref! mod-sym-prefix) "opus_fn_" (show n))))
 
   ($define! (simple-params? ps seen)
     ($cond
@@ -133,6 +153,7 @@
                 (args (cdr e)))
            ($cond
              ((= hd '$quote) true)
+             (($or (= hd '$ext-ref) (= hd '$ext-val)) true)
              ((= hd '$lambda) false)
              ((= hd '$vau) false)
              ((= hd '$define!)
@@ -459,6 +480,7 @@
                                              ($and (has-float-hint? body)
                                                    (flt-expr? self-name arity params body)))))
                    (cparams (gen-c-params arity 0))
+                   (fn-vis ($if ($and top-level? (!= (deref! mod-sym-prefix) "")) "" "static "))
                    (proto (string-append
                             ($if unboxed?
                                  (string-append "static int64_t " uname "(" (gen-u-params arity 0) ");\n")
@@ -466,14 +488,16 @@
                             ($if unboxed-flt?
                                  (string-append "static double " flname "(" (gen-f-params arity 0) ");\n")
                                  "")
-                            "static Val " dname "(Env *_penv" cparams ");\n"
-                            "static Val " fname "(Env *_penv, Val _args);\n")))
+                            fn-vis "Val " dname "(Env *_penv" cparams ");\n"
+                            fn-vis "Val " fname "(Env *_penv, Val _args);\n")))
              ($begin
                ;; Register direct-call & unboxed entries BEFORE compiling body so recursive calls use fast paths!
                ($when ($and top-level? (sym? self-name))
                  ($begin
                    ($unless pre-fn
                      (ref-set! direct-fns (cons (@ self-name dname arity true) (deref! direct-fns))))
+                   ($when (!= (deref! mod-sym-prefix) "")
+                     (ref-set! mod-fn-exports (cons (@ self-name fname dname arity) (deref! mod-fn-exports))))
                    ($when unboxed?
                      (ref-set! unboxed-fns (cons (@ self-name uname arity) (deref! unboxed-fns))))
                    ($when unboxed-flt?
@@ -528,13 +552,13 @@
                                          ""))
                            (def (string-append
                                   u-def
-                                  "static Val " dname "(Env *_penv" cparams ") {\n"
+                                  fn-vis "Val " dname "(Env *_penv" cparams ") {\n"
                                   "  Env *_env = _penv; (void)_env;\n"
                                   bt-line
                                   u-guard
                                   body-code
                                   "}\n"
-                                  "static Val " fname "(Env *_penv, Val _args) {\n"
+                                  fn-vis "Val " fname "(Env *_penv, Val _args) {\n"
                                   "  (void)_args;\n"
                                   (gen-unpack-args arity 0)
                                   "  return " dname "(_penv" (gen-call-a-args arity 0) ");\n"
@@ -544,14 +568,15 @@
                        (emit! fn-defs def)
                        (string-append "v_clos(" fname ", _env)")))))))
            ($let* ((binds (gen-param-binds params "_args"))
+                   (fn-vis ($if ($and top-level? (!= (deref! mod-sym-prefix) "")) "" "static "))
                    (bt-line ($if (sym? self-name)
                                  (string-append "  rt_bt_record(" (c-str-lit (sym->string self-name)) ");\n")
                                  ""))
-                   (proto (string-append "static Val " fname "(Env *_penv, Val _args);\n"))
+                   (proto (string-append fn-vis "Val " fname "(Env *_penv, Val _args);\n"))
                    (def
                      ($if use-tco
                           (string-append
-                            "static Val " fname "(Env *_penv, Val _args) {\n"
+                            fn-vis "Val " fname "(Env *_penv, Val _args) {\n"
                             bt-line
                             "  for (;;) {\n"
                             "  Env *_env = rt_env_new(_penv);\n"
@@ -561,7 +586,7 @@
                             "  }\n"
                             "}\n\n")
                           (string-append
-                            "static Val " fname "(Env *_penv, Val _args) {\n"
+                            fn-vis "Val " fname "(Env *_penv, Val _args) {\n"
                             bt-line
                             "  Env *_env = rt_env_new(_penv);\n"
                             "  (void)_args;\n"
@@ -569,6 +594,8 @@
                             "  return " (gen-expr body) ";\n"
                             "}\n\n"))))
              ($begin
+               ($when ($and top-level? ($and (sym? self-name) (!= (deref! mod-sym-prefix) "")))
+                 (ref-set! mod-fn-exports (cons (@ self-name fname "" -1) (deref! mod-fn-exports))))
                (emit! fn-protos proto)
                (emit! fn-defs def)
                (string-append "v_clos(" fname ", _env)"))))))
@@ -685,6 +712,31 @@
 
            ((= hd '$lambda)
             (gen-lambda (car args) (cadr args)))
+
+           ((= hd '$ext-ref)
+            ($let* ((mod-id (car args))
+                    (c-clos (cadr args))
+                    (c-direct (caddr args))
+                    (arity (car (cdr (cdr (cdr args))))))
+              (ensure-ext-fn! mod-id c-clos c-direct arity)
+              (string-append "v_clos(" c-clos ", opus_mod_env_" mod-id ")")))
+
+           ((= hd '$ext-val)
+            ($let* ((mod-id (car args))
+                    (sym-str (cadr args)))
+              (ensure-ext-mod! mod-id)
+              (string-append "rt_env_get(opus_mod_env_" mod-id ", " (c-str-lit sym-str) ")")))
+
+           (($and (pair? hd) (= (car hd) '$ext-ref))
+            ($let* ((ea (cdr hd))
+                    (mod-id (car ea))
+                    (c-clos (cadr ea))
+                    (c-direct (caddr ea))
+                    (arity (car (cdr (cdr (cdr ea))))))
+              (ensure-ext-fn! mod-id c-clos c-direct arity)
+              ($if ($and (!= c-direct "") (= (length args) arity))
+                   (string-append c-direct "(opus_mod_env_" mod-id (gen-direct-arg-list args) ")")
+                   (string-append "rt_call(v_clos(" c-clos ", opus_mod_env_" mod-id "), " (gen-args args) ")"))))
 
            (($and (= hd 'env) (null? args))
             "v_env(_env)")
