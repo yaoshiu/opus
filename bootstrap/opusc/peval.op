@@ -253,13 +253,14 @@
                      (pe-eval-begin senv rest depth (cons (pe-res->ast r) acc)))))))
 
   ($define! (pe-resolve-path target)
-    ($cond
-      ((sym? target) (sym->string target))
-      ((string? target) target)
-      ((is-char-list? target) (chars->string target))
-      (($and (pair? target) ($and (= (car target) '$quote) (is-char-list? (cadr target))))
-       (chars->string (cadr target)))
-      (true false)))
+    ($let ((raw ($cond
+                  ((sym? target) (sym->string target))
+                  ((string? target) target)
+                  ((is-char-list? target) (chars->string target))
+                  (($and (pair? target) ($and (= (car target) '$quote) (is-char-list? (cadr target))))
+                   (chars->string (cadr target)))
+                  (true false))))
+      ($if raw (resolve-module-path raw) false)))
 
   ($define! (pe-ast-size e)
     ($if (not (pair? e))
@@ -412,17 +413,23 @@
            ((= hd '$raw-import!)
             ($let ((path (pe-resolve-path (car args))))
               ($if path
-                   ($let ((cached (mc-load-or-compile-mod! path)))
-                     ($if cached
-                          cached
-                          ($let* ((raw (read-file! path))
-                                  (src (maybe-indent path raw))
-                                  (mod-ast (expand-imports (parse-file path src)))
-                                  (saved-ct (deref! pe-in-comptime)))
-                            (ref-set! pe-in-comptime 0)
-                            ($let ((res (pe-eval senv mod-ast (+ depth 1))))
-                              (ref-set! pe-in-comptime saved-ct)
-                              res))))
+                   ($let ((saved-ct (deref! pe-in-comptime))
+                          (saved-steps (deref! pe-ct-steps))
+                          (saved-bailed (deref! pe-ct-bailed)))
+                     (ref-set! pe-in-comptime 0)
+                     (ref-set! pe-ct-steps 0)
+                     (ref-set! pe-ct-bailed false)
+                     ($let* ((cached (mc-load-or-compile-mod! path))
+                             (res ($if cached
+                                       cached
+                                       ($let* ((raw (read-file! path))
+                                               (src (maybe-indent path raw))
+                                               (mod-ast (expand-imports (parse-file path src))))
+                                         (pe-eval senv mod-ast (+ depth 1))))))
+                       (ref-set! pe-in-comptime saved-ct)
+                       (ref-set! pe-ct-steps saved-steps)
+                       (ref-set! pe-ct-bailed saved-bailed)
+                       res))
                    (cons 'dyn e))))
 
            ((= hd '$if)
@@ -653,8 +660,8 @@
         (ref-set! pe-hoisted-defs ())
         (pe-count-defs-go ast tbl)
         (ref-set! pe-def-counts tbl)
-        ($let ((res (pe-res->ast (pe-eval (pe-init-root-env) ast 0)))
-               (hoisted (reverse (deref! pe-hoisted-defs))))
+        ($let* ((res (pe-res->ast (pe-eval (pe-init-root-env) ast 0)))
+                (hoisted (reverse (deref! pe-hoisted-defs))))
           ($if (null? hoisted)
                res
                ($if ($and (pair? res) (= (car res) '$begin))

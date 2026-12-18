@@ -83,7 +83,7 @@
       (true "()")))
 
   ($define! (mc-build-mod-vau mod-id exports)
-    ($let* ((pre (pe-init-root-env))
+    ($let* ((pre (deref! pe-root-env))
             (pub (pe-mk-isolated-env (pe-mk-isolated-env ()))))
       (for-each!
         ($lambda (ex)
@@ -231,7 +231,8 @@
                                 (s-edecls    (deref! ext-decls))
                                 (s-deps      (deref! mc-cur-deps))
                                 (s-minits    (deref! mc-mod-inits))
-                                (s-comp      (deref! mc-compiling)))
+                                (s-comp      (deref! mc-compiling))
+                                (s-renv      (deref! pe-root-env)))
                            ;; Reset state for isolated module compilation
                            (ref-set! pe-hoisted-defs ())
                            (ref-set! pe-lift-counter 0)
@@ -349,6 +350,7 @@
                              (ref-set! ext-decls s-edecls)
                              (ref-set! mc-cur-deps s-deps)
                              (ref-set! mc-compiling s-comp)
+                             (ref-set! pe-root-env s-renv)
                              ($if final-res
                                   ($begin
                                     (mc-append-unique! mc-link-objs obj-path)

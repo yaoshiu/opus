@@ -26,6 +26,7 @@ let
     libraryHaskellDepends = [
       base
       containers
+      directory
       file-embed
       megaparsec
       mtl

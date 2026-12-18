@@ -12,10 +12,12 @@ static Val p_read_file(Env *e, Val a) {
     char *path = v_to_cstr(v_car(a));
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "RuntimeError: cannot open %s\n", path); exit(1); }
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); fprintf(stderr, "RuntimeError: cannot seek %s\n", path); exit(1); }
     long sz = ftell(f);
+    if (sz < 0) { fclose(f); fprintf(stderr, "RuntimeError: cannot stat %s\n", path); exit(1); }
     fseek(f, 0, SEEK_SET);
     char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); fprintf(stderr, "RuntimeError: out of memory reading %s\n", path); exit(1); }
     size_t got = fread(buf, 1, (size_t)sz, f);
     buf[got] = '\0';
     fclose(f); free(path);
@@ -97,7 +99,7 @@ static Val p_file_exists(Env *e, Val a) {
     (void)e;
     char *path = v_to_cstr(v_car(a));
     uv_fs_t req;
-    int ok = (uv_fs_stat(NULL, &req, path, NULL) == 0);
+    int ok = (uv_fs_stat(NULL, &req, path, NULL) == 0) && ((req.statbuf.st_mode & S_IFMT) == S_IFREG);
     uv_fs_req_cleanup(&req);
     free(path);
     return v_bool(ok);

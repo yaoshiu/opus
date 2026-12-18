@@ -1,0 +1,118 @@
+;; examples/effects.opi — Deep Multi-Shot Algebraic Effects in Pure Opus!
+;; Built purely on call/cc + $vau + $match (Filinski delimited reset!/shift!),
+;; zero compiler or C runtime modifications required.
+;;
+;; Syntax (.opi):
+;;   perform! 'tag arg1 arg2 ...
+;;   $handle body-expr
+;;     (return x)      ...    ;; optional return clause
+;;     (tag a b ... k) ...    ;; effect clause; k is the multi-shot resume fn
+
+$module
+  $define! *meta-k* (ref! ($lambda (v) ($begin (displayln! "Uncaught effect abort") (exit! 1))))
+  $define! *handlers* (ref! ())
+
+  $define! (abort-reset! v)
+    (deref! *meta-k*) v
+
+  $pub
+    $define! (reset! thunk)
+      $let ((old-mk (deref! *meta-k*)))
+        $let ((action (call/cc ($lambda (k) ($begin (ref-set! *meta-k* ($lambda (f) ($begin (ref-set! *meta-k* old-mk) (k f)))) ($let ((v (thunk))) (abort-reset! ($lambda () v))))))))
+          action
+
+    $define! (shift! f)
+      call/cc
+        $lambda (k)
+          abort-reset!
+            $lambda ()
+              f ($lambda (v) (reset! ($lambda () (k v))))
+
+    $define! (run-with-handler h ret thunk)
+      $let ((saved (deref! *handlers*)))
+        ref-set! *handlers* (cons (@ h ret saved) saved)
+        $let ((res (reset! ($lambda () ($let ((v (thunk))) (ref-set! *handlers* saved) (ret v))))))
+          ref-set! *handlers* saved
+          id res
+
+  $define! (perform-eff! tag args)
+    $let ((hs (deref! *handlers*)))
+      $if (null? hs)
+        $begin
+          displayln! (string-append "Unhandled effect: " (sym->string tag))
+          exit! 1
+        $let*
+          (top (car hs))
+            h (car top)
+            ret (cadr top)
+            saved (caddr top)
+          call/cc
+            $lambda (k)
+              abort-reset!
+                $lambda ()
+                  $begin
+                    ref-set! *handlers* saved
+                    $let ((deep-k ($lambda (v) (run-with-handler h ret ($lambda () (k v))))))
+                      $let ((handled (h tag args deep-k)))
+                        $if (= handled '__eff-unhandled)
+                          deep-k (perform-eff! tag args)
+                          id handled
+
+  $pub
+    $define! (perform! tag . args)
+      perform-eff! tag args
+
+  ;; Compile-time $handle macro helpers (runs in peval! with zero runtime overhead!)
+  $define! (eff-split-clauses cs)
+    $match cs
+      () (@ false ())
+      (((tag . params) . body) . rest)
+        $let ((sp (eff-split-clauses rest)))
+          $if (= tag 'return)
+            @ (@ (car params) body) (cadr sp)
+            @ (car sp) (cons (@ tag params body) (cadr sp))
+
+  $define! (eff-init xs)
+    $match xs
+      (_) ()
+      (x . rest) (cons x (eff-init rest))
+
+  $define! (eff-last xs)
+    $match xs
+      (x) (id x)
+      (_ . rest) (eff-last rest)
+
+  $define! (eff-bind-args ps args-sym body)
+    $match ps
+      () (id body)
+      (p . rest)
+        @ '$let (@ (@ p (@ 'car args-sym)))
+          @ '$let (@ (@ args-sym (@ 'cdr args-sym)))
+            eff-bind-args rest args-sym body
+
+  $define! (eff-gen-dispatch cls tag-sym args-sym k-sym)
+    $match cls
+      () ''__eff-unhandled
+      ((tag params body) . rest)
+        $let*
+          (arg-ps (eff-init params))
+            k-p (eff-last params)
+            bexpr ($if (null? (cdr body)) (car body) (cons '$begin body))
+            bound (@ '$let (@ (@ k-p k-sym)) (eff-bind-args arg-ps args-sym bexpr))
+          @ '$if (@ '= tag-sym (@ '$quote tag))
+            id bound
+            eff-gen-dispatch rest tag-sym args-sym k-sym
+
+  $pub
+    $define! $handle
+      $vau (body . clauses) e
+        $let*
+          (sp (eff-split-clauses clauses))
+            ret-cl (car sp)
+            eff-cls (cadr sp)
+            ret-fn
+              $if ret-cl
+                @ '$lambda (@ (car ret-cl)) ($if (null? (cdr (cadr ret-cl))) (car (cadr ret-cl)) (cons '$begin (cadr ret-cl)))
+                id '($lambda (x) x)
+            h-fn (@ '$lambda '(__etag __eargs __ek) (eff-gen-dispatch eff-cls '__etag '__eargs '__ek))
+          e (@ 'run-with-handler h-fn ret-fn (@ '$lambda () body))

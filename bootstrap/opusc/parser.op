@@ -354,6 +354,56 @@
               ($if (char? (car v)) (is-char-list? (cdr v)) false)
               false)))
 
+  ($define! (str-starts-with? prefix s)
+    (list-prefix? (string->chars prefix) (string->chars s)))
+
+  ($define! opus-include-dirs (ref! ()))
+
+  ($define! (split-colon-go cs cur acc)
+    ($cond
+      ((null? cs)
+       ($if (null? cur) (reverse acc) (reverse (cons (chars->string (reverse cur)) acc))))
+      ((= (car cs) (car (string->chars ":")))
+       (split-colon-go (cdr cs) ()
+                       ($if (null? cur) acc (cons (chars->string (reverse cur)) acc))))
+      (true (split-colon-go (cdr cs) (cons (car cs) cur) acc))))
+
+  ($define! (split-colon s)
+    ($if ($or (not s) (= (string-length s) 0))
+         ()
+         (split-colon-go (string->chars s) () ())))
+
+  ($define! (try-file-candidates base)
+    ($cond
+      ((file-exists?! base) base)
+      ((file-exists?! (string-append base ".op")) (string-append base ".op"))
+      ((file-exists?! (string-append base ".opi")) (string-append base ".opi"))
+      ((file-exists?! (string-append base "/mod.op")) (string-append base "/mod.op"))
+      ((file-exists?! (string-append base "/mod.opi")) (string-append base "/mod.opi"))
+      (true false)))
+
+  ($define! (try-search-bases bases)
+    ($if (null? bases)
+         false
+         ($let ((hit (try-file-candidates (car bases))))
+           ($if hit hit (try-search-bases (cdr bases))))))
+
+  ($define! (resolve-module-path raw)
+    ($let ((direct (try-file-candidates raw)))
+      ($if direct
+           direct
+           ($let* ((env-path (getenv! "OPUS_PATH"))
+                   (env-std (getenv! "OPUS_STD_DIR"))
+                   (std-dir ($if ($and env-std (> (string-length env-std) 0)) env-std "std"))
+                   (extra-dirs (append (reverse (deref! opus-include-dirs)) (split-colon env-path)))
+                   (extra-bases (map ($lambda (d) (string-append d "/" raw)) extra-dirs))
+                   (std-bases ($if (str-starts-with? "std/" raw)
+                                   (@ (string-append std-dir "/" (chars->string (drop 4 (string->chars raw))))
+                                      (string-append std-dir "/" raw))
+                                   (@ (string-append std-dir "/" raw))))
+                   (hit (try-search-bases (append extra-bases std-bases))))
+             ($if hit hit raw)))))
+
   ($define! (expand-imports e)
     ($if (not (pair? e))
          e
@@ -362,16 +412,17 @@
              ((= hd '$quote) e)
              (($and (= hd '$raw-import!) (pair? (cdr e)) (null? (cdr (cdr e))))
               ($let* ((target (cadr e))
-                      (path ($cond
-                              ((sym? target) (sym->string target))
-                              ((string? target) target)
-                              ((is-char-list? target) (chars->string target))
-                              (($and (pair? target) (= (car target) '$quote) (is-char-list? (cadr target)))
-                               (chars->string (cadr target)))
-                              (true false))))
-                ($if path
-                     ($let* ((raw (read-file! path))
-                             (src (maybe-indent path raw))
+                      (raw ($cond
+                             ((sym? target) (sym->string target))
+                             ((string? target) target)
+                             ((is-char-list? target) (chars->string target))
+                             (($and (pair? target) (= (car target) '$quote) (is-char-list? (cadr target)))
+                              (chars->string (cadr target)))
+                             (true false))))
+                ($if raw
+                     ($let* ((path (resolve-module-path raw))
+                             (raw-src (read-file! path))
+                             (src (maybe-indent path raw-src))
                              (ast (parse-file path src)))
                        (expand-imports ast))
                      e)))

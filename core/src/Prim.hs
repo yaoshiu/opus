@@ -43,6 +43,8 @@ import SExpr
     strToSExpr,
     underscoreId,
   )
+import System.Directory (doesFileExist)
+import System.Environment (lookupEnv)
 import System.IO (hFlush, stdout)
 import Text.Megaparsec (errorBundlePretty, parse)
 import Text.Read (readMaybe)
@@ -227,9 +229,57 @@ rawImport (SSym (Sym _ filename)) = rawImportPath filename
 rawImport (SText filename) = rawImportPath filename
 rawImport arg = throwError $ TypeError $ "import expects a filename, got " <> renderVal True arg
 
+splitColon :: String -> [String]
+splitColon "" = []
+splitColon s =
+  let (a, b) = break (== ':') s
+   in a : case b of
+        [] -> []
+        (_ : rest) -> splitColon rest
+
+tryFileCandidates :: FilePath -> IO (Maybe FilePath)
+tryFileCandidates base = go [base, base ++ ".op", base ++ ".opi", base ++ "/mod.op", base ++ "/mod.opi"]
+  where
+    go [] = pure Nothing
+    go (p : ps) = do
+      ok <- doesFileExist p
+      if ok then pure (Just p) else go ps
+
+resolveModulePath :: Text -> IO FilePath
+resolveModulePath filename = do
+  let raw = T.unpack filename
+  mDirect <- tryFileCandidates raw
+  case mDirect of
+    Just found -> pure found
+    Nothing -> do
+      mOpusPath <- lookupEnv "OPUS_PATH"
+      mStdDir <- lookupEnv "OPUS_STD_DIR"
+      let stdDir = case mStdDir of
+            Just d | not (null d) -> d
+            _ -> "std"
+          extraDirs = maybe [] (filter (not . null) . splitColon) mOpusPath
+          stdRel = case stripPrefix "std/" raw of
+            Just rest -> [stdDir ++ "/" ++ rest]
+            Nothing -> []
+          searchBases =
+            map (\d -> d ++ "/" ++ raw) extraDirs
+              ++ stdRel
+              ++ [stdDir ++ "/" ++ raw]
+      goBases searchBases
+  where
+    stripPrefix [] ys = Just ys
+    stripPrefix (x : xs) (y : ys) | x == y = stripPrefix xs ys
+    stripPrefix _ _ = Nothing
+    goBases [] = pure (T.unpack filename)
+    goBases (b : bs) = do
+      mFound <- tryFileCandidates b
+      case mFound of
+        Just found -> pure found
+        Nothing -> goBases bs
+
 rawImportPath :: Text -> Eval SExpr
 rawImportPath filename = do
-  let path = T.unpack filename
+  path <- liftIO $ resolveModulePath filename
   content <- liftIO $ TIO.readFile path
   case parse single path (maybeIndent path content) of
     Left err -> throwError $ RuntimeError (T.pack $ errorBundlePretty err)

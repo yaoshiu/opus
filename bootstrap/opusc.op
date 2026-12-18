@@ -27,6 +27,10 @@
       ((null? xs) (@ out keep))
       (($and (= (car xs) "-o") (pair? (cdr xs)))
        (parse-build-flags (cdr (cdr xs)) (cadr xs) keep))
+      (($and (= (car xs) "-I") (pair? (cdr xs)))
+       ($begin
+         (ref-set! opus-include-dirs (cons (cadr xs) (deref! opus-include-dirs)))
+         (parse-build-flags (cdr (cdr xs)) out keep)))
       ((= (car xs) "--keep-temps")
        (parse-build-flags (cdr xs) out true))
       ((= (car xs) "--no-cache")

@@ -74,9 +74,10 @@
 
             installPhase = ''
               runHook preInstall
-              mkdir -p $out/bin $out/share/opus/rt/rt
+              mkdir -p $out/bin $out/share/opus/rt/rt $out/share/opus/std
               cp bootstrap/opus_rt.c bootstrap/opus_rt.h bootstrap/opus_rt_api.h opus_rt.o $out/share/opus/rt/
               cp bootstrap/rt/*.h $out/share/opus/rt/rt/
+              cp -r std/* $out/share/opus/std/
               cp opusc $out/bin/.opusc-unwrapped
               UV_LIB="-luv"
               if [ -f "${pkgs.lib.getLib pkgs.libuv}/lib/libuv.a" ]; then
@@ -86,6 +87,7 @@
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.clang ]} \
                 --set-default OPUS_RT_DIR "$out/share/opus/rt" \
                 --set-default OPUS_RT_OBJ "$out/share/opus/rt/opus_rt.o" \
+                --set-default OPUS_STD_DIR "$out/share/opus/std" \
                 --set-default OPUS_CC "${pkgs.clang}/bin/clang" \
                 --set-default OPUS_CFLAGS "${rtCflags}" \
                 --set-default OPUS_LDFLAGS "${rtLdflags}" \
