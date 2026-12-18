@@ -6,16 +6,19 @@
 ;;   4. Nested $handle shadowing & forwarding to outer handler via stack context
 ;;   5. Outer Box preserved while inner Box is dropped on inner $handle abort
 
-;; 1. Declare Algebraic Effects
-$effect Err
-  $: fail (fn (i32) never)
+;; 1. Declare Algebraic Effects (first-class comptime Effect values bound via $def!)
+$def! Err
+  $effect
+    $: fail (fn (i32) never)
 
-$effect Log
-  $: info (fn (str) void)
+$def! Log
+  $effect
+    $: info (fn (str) void)
 
-$effect Config
-  $: port (fn () i64)
-  $: timeout (fn () i64)
+$def! Config
+  $effect
+    $: port (fn () i64)
+    $: timeout (fn () i64)
 
 ;; 2. Aborting helper
 $: safe-div (fn (i64 i64) i64 (eff Err))

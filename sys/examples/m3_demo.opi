@@ -4,8 +4,9 @@
 ;;   - $trait / $impl + zero-overhead static dispatch
 ;;   - Object-safe (Box (dyn Trait)) 16B fat pointers + heterogeneous dispatch + vtable RAII drop
 
-$trait Display
-  $: display (fn ((ref Self)) void)
+$def! Display
+  $trait
+    $: display (fn ((ref Self)) void)
 
 $def! Point
   $struct

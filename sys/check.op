@@ -8,6 +8,8 @@
 ($module
   ($import sys/types
     (prim-type? ct-type? struct-type? enum-type? fn-type? fn-effs
+     trait-val? trait-val-name trait-val-msigs trait-val-impls
+     effect-val? effect-val-name effect-val-kind effect-val-ops
      never-type? void-type? ev-cname res-cname
      ref-type? mut-type? ptr-type? array-type? box-type? dyn-type? box-dyn?
      borrow-type? strip-borrow dyn-trait-name independent?
@@ -333,11 +335,20 @@
         ($when (pair? ps)
           (env-def! e (car ps) (list 'prim (car ps)))
           (add-prims (cdr ps))))
-      ($loop add-cts ((cs '(Type Sym AST Env Operative ComptimeInt ComptimeFloat ComptimeStr)))
+      ($loop add-cts ((cs '(Type Trait Effect Module Sym AST Env Operative ComptimeInt ComptimeFloat ComptimeStr)))
         ($when (pair? cs)
           (env-def! e (car cs) (list 'ct (car cs)))
           (add-cts (cdr cs))))
       e))
+
+  ;; Resolve a Trait or Effect symbol via ct-env (supporting aliases & module exports)
+  ($define! (resolve-trait-sym ct-env sym)
+    ($let ((v (env-get ct-env sym)))
+      ($if ($and v (trait-val? v)) (trait-val-name v) false)))
+
+  ($define! (resolve-effect-sym ct-env sym)
+    ($let ((v (env-get ct-env sym)))
+      ($if ($and v (effect-val? v)) (effect-val-name v) false)))
 
   ;; Check whether an AST type expression mentions 'Self
   ($define! (expr-has-self? e)
@@ -398,7 +409,7 @@
           (register-drop-type! (list 'box conc-t))
           (ref-set! st-vtables (cons (list trait-sym conc-t (dict-get impls tkey)) (deref st-vtables)))))))
 
-  ;; Evaluate a compile-time Type expression
+  ;; Evaluate a compile-time value expression (Type, Trait, Effect)
   ($define! (eval-type-expr ct-env expr hint-name)
     ($cond
       ((sym? expr)
@@ -415,7 +426,10 @@
               (assert-independent! "pointer target" inner)
               (list 'ptr inner)))
            ((= hd 'dyn)
-            ($let ((tsym (car args)))
+            ($let* ((raw-tsym (car args))
+                    (tsym (resolve-trait-sym ct-env raw-tsym)))
+              ($unless tsym
+                (error! (string-append "TraitError: unknown trait '" (sym->string raw-tsym) "'")))
               (verify-object-safe! tsym ct-env)
               (list 'dyn tsym)))
            ((= hd 'Box)
@@ -458,20 +472,55 @@
                                ($let ((eclause (car rest)))
                                  ($unless ($and (pair? eclause) (= (car eclause) 'eff))
                                    (error! (string-append "TypeError: expected (eff ...), got " (show eclause))))
-                                 ($let ((es (cdr eclause)))
-                                   ($loop chk-es ((xs es) (abort-cnt 0))
-                                     ($when (pair? xs)
-                                       ($let ((e (car xs)))
-                                         ($unless (dict-has? (deref st-effects) e)
-                                           (error! (string-append "EffectError: unknown effect '" (sym->string e) "'")))
-                                         ($let ((nc ($if (= (effect-kind e) 'abort) (+ abort-cnt 1) abort-cnt)))
-                                           ($when (> nc 1)
-                                             (error! "EffectError: at most one aborting effect is supported per function"))
-                                           (chk-es (cdr xs) nc)))))
-                                   es))
+                                 ($loop chk-es ((xs (cdr eclause)) (abort-cnt 0) (acc ()))
+                                   ($if (null? xs)
+                                        (reverse acc)
+                                        ($let* ((raw-e (car xs))
+                                                (e (resolve-effect-sym ct-env raw-e)))
+                                          ($unless e
+                                            (error! (string-append "EffectError: unknown effect '" (sym->string raw-e) "'")))
+                                          ($let ((nc ($if (= (effect-kind e) 'abort) (+ abort-cnt 1) abort-cnt)))
+                                            ($when (> nc 1)
+                                              (error! "EffectError: at most one aborting effect is supported per function"))
+                                            (chk-es (cdr xs) nc (cons e acc)))))))
                                ())))
               (assert-independent! "function return type" rt)
               (list 'fn ps rt effs)))
+           ((= hd '$trait)
+            ($let* ((tnm ($if hint-name hint-name
+                              (string->sym (string-append "AnonTrait_" (show (atomic-add! st-type-id 1))))))
+                    (msigs (map ($lambda (m)
+                                  ($unless ($and (pair? m) (= (car m) '$:))
+                                    (error! (string-append "TraitError: $trait body expects ($: method fn-type), got " (show m))))
+                                  (list (cadr m) (caddr m)))
+                                args))
+                    (impls (dict)))
+              (dict-set! (deref st-traits) tnm (list msigs impls))
+              (list 'trait tnm msigs impls)))
+           ((= hd '$effect)
+            ($let ((enm ($if hint-name hint-name
+                             (string->sym (string-append "AnonEffect_" (show (atomic-add! st-type-id 1)))))))
+              ($when (null? args)
+                (error! (string-append "EffectError: $effect '" (sym->string enm) "' requires at least one operation")))
+              ($let* ((ops (map ($lambda (o)
+                                  ($unless ($and (pair? o) (= (car o) '$:))
+                                    (error! (string-append "EffectError: $effect body expects ($: op fn-type), got " (show o))))
+                                  ($let* ((onm (cadr o))
+                                          (ft (eval-type-expr ct-env (caddr o) false)))
+                                    ($unless (fn-type? ft)
+                                      (error! (string-append "EffectError: operation '" (sym->string onm) "' must have (fn ...) type")))
+                                    (list onm (cadr ft) (caddr ft))))
+                                args))
+                      (has-never (any? ($lambda (o) (never-type? (caddr o))) ops))
+                      (kind ($if has-never 'abort 'tail)))
+                ($when (= kind 'abort)
+                  ($unless ($and (= (length ops) 1) (= (length (cadr (car ops))) 1))
+                    (error! (string-append "EffectError: aborting effect '" (sym->string enm)
+                                           "' must declare one operation taking 1 payload argument and returning never"))))
+                (dict-set! (deref st-effects) enm (list kind ops))
+                ($when (= kind 'tail)
+                  (ref-set! st-ev-defs (cons (list enm ops) (deref st-ev-defs))))
+                (list 'effect enm kind ops))))
            ((= hd '$struct)
             ($let* ((nm ($if hint-name hint-name
                              (string->sym (string-append "AnonStruct_" (show (atomic-add! st-type-id 1))))))
@@ -715,7 +764,7 @@
             (error! (string-append "TypeError: empty $begin cannot produce '" (type->string expected) "'"))))
       ((null? (cdr exprs))
        ($let ((last-ir (check-expr tenv ct-env (car exprs) expected)))
-         (list 'begin expected (reverse (cons last-ir acc)))))
+         (list 'begin (ir-type last-ir) (reverse (cons last-ir acc)))))
       (true
        ($let ((e-ir (infer-expr tenv ct-env (car exprs))))
          (check-seq tenv ct-env (cdr exprs) expected (cons e-ir acc))))))
@@ -952,10 +1001,11 @@
     ($let ((sp ($if (sym? eff-op-sym) (split-slash-sym eff-op-sym) false)))
       ($unless sp
         (error! (string-append "EffectError: $perform! expects Eff/op, got " (show eff-op-sym))))
-      ($let ((eff-sym (car sp))
-             (op-sym (cdr sp)))
-        ($unless (dict-has? (deref st-effects) eff-sym)
-          (error! (string-append "EffectError: unknown effect '" (sym->string eff-sym) "'")))
+      ($let* ((raw-eff (car sp))
+              (eff-sym (resolve-effect-sym ct-env raw-eff))
+              (op-sym (cdr sp)))
+        ($unless eff-sym
+          (error! (string-append "EffectError: unknown effect '" (sym->string raw-eff) "'")))
         ($unless (sym-in-list? eff-sym (deref st-eff-ctx))
           (error! (string-append "EffectError: effect '" (sym->string eff-sym)
                                  "' is not handled in current context (performing '" (sym->string eff-op-sym) "')")))
@@ -989,9 +1039,10 @@
             (sp0 ($if ($and (pair? h0) (sym? (car h0))) (split-slash-sym (car h0)) false)))
       ($unless sp0
         (error! (string-append "EffectError: $handle clause expects ((Eff/op params...) body...), got " (show c0))))
-      ($let ((eff-sym (car sp0)))
-        ($unless (dict-has? (deref st-effects) eff-sym)
-          (error! (string-append "EffectError: unknown effect '" (sym->string eff-sym) "' in $handle")))
+      ($let* ((raw-eff0 (car sp0))
+              (eff-sym (resolve-effect-sym ct-env raw-eff0)))
+        ($unless eff-sym
+          (error! (string-append "EffectError: unknown effect '" (sym->string raw-eff0) "' in $handle")))
         ($let ((kind (effect-kind eff-sym))
                (ops (effect-ops eff-sym))
                (seen-ops (dict)))
@@ -1000,8 +1051,9 @@
             ($when (pair? cs)
               ($let* ((cl (car cs))
                       (hdr (car cl))
-                      (sp ($if ($and (pair? hdr) (sym? (car hdr))) (split-slash-sym (car hdr)) false)))
-                ($unless ($and sp (= (car sp) eff-sym))
+                      (sp ($if ($and (pair? hdr) (sym? (car hdr))) (split-slash-sym (car hdr)) false))
+                      (ceff ($if sp (resolve-effect-sym ct-env (car sp)) false)))
+                ($unless ($and ceff (= ceff eff-sym))
                   (error! (string-append "EffectError: all $handle clauses must handle '" (sym->string eff-sym)
                                          "', got " (show hdr))))
                 ($unless (effect-find-op eff-sym (cdr sp))
@@ -1421,9 +1473,10 @@
                 (list 'enum-init et hd tag-idx p-irs))))
 
            ;; Trait method call: (Trait/method recv args...)
-           (($and (sym? hd) ($and (split-slash-sym hd) (dict-has? (deref st-traits) (car (split-slash-sym hd)))))
-            ($let ((sp (split-slash-sym hd)))
-              (check-trait-call tenv ct-env (car sp) (cdr sp) args)))
+           (($and (sym? hd) ($and (split-slash-sym hd) (resolve-trait-sym ct-env (car (split-slash-sym hd)))))
+            ($let* ((sp (split-slash-sym hd))
+                    (tsym (resolve-trait-sym ct-env (car sp))))
+              (check-trait-call tenv ct-env tsym (cdr sp) args)))
 
            ;; Regular function call
            ((sym? hd)
@@ -1517,10 +1570,11 @@
                           (deref st-fn-irs)))))))
 
   ;; Process ($impl Trait TargetType ($def! (m self ...) body...) ...)
-  ($define! (process-impl! trait-sym target-expr defs tenv ct-env)
-    ($unless (dict-has? (deref st-traits) trait-sym)
-      (error! (string-append "TraitError: unknown trait '" (sym->string trait-sym) "'")))
-    ($let* ((tinfo (dict-get (deref st-traits) trait-sym))
+  ($define! (process-impl! raw-trait-sym target-expr defs tenv ct-env)
+    ($let ((trait-sym (resolve-trait-sym ct-env raw-trait-sym)))
+      ($unless trait-sym
+        (error! (string-append "TraitError: unknown trait '" (sym->string raw-trait-sym) "'")))
+      ($let* ((tinfo (dict-get (deref st-traits) trait-sym))
             (msigs (car tinfo))
             (impls (cadr tinfo))
             (conc-t (eval-type-expr ct-env target-expr false))
@@ -1568,7 +1622,7 @@
                 (error! (string-append "TraitError: incomplete $impl of '" (sym->string trait-sym)
                                        "' for '" tkey "': missing method '" (sym->string mname) "'"))))
             (chk-comp (cdr ms))))
-        (dict-set! impls tkey method-map))))
+        (dict-set! impls tkey method-map)))))
 
   ;; Instantiate a parameterized $module via ($use prefix (MakeMod T1 ...)) or ($use prefix Mod)
   ($define! (instantiate-module! prefix mod-expr outer-tenv outer-ct-env)
@@ -1647,7 +1701,11 @@
                 (flatten-top (cdr forms) (cons f acc))))))
 
   ($define! (is-type-def-rhs? rhs)
-    ($and (pair? rhs) ($or (= (car rhs) '$struct) (= (car rhs) '$enum))))
+    ($and (pair? rhs)
+          ($or (= (car rhs) '$struct)
+               ($or (= (car rhs) '$enum)
+                    ($or (= (car rhs) '$trait)
+                         (= (car rhs) '$effect))))))
 
   ($define! (is-module-rhs? rhs)
     ($and (pair? rhs) (= (car rhs) '$module)))
@@ -1670,7 +1728,7 @@
               (ct-env (make-init-ct-env))
               (tenv (env-new ())))
 
-        ;; Pass 1: Effects, Traits, Comptime type defs, type/module generators, $use, and $: declarations
+        ;; Pass 1: Comptime value defs ($struct/$enum/$trait/$effect/$module/aliases), generators, $use, and $: declarations
         ($loop p1 ((fs forms))
           ($when (pair? fs)
             ($let ((f (car fs)))
@@ -1678,41 +1736,6 @@
                 ($let ((hd (car f))
                        (args (cdr f)))
                   ($cond
-                    ;; ($effect Name ($: op (fn (...) R)) ...)
-                    ((= hd '$effect)
-                     ($let* ((enm (car args))
-                             (raw-ops (cdr args)))
-                       ($when (null? raw-ops)
-                         (error! (string-append "EffectError: $effect '" (sym->string enm) "' requires at least one operation")))
-                       ($let* ((ops (map ($lambda (o)
-                                           ($unless ($and (pair? o) (= (car o) '$:))
-                                             (error! (string-append "EffectError: $effect body expects ($: op fn-type), got " (show o))))
-                                           ($let* ((onm (cadr o))
-                                                   (ft (eval-type-expr ct-env (caddr o) false)))
-                                             ($unless (fn-type? ft)
-                                               (error! (string-append "EffectError: operation '" (sym->string onm) "' must have (fn ...) type")))
-                                             (list onm (cadr ft) (caddr ft))))
-                                         raw-ops))
-                               (has-never (any? ($lambda (o) (never-type? (caddr o))) ops))
-                               (kind ($if has-never 'abort 'tail)))
-                         ($when (= kind 'abort)
-                           ($unless ($and (= (length ops) 1) (= (length (cadr (car ops))) 1))
-                             (error! (string-append "EffectError: aborting effect '" (sym->string enm)
-                                                    "' must declare one operation taking 1 payload argument and returning never"))))
-                         (dict-set! (deref st-effects) enm (list kind ops))
-                         ($when (= kind 'tail)
-                           (ref-set! st-ev-defs (cons (list enm ops) (deref st-ev-defs)))))))
-
-                    ;; ($trait Name ($: m1 (fn ...)) ...)
-                    ((= hd '$trait)
-                     ($let* ((tnm (car args))
-                             (msigs (map ($lambda (m)
-                                           ($unless ($and (pair? m) (= (car m) '$:))
-                                             (error! (string-append "TraitError: $trait body expects ($: method fn-type), got " (show m))))
-                                           (list (cadr m) (caddr m)))
-                                         (cdr args))))
-                       (dict-set! (deref st-traits) tnm (list msigs (dict)))))
-
                     ;; ($: sym TypeExpr)
                     ((= hd '$:)
                      ($let* ((nm (car args))
@@ -1724,18 +1747,22 @@
                        (dict-set! (deref st-fn-cnames) nm (mangle-sym nm))
                        (ref-set! st-decl-syms (cons nm (deref st-decl-syms)))))
 
-                    ;; ($def! Name ($struct ...)) or ($def! Name ($enum ...))
+                    ;; ($def! Name ($struct | $enum | $trait | $effect ...))
                     (($and (= hd '$def!) ($and (sym? (car args)) (is-type-def-rhs? (cadr args))))
                      ($let* ((nm (car args))
-                             (ty (eval-type-expr ct-env (cadr args) nm)))
-                       (env-def! ct-env nm ty)))
+                             (val (eval-type-expr ct-env (cadr args) nm)))
+                       (env-def! ct-env nm val)))
+
+                    ;; Comptime alias: ($def! NewName ExistingTypeOrTraitOrEffect)
+                    (($and (= hd '$def!) ($and (sym? (car args)) ($and (sym? (cadr args)) (env-get ct-env (cadr args)))))
+                     (env-def! ct-env (car args) (env-get ct-env (cadr args))))
 
                     ;; ($def! ModName ($module ...))
                     (($and (= hd '$def!) ($and (sym? (car args)) (is-module-rhs? (cadr args))))
                      (dict-set! (deref st-mod-gens) (car args)
                                 (list () (extract-module-pub (cadr args)) ct-env)))
 
-                    ;; Comptime type or module generator: ($def! (MakeVec T) ($module ...)) or ($def! (Pair A B) ($struct ...))
+                    ;; Comptime type/trait/effect/module generator: ($def! (MakeVec T) ($module ...)) or ($def! (Pair A B) ($struct ...))
                     (($and (= hd '$def!) ($and (pair? (car args)) (not (env-get-local tenv (car (car args))))))
                      ($let* ((sig (car args))
                              (gnm (car sig))
@@ -1771,7 +1798,7 @@
                 ($let ((lhs (cadr f))
                        (rest (cdr (cdr f))))
                   ($cond
-                    (($and (sym? lhs) ($or (is-type-def-rhs? (car rest)) (is-module-rhs? (car rest)))) ())
+                    (($and (sym? lhs) ($or (env-get-local ct-env lhs) ($or (is-type-def-rhs? (car rest)) (is-module-rhs? (car rest))))) ())
                     (($and (pair? lhs) ($or (dict-has? (deref st-ct-fns) (car lhs)) (dict-has? (deref st-mod-gens) (car lhs)))) ())
 
                     ((pair? lhs)

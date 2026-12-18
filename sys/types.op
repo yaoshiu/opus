@@ -11,8 +11,13 @@
 ;;   '(fn param-types ret-type effs)
 ;;
 ;; Comptime-Only Types (never escape to runtime):
-;;   '(ct Type) | '(ct Sym) | '(ct AST) | '(ct Env) | '(ct Operative)
+;;   '(ct Type) | '(ct Trait) | '(ct Effect) | '(ct Module)
+;;   '(ct Sym) | '(ct AST) | '(ct Env) | '(ct Operative)
 ;;   '(ct ComptimeInt) | '(ct ComptimeFloat) | '(ct ComptimeStr)
+;;
+;; Comptime Values (bound in ct-env via $def!):
+;;   '(trait name msigs impls-dict)
+;;   '(effect name kind ops)
 
 ($module
   ($pub
@@ -27,6 +32,20 @@
 
     ($define! (ct-type? t)
       ($and (pair? t) (= (car t) 'ct)))
+
+    ($define! (trait-val? t)
+      ($and (pair? t) (= (car t) 'trait)))
+
+    ($define! (trait-val-name t)  (cadr t))
+    ($define! (trait-val-msigs t) (caddr t))
+    ($define! (trait-val-impls t) (car (cdr (cdr (cdr t)))))
+
+    ($define! (effect-val? t)
+      ($and (pair? t) (= (car t) 'effect)))
+
+    ($define! (effect-val-name t) (cadr t))
+    ($define! (effect-val-kind t) (caddr t))
+    ($define! (effect-val-ops t)  (car (cdr (cdr (cdr t)))))
 
     ($define! (struct-type? t)
       ($and (pair? t) (= (car t) 'struct)))
@@ -55,6 +74,8 @@
     ($define! (comptime-only-type? t)
       ($cond
         ((ct-type? t) true)
+        ((trait-val? t) true)
+        ((effect-val? t) true)
         (true false)))
 
     ($define! (int-prim? t)
@@ -152,7 +173,7 @@
     ;; All sized runtime value types (including (Box (dyn Trait))) satisfy Independent.
     ;; Second-class borrows (ref T)/(mut T), bare unsized (dyn Trait), and comptime-only types do NOT.
     ($define! (independent? t)
-      ($and (not (ct-type? t))
+      ($and (not (comptime-only-type? t))
             ($and (not (borrow-type? t))
                   (not (dyn-type? t)))))
 
