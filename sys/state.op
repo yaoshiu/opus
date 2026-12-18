@@ -1,0 +1,256 @@
+;; sys/state.op - Shared Compiler State, Lexical Environments & Path Resolution
+;; Layer 1 of the Opus-Sys front-end (depends only on sys/types).
+
+($module
+  ($import sys/types
+    (ct-type? struct-type? enum-type? array-type? box-type? box-dyn?
+     module-val? module-val-ct module-val-val module-val-cnames
+     array-elem box-elem needs-drop? drop-fn-name independent?
+     comptime-only-type? comptime-int? comptime-float?
+     struct-cname struct-fields enum-variants mangle-sym type->string))
+
+  ($pub
+    ;; Lexical environment helpers
+    ($define! (env-new parent) (cons (dict) parent))
+    ($define! (env-def! e k v) (dict-set! (car e) k v))
+
+    ($define! (env-get-local e k)
+      ($if (dict-has? (car e) k) (dict-get (car e) k) false))
+
+    ($define! (env-get e k)
+      ($if (null? e)
+           false
+           ($if (dict-has? (car e) k)
+                (dict-get (car e) k)
+                (env-get (cdr e) k))))
+
+    ($define! (dict-clone d)
+      ($let ((nd (dict)))
+        ($loop go ((ks (dict-keys d)))
+          ($when (pair? ks)
+            (dict-set! nd (car ks) (dict-get d (car ks)))
+            (go (cdr ks))))
+        nd))
+
+    ;; Split "Prefix/Name" symbol into (Prefix . Name), or false if not 2 segments
+    ($define! (split-slash-sym s)
+      ($let ((parts (string-split "/" (sym->string s))))
+        ($if ($and (pair? parts) ($and (pair? (cdr parts)) (null? (cdr (cdr parts)))))
+             (cons (string->sym (car parts)) (string->sym (cadr parts)))
+             false)))
+
+    ;; Split "a/b/c" symbol into list of symbols '(a b c), or false if no '/'
+    ($define! (split-slash-path s)
+      ($let ((parts (string-split "/" (sym->string s))))
+        ($if ($and (pair? parts) (pair? (cdr parts)))
+             (map string->sym parts)
+             false)))
+
+    ($define! (sym-in-list? s xs)
+      ($cond
+        ((null? xs) false)
+        ((= (car xs) s) true)
+        (true (sym-in-list? s (cdr xs)))))
+
+    ($define! (add-unique-sym s xs)
+      ($if (sym-in-list? s xs) xs (cons s xs)))
+
+    ;; Global compiler state
+    ($define! st-type-defs      (ref ()))
+    ($define! st-type-cache     (ref (dict)))
+    ($define! st-type-id        (ref 0))
+    ($define! st-ct-fns         (ref (dict)))  ;; sym -> (params body env) for type generators
+    ($define! st-mod-gens       (ref (dict)))  ;; sym -> (params pub-forms env) for $module generators
+    ($define! st-enum-ctors     (ref (dict)))  ;; variant-sym -> (enum-type . variant-info)
+    ($define! st-decl-syms      (ref ()))
+    ($define! st-def-syms       (ref (dict)))
+    ($define! st-cur-loop       (ref false))
+    ($define! st-drop-types     (ref ()))
+    ($define! st-drop-seen      (ref (dict)))
+    ($define! st-own            (ref (dict)))
+    ($define! st-loop-locked    (ref (dict)))
+    ($define! st-active-borrows (ref ()))
+    ($define! st-traits         (ref (dict)))  ;; trait-sym -> (method-sigs-ast impls-dict)
+    ($define! st-dyn-traits     (ref ()))      ;; list of (trait-sym method-sigs-resolved) for vtable typedefs
+    ($define! st-dyn-seen       (ref (dict)))  ;; trait-sym -> true
+    ($define! st-vtables        (ref ()))      ;; list of (trait-sym concrete-type impl-map)
+    ($define! st-vtable-seen    (ref (dict)))  ;; "Trait__Type" -> true
+    ($define! st-effects        (ref (dict)))  ;; eff-sym -> (kind ops)
+    ($define! st-eff-ctx        (ref ()))      ;; active effect syms in current lexical scope
+    ($define! st-abort-target   (ref false))   ;; false | ('fn ret-t eff) | ('handle lbl eff outer-own-dict)
+    ($define! st-ev-defs        (ref ()))      ;; list of (eff-sym ops) for tail effect evidence structs
+    ($define! st-res-defs       (ref ()))      ;; list of (ret-t eff-sym err-ty) for abort Result structs
+    ($define! st-res-seen       (ref (dict)))  ;; res-cname -> true
+    ($define! st-handler-fns    (ref ()))      ;; list of (hcnm hctx-id outer-tail-effs pnames ptypes ret-t body-ir)
+    ($define! st-type-origins   (ref (dict)))  ;; struct/enum cname -> (gen-sym . eval-args)
+    ($define! st-gen-types      (ref (dict)))  ;; type-sym -> (binders rhs-ast ct-env)
+    ($define! st-gen-fns        (ref (dict)))  ;; fn-sym -> (binders raw-fn-ast pnames body-forms tenv ct-env local-gtypes)
+    ($define! st-gen-fn-cache   (ref (dict)))  ;; "fn__T1_T2" -> (concrete-ft . mcnm)
+    ($define! st-gen-impls      (ref (dict)))  ;; trait-sym -> list of (binders target-ast defs tenv ct-env local-gtypes)
+    ($define! st-clos-id        (ref 0))       ;; unique counter for anonymous closure structs
+    ($define! st-clos-sigs      (ref (dict)))  ;; clos-cname -> list of (kind sig-sym method-sym)
+    ($define! st-fn-sig-info    (ref (dict)))  ;; fn-sig-sym -> (kind ptypes ret-t effs)
+    ($define! st-fn-irs         (ref ()))
+    ($define! st-glob-irs       (ref ()))
+    ($define! st-fn-cnames      (ref (dict)))  ;; sym -> mangled C fn name
+
+    ;; Forward hook set by sys/check.op so sys/teval.op stays acyclic
+    ($define! hook-eval-gen-type (ref false))
+
+    ($define! (closure-struct? t)
+      ($and (struct-type? t) (dict-has? (deref st-clos-sigs) (struct-cname t))))
+
+    ($define! (check-reset!)
+      (ref-set! st-type-defs ())
+      (ref-set! st-type-cache (dict))
+      (ref-set! st-type-id 0)
+      (ref-set! st-ct-fns (dict))
+      (ref-set! st-mod-gens (dict))
+      (ref-set! st-enum-ctors (dict))
+      (ref-set! st-decl-syms ())
+      (ref-set! st-def-syms (dict))
+      (ref-set! st-cur-loop false)
+      (ref-set! st-drop-types ())
+      (ref-set! st-drop-seen (dict))
+      (ref-set! st-own (dict))
+      (ref-set! st-loop-locked (dict))
+      (ref-set! st-active-borrows ())
+      (ref-set! st-traits (dict))
+      (ref-set! st-dyn-traits ())
+      (ref-set! st-dyn-seen (dict))
+      (ref-set! st-vtables ())
+      (ref-set! st-vtable-seen (dict))
+      (ref-set! st-effects (dict))
+      (ref-set! st-eff-ctx ())
+      (ref-set! st-abort-target false)
+      (ref-set! st-ev-defs ())
+      (ref-set! st-res-defs ())
+      (ref-set! st-res-seen (dict))
+      (ref-set! st-handler-fns ())
+      (ref-set! st-type-origins (dict))
+      (ref-set! st-gen-types (dict))
+      (ref-set! st-gen-fns (dict))
+      (ref-set! st-gen-fn-cache (dict))
+      (ref-set! st-gen-impls (dict))
+      (ref-set! st-clos-id 0)
+      (ref-set! st-clos-sigs (dict))
+      (ref-set! st-fn-sig-info (dict))
+      (ref-set! st-fn-irs ())
+      (ref-set! st-glob-irs ())
+      (ref-set! st-fn-cnames (dict)))
+
+    ($define! (register-drop-type! t)
+      ($when (needs-drop? t)
+        ($let ((dfn (drop-fn-name t)))
+          ($unless (dict-has? (deref st-drop-seen) dfn)
+            (dict-set! (deref st-drop-seen) dfn true)
+            ($cond
+              ((box-dyn? t) ())
+              ((box-type? t)
+               (register-drop-type! (box-elem t)))
+              ((array-type? t)
+               (register-drop-type! (array-elem t)))
+              ((struct-type? t)
+               ($loop rf ((fs (struct-fields t)))
+                 ($when (pair? fs)
+                   (register-drop-type! (cadr (car fs)))
+                   (rf (cdr fs)))))
+              ((enum-type? t)
+               ($loop rv ((vs (enum-variants t)))
+                 ($when (pair? vs)
+                   ($loop rvf ((fts (caddr (car vs))))
+                     ($when (pair? fts)
+                       (register-drop-type! (car fts))
+                       (rvf (cdr fts))))
+                   (rv (cdr vs)))))
+              (true ()))
+            (ref-set! st-drop-types (cons t (deref st-drop-types)))))))
+
+    ($define! (register-type-def! t)
+      (ref-set! st-type-defs (cons t (deref st-type-defs)))
+      ($when (enum-type? t)
+        ($loop reg-vs ((vs (enum-variants t)))
+          ($when (pair? vs)
+            ($let ((v (car vs)))
+              (dict-set! (deref st-enum-ctors) (car v) (cons t v)))
+            (reg-vs (cdr vs)))))
+      (register-drop-type! t)
+      t)
+
+    ($define! (assert-runtime-type! ctx t)
+      ($when (comptime-only-type? t)
+        (error! (string-append "PhaseError: comptime-only type '" (type->string t)
+                               "' cannot escape into runtime (" ctx ")"))))
+
+    ;; Marker trait Independent: required for $def!, $let, struct/enum/Box/array fields, and function returns
+    ($define! (assert-independent! ctx t)
+      (assert-runtime-type! ctx t)
+      ($unless (independent? t)
+        (error! (string-append "TraitError: type '" (type->string t)
+                               "' does not satisfy marker trait 'Independent' (" ctx ")"))))
+
+    ($define! (ir-type node) (cadr node))
+
+    ($define! (default-runtime-type t)
+      ($cond
+        ((comptime-int? t)   '(prim i64))
+        ((comptime-float? t) '(prim f64))
+        (true t)))
+
+    ($define! (make-init-ct-env)
+      ($let ((e (env-new ())))
+        ($loop add-prims ((ps '(void never bool i8 u8 i16 u16 i32 u32 i64 u64 isize usize f32 f64 str)))
+          ($when (pair? ps)
+            (env-def! e (car ps) (list 'prim (car ps)))
+            (add-prims (cdr ps))))
+        ($loop add-cts ((cs '(Type Sig Module Sym AST Env Operative ComptimeInt ComptimeFloat ComptimeStr)))
+          ($when (pair? cs)
+            (env-def! e (car cs) (list 'ct (car cs)))
+            (add-cts (cdr cs))))
+        e))
+
+    ;; Resolve a comptime symbol (or chained mod/sub/Member path) via ct-env
+    ($define! (resolve-ct-path ct-env sym)
+      ($let ((direct (env-get ct-env sym)))
+        ($if direct
+             direct
+             ($let ((segs (split-slash-path sym)))
+               ($if segs
+                    ($let ((first (env-get ct-env (car segs))))
+                      ($loop walk ((cur first) (rest (cdr segs)))
+                        ($cond
+                          ((null? rest) cur)
+                          ((not (module-val? cur)) false)
+                          (true
+                           ($let ((ctd (module-val-ct cur)))
+                             ($if (dict-has? ctd (car rest))
+                                  (walk (dict-get ctd (car rest)) (cdr rest))
+                                  false))))))
+                    false)))))
+
+    ;; Resolve a runtime value/function symbol (or chained mod/sub/fn path) -> (ty . cnm) or false
+    ($define! (resolve-val-path tenv ct-env sym)
+      ($let ((direct (env-get tenv sym)))
+        ($if direct
+             (cons direct ($if (dict-has? (deref st-fn-cnames) sym)
+                               (dict-get (deref st-fn-cnames) sym)
+                               (mangle-sym sym)))
+             ($let ((segs (split-slash-path sym)))
+               ($if segs
+                    ($let ((first (env-get ct-env (car segs))))
+                      ($loop walk ((cur first) (rest (cdr segs)))
+                        ($cond
+                          ((not (module-val? cur)) false)
+                          ((null? (cdr rest))
+                           ($let* ((mem (car rest))
+                                   (vdict (module-val-val cur))
+                                   (cdict (module-val-cnames cur)))
+                             ($if (dict-has? vdict mem)
+                                  (cons (dict-get vdict mem) (dict-get cdict mem))
+                                  false)))
+                          (true
+                           ($let ((ctd (module-val-ct cur)))
+                             ($if (dict-has? ctd (car rest))
+                                  (walk (dict-get ctd (car rest)) (cdr rest))
+                                  false))))))
+                    false)))))))

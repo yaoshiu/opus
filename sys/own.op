@@ -1,0 +1,158 @@
+;; sys/own.op - Affine Ownership, Auto-Drop & Borrow Exclusivity Checker
+;; Layer 2 of the Opus-Sys front-end (depends on sys/types, sys/state).
+
+($module
+  ($import sys/types
+    (ref-type? mut-type? needs-drop?))
+  ($import sys/state
+    (dict-clone st-own st-loop-locked st-active-borrows register-drop-type!))
+
+  ($pub
+    ($define! (check-not-borrowed! nm mode)
+      ($loop go ((bs (deref st-active-borrows)))
+        ($when (pair? bs)
+          ($let ((broot (car (car bs)))
+                 (bmode (cdr (car bs))))
+            ($when (= broot nm)
+              ($cond
+                ((= mode 'move)
+                 (error! (string-append "BorrowError: cannot move '" (sym->string nm)
+                                        "' while it is actively borrowed")))
+                (($or (= mode 'mut) (= bmode 'mut))
+                 (error! (string-append "BorrowError: cannot borrow '" (sym->string nm)
+                                        "' as " (sym->string mode)
+                                        " while already borrowed as " (sym->string bmode))))
+                (true ()))))
+          (go (cdr bs)))))
+
+    ($define! (own-bind! nm ty)
+      ($when (needs-drop? ty)
+        (register-drop-type! ty)
+        (dict-set! (deref st-own) nm (cons 'owned ty))))
+
+    ($define! (own-check-alive! nm)
+      ($when (dict-has? (deref st-own) nm)
+        ($let ((st (car (dict-get (deref st-own) nm))))
+          ($when (= st 'moved)
+            (error! (string-append "OwnershipError: use of moved value '" (sym->string nm) "'"))))))
+
+    ($define! (own-move! nm)
+      (own-check-alive! nm)
+      (check-not-borrowed! nm 'move)
+      ($when (dict-has? (deref st-own) nm)
+        ($when (dict-has? (deref st-loop-locked) nm)
+          (error! (string-append "OwnershipError: cannot move outer variable '" (sym->string nm) "' inside $loop")))
+        ($let ((ty (cdr (dict-get (deref st-own) nm))))
+          (dict-set! (deref st-own) nm (cons 'moved ty)))))
+
+    ($define! (own-pop-scope! var-names)
+      ($let ((own (deref st-own)))
+        ($loop go ((vs (reverse var-names)) (drops ()))
+          ($if (null? vs)
+               (reverse drops)
+               ($let ((nm (car vs)))
+                 ($if (dict-has? own nm)
+                      ($let ((entry (dict-get own nm)))
+                        (dict-del! own nm)
+                        ($if (= (car entry) 'owned)
+                             (go (cdr vs) (cons (cons nm (cdr entry)) drops))
+                             (go (cdr vs) drops)))
+                      (go (cdr vs) drops)))))))
+
+    ($define! (wrap-drops ir drops)
+      ($if (null? drops)
+           ir
+           (list 'with-drops (cadr ir) ir drops)))
+
+    ;; Collect currently live owned vars that belong to the aborting scope (excluding outer-own-dict if aborting to $handle)
+    ($define! (own-abort-drops target)
+      ($let ((own (deref st-own))
+             (outer ($if ($and (pair? target) (= (car target) 'handle))
+                         (car (cdr (cdr (cdr target))))
+                         false)))
+        ($loop go ((ks (dict-keys own)) (acc ()))
+          ($if (null? ks)
+               acc
+               ($let* ((k (car ks))
+                       (entry (dict-get own k)))
+                 ($if ($and (= (car entry) 'owned)
+                            ($or (not outer) (not (dict-has? outer k))))
+                      (go (cdr ks) (cons (cons k (cdr entry)) acc))
+                      (go (cdr ks) acc)))))))
+
+    ($define! (own-snapshot) (dict-clone (deref st-own)))
+
+    ($define! (join-if-ownership before after-t after-e t-ir e-ir)
+      ($let ((joined (dict-clone before))
+             (t-drops (ref ()))
+             (e-drops (ref ())))
+        ($loop go ((ks (dict-keys before)))
+          ($when (pair? ks)
+            ($let* ((k (car ks))
+                    (b-ent (dict-get before k)))
+              ($when (= (car b-ent) 'owned)
+                ($let ((ts ($if (dict-has? after-t k) (car (dict-get after-t k)) 'moved))
+                       (es ($if (dict-has? after-e k) (car (dict-get after-e k)) 'moved))
+                       (ty (cdr b-ent)))
+                  ($cond
+                    (($and (= ts 'owned) (= es 'owned))
+                     (dict-set! joined k (cons 'owned ty)))
+                    (($and (= ts 'moved) (= es 'moved))
+                     (dict-set! joined k (cons 'moved ty)))
+                    (($and (= ts 'moved) (= es 'owned))
+                     ($begin
+                       (ref-set! e-drops (cons (cons k ty) (deref e-drops)))
+                       (dict-set! joined k (cons 'moved ty))))
+                    (($and (= ts 'owned) (= es 'moved))
+                     ($begin
+                       (ref-set! t-drops (cons (cons k ty) (deref t-drops)))
+                       (dict-set! joined k (cons 'moved ty))))
+                    (true ())))))
+            (go (cdr ks))))
+        (ref-set! st-own joined)
+        (list (wrap-drops t-ir (deref t-drops))
+              (wrap-drops e-ir (deref e-drops)))))
+
+    ($define! (place-root-var expr)
+      ($cond
+        ((sym? expr) expr)
+        (($and (pair? expr) ($or (= (car expr) 'ref) ($or (= (car expr) 'mut) ($or (= (car expr) '.) (= (car expr) 'array-get)))))
+         (place-root-var (cadr expr)))
+        (true false)))
+
+    ($define! (check-call-borrows! fn-label args ptypes)
+      ($let ((entries
+              ($loop collect ((as args) (ps ptypes) (acc ()))
+                ($if (null? as)
+                     (reverse acc)
+                     ($let* ((a (car as))
+                             (pt (car ps))
+                             (root (place-root-var a)))
+                       ($cond
+                         ((mut-type? pt)
+                          ($begin
+                            ($when root (check-not-borrowed! root 'mut))
+                            (collect (cdr as) (cdr ps) ($if root (cons (cons 'mut root) acc) acc))))
+                         ((ref-type? pt)
+                          ($begin
+                            ($when root (check-not-borrowed! root 'ref))
+                            (collect (cdr as) (cdr ps) ($if root (cons (cons 'ref root) acc) acc))))
+                         (($and (sym? a) (needs-drop? pt))
+                          (collect (cdr as) (cdr ps) (cons (cons 'move a) acc)))
+                         (true
+                          (collect (cdr as) (cdr ps) acc))))))))
+        ($loop outer ((xs entries))
+          ($when (pair? xs)
+            ($let ((m1 (car (car xs)))
+                   (r1 (cdr (car xs))))
+              ($loop inner ((ys (cdr xs)))
+                ($when (pair? ys)
+                  ($let ((m2 (car (car ys)))
+                         (r2 (cdr (car ys))))
+                    ($when (= r1 r2)
+                      ($when ($or (= m1 'mut) ($or (= m2 'mut) ($or (= m1 'move) (= m2 'move))))
+                        (error! (string-append "BorrowError: conflicting borrow of '" (sym->string r1)
+                                               "' in call to '" fn-label
+                                               "' (mutable borrow/move must be exclusive)")))))
+                  (inner (cdr ys)))))
+            (outer (cdr xs))))))))
