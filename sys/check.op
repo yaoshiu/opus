@@ -8,8 +8,7 @@
 ($module
   ($import sys/types
     (prim-type? ct-type? struct-type? enum-type? fn-type? fn-effs
-     trait-val? trait-val-name trait-val-msigs trait-val-impls
-     effect-val? effect-val-name effect-val-kind effect-val-ops
+     sig-val? sig-val-name sig-val-msigs sig-val-impls
      module-val? module-val-name module-val-ct module-val-val module-val-cnames
      never-type? void-type? ev-cname res-cname
      ref-type? mut-type? ptr-type? array-type? box-type? dyn-type? box-dyn?
@@ -343,7 +342,7 @@
         ($when (pair? ps)
           (env-def! e (car ps) (list 'prim (car ps)))
           (add-prims (cdr ps))))
-      ($loop add-cts ((cs '(Type Trait Effect Module Sym AST Env Operative ComptimeInt ComptimeFloat ComptimeStr)))
+      ($loop add-cts ((cs '(Type Sig Module Sym AST Env Operative ComptimeInt ComptimeFloat ComptimeStr)))
         ($when (pair? cs)
           (env-def! e (car cs) (list 'ct (car cs)))
           (add-cts (cdr cs))))
@@ -395,21 +394,54 @@
                                 false))))))
                   false)))))
 
-  ;; Resolve a Trait or Effect symbol (or module path) via ct-env
-  ($define! (resolve-trait-sym ct-env sym)
-    ($let ((v (resolve-ct-path ct-env sym)))
-      ($if ($and v (trait-val? v)) (trait-val-name v) false)))
-
-  ($define! (resolve-effect-sym ct-env sym)
-    ($let ((v (resolve-ct-path ct-env sym)))
-      ($if ($and v (effect-val? v)) (effect-val-name v) false)))
-
   ;; Check whether an AST type expression mentions 'Self
   ($define! (expr-has-self? e)
     ($cond
       ((sym? e) (= e 'Self))
       ((pair? e) ($or (expr-has-self? (car e)) (expr-has-self? (cdr e))))
       (true false)))
+
+  ;; Resolve a unified Sig symbol (or module path) via ct-env
+  ($define! (resolve-sig-sym ct-env sym)
+    ($let ((v (resolve-ct-path ct-env sym)))
+      ($if ($and v (sig-val? v)) (sig-val-name v) false)))
+
+  ;; Lazily materialize a $sig as an algebraic effect (validates no Self, classifies abort vs tail)
+  ($define! (ensure-sig-as-effect! sig-sym ct-env)
+    ($if (dict-has? (deref st-effects) sig-sym)
+         sig-sym
+         ($let* ((tinfo (dict-get (deref st-traits) sig-sym))
+                 (msigs (car tinfo)))
+           ($when (null? msigs)
+             (error! (string-append "EffectError: $sig '" (sym->string sig-sym) "' has no operations")))
+           ($let* ((ops (map ($lambda (m)
+                               ($let ((onm (car m))
+                                      (raw-fn (cadr m)))
+                                 ($when (expr-has-self? raw-fn)
+                                   (error! (string-append "EffectError: $sig '" (sym->string sig-sym)
+                                                          "' mentions 'Self' (type-indexed trait) and cannot be used as an effect")))
+                                 ($let ((ft (eval-type-expr ct-env raw-fn false)))
+                                   ($unless (fn-type? ft)
+                                     (error! (string-append "EffectError: operation '" (sym->string onm) "' must have (fn ...) type")))
+                                   (list onm (cadr ft) (caddr ft)))))
+                             msigs))
+                   (has-never (any? ($lambda (o) (never-type? (caddr o))) ops))
+                   (kind ($if has-never 'abort 'tail)))
+             ($when (= kind 'abort)
+               ($unless ($and (= (length ops) 1) (= (length (cadr (car ops))) 1))
+                 (error! (string-append "EffectError: aborting effect '" (sym->string sig-sym)
+                                        "' must declare one operation taking 1 payload argument and returning never"))))
+             (dict-set! (deref st-effects) sig-sym (list kind ops))
+             ($when (= kind 'tail)
+               (ref-set! st-ev-defs (cons (list sig-sym ops) (deref st-ev-defs))))
+             sig-sym))))
+
+  ($define! (resolve-trait-sym ct-env sym)
+    (resolve-sig-sym ct-env sym))
+
+  ($define! (resolve-effect-sym ct-env sym)
+    ($let ((s (resolve-sig-sym ct-env sym)))
+      ($if s (ensure-sig-as-effect! s ct-env) false)))
 
   ;; Object-safety check for (dyn Trait):
   ;; Every method must take (ref Self) or (mut Self) as param 0, and Self must not appear in rest params or return type.
@@ -550,41 +582,17 @@
                                ())))
               (assert-independent! "function return type" rt)
               (list 'fn ps rt effs)))
-           ((= hd '$trait)
-            ($let* ((tnm ($if hint-name hint-name
-                              (string->sym (string-append "AnonTrait_" (show (atomic-add! st-type-id 1))))))
+           ((= hd '$sig)
+            ($let* ((snm ($if hint-name hint-name
+                              (string->sym (string-append "AnonSig_" (show (atomic-add! st-type-id 1))))))
                     (msigs (map ($lambda (m)
                                   ($unless ($and (pair? m) (= (car m) '$:))
-                                    (error! (string-append "TraitError: $trait body expects ($: method fn-type), got " (show m))))
+                                    (error! (string-append "SigError: $sig body expects ($: member fn-type), got " (show m))))
                                   (list (cadr m) (caddr m)))
                                 args))
                     (impls (dict)))
-              (dict-set! (deref st-traits) tnm (list msigs impls))
-              (list 'trait tnm msigs impls)))
-           ((= hd '$effect)
-            ($let ((enm ($if hint-name hint-name
-                             (string->sym (string-append "AnonEffect_" (show (atomic-add! st-type-id 1)))))))
-              ($when (null? args)
-                (error! (string-append "EffectError: $effect '" (sym->string enm) "' requires at least one operation")))
-              ($let* ((ops (map ($lambda (o)
-                                  ($unless ($and (pair? o) (= (car o) '$:))
-                                    (error! (string-append "EffectError: $effect body expects ($: op fn-type), got " (show o))))
-                                  ($let* ((onm (cadr o))
-                                          (ft (eval-type-expr ct-env (caddr o) false)))
-                                    ($unless (fn-type? ft)
-                                      (error! (string-append "EffectError: operation '" (sym->string onm) "' must have (fn ...) type")))
-                                    (list onm (cadr ft) (caddr ft))))
-                                args))
-                      (has-never (any? ($lambda (o) (never-type? (caddr o))) ops))
-                      (kind ($if has-never 'abort 'tail)))
-                ($when (= kind 'abort)
-                  ($unless ($and (= (length ops) 1) (= (length (cadr (car ops))) 1))
-                    (error! (string-append "EffectError: aborting effect '" (sym->string enm)
-                                           "' must declare one operation taking 1 payload argument and returning never"))))
-                (dict-set! (deref st-effects) enm (list kind ops))
-                ($when (= kind 'tail)
-                  (ref-set! st-ev-defs (cons (list enm ops) (deref st-ev-defs))))
-                (list 'effect enm kind ops))))
+              (dict-set! (deref st-traits) snm (list msigs impls))
+              (list 'sig snm msigs impls)))
            ((= hd '$struct)
             ($let* ((nm ($if hint-name hint-name
                              (string->sym (string-append "AnonStruct_" (show (atomic-add! st-type-id 1))))))
@@ -1770,7 +1778,7 @@
                      ($unless ft
                        (error! (string-append "TypeError: module function '" (sym->string fnm) "' requires $:")))
                      (check-fn-def! fnm cnm pnames ft rest m-tenv m-ct)))
-                  ((= hd '$impl)
+                  ((= hd '$impl!)
                    (process-impl! (car args) (cadr args) (cdr (cdr args)) m-tenv m-ct))
                   (true ())))))
           (mp2 (cdr fs))))
@@ -1829,8 +1837,7 @@
     ($and (pair? rhs)
           ($or (= (car rhs) '$struct)
                ($or (= (car rhs) '$enum)
-                    ($or (= (car rhs) '$trait)
-                         (= (car rhs) '$effect))))))
+                    (= (car rhs) '$sig)))))
 
   ($define! (is-module-rhs? rhs)
     ($and (pair? rhs) (= (car rhs) '$module)))
@@ -1917,11 +1924,11 @@
                     (true ())))))
             (p1 (cdr fs))))
 
-        ;; Pass 1.5: Top-level $impl blocks (so all trait impls are registered before function bodies run!)
+        ;; Pass 1.5: Top-level $impl! blocks (so all trait impls are registered before function bodies run!)
         ($loop p-impl ((fs forms))
           ($when (pair? fs)
             ($let ((f (car fs)))
-              ($when ($and (pair? f) (= (car f) '$impl))
+              ($when ($and (pair? f) (= (car f) '$impl!))
                 (process-impl! (cadr f) (caddr f) (cdr (cdr (cdr f))) tenv ct-env)))
             (p-impl (cdr fs))))
 

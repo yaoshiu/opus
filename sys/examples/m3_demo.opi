@@ -5,7 +5,7 @@
 ;;   - Object-safe (Box (dyn Trait)) 16B fat pointers + heterogeneous dispatch + vtable RAII drop
 
 $def! Display
-  $trait
+  $sig
     $: display (fn ((ref Self)) void)
 
 $def! Point
@@ -17,18 +17,18 @@ $def! Circle
   $struct
     radius f64
 
-$impl Display Point
+$impl! Display Point
   $def! (display self)
     print-str! "[Point]"
     print-f64! (. self x)
     print-f64! (. self y)
 
-$impl Display Circle
+$impl! Display Circle
   $def! (display self)
     print-str! "[Circle r]"
     print-f64! (. self radius)
 
-;; Parameterized module (ML Functor) with automatic per-instantiation $impl Display!
+;; Parameterized module (ML Functor) with automatic per-instantiation $impl! Display!
 $def! (MakeStack T)
   $module
     $pub
@@ -50,7 +50,7 @@ $def! (MakeStack T)
       $def! (len s)
         . s len
 
-      $impl Display Stack
+      $impl! Display Stack
         $def! (display self)
           print-str! "[Stack len]"
           print-usize! (. self len)
