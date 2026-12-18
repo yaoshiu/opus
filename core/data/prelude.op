@@ -5,8 +5,6 @@
 
   ($define! env ($vau () env env))
 
-  ($define! raw-root! (env))
-
   ($define! list
     (wrap ($vau lst _ lst)))
 
@@ -29,84 +27,110 @@
                     (func (car lst))
                     (map func (cdr lst))))))
 
-  ($define! quote-all
-    ($lambda (xs)
-             ($if (null? xs)
-                  ()
-                  (cons (@ $quote (car xs)) (quote-all (cdr xs))))))
-
   ($define! unwrap
-    ($lambda (app)
-             ($vau args env
-                   (env (cons app (quote-all args))))))
+    (($lambda ()
+       ($define! quote-all
+         ($lambda (xs)
+           ($if (null? xs)
+                ()
+                (cons (@ $quote (car xs)) (quote-all (cdr xs))))))
+       ($lambda (app)
+         ($vau args env
+           (env (cons app (quote-all args))))))))
 
   ($define! cadr ($lambda (lst) (car (cdr lst))))
 
-  ($define! let-norm
-    ($lambda (b)
-      (($lambda (lhs rhs)
-         ($if (pair? lhs)
-              (let-norm (@ (car lhs) (@ '$lambda (cdr lhs) rhs)))
-              (@ lhs rhs)))
-       (car b)
-       ($if (null? (cdr (cdr b))) (cadr b) (cons '$begin (cdr b))))))
-
   ($define! $let
-    ($vau (bindings . body) env
-      (($lambda (nb)
-         (env
-           (cons
-             (@ '$lambda (map car nb)
-                ($if (null? (cdr body)) (car body) (cons '$begin body)))
-             (map cadr nb))))
-       (map let-norm bindings))))
+    (($lambda ()
+       ($define! let-norm
+         ($lambda (b)
+           (($lambda (lhs rhs)
+              ($if (pair? lhs)
+                   (let-norm (@ (car lhs) (@ '$lambda (cdr lhs) rhs)))
+                   (@ lhs rhs)))
+            (car b)
+            ($if (null? (cdr (cdr b))) (cadr b) (cons '$begin (cdr b))))))
+       ($vau (bindings . body) env
+         (($lambda (nb)
+            (env
+              (cons
+                (@ '$lambda (map car nb)
+                   ($if (null? (cdr body)) (car body) (cons '$begin body)))
+                (map cadr nb))))
+          (map let-norm bindings))))))
 
-  ;; Definition-site isomorphism:
-  ;;   ($define! x val)           -> bind value
-  ;;   ($define! (f x y) body...) -> define function (supports currying ((add x) y))
-  ;;   ($define! (f) body...)     -> define zero-arg thunk
-  ($define! raw-def! $define!)
-  ($define! $define!
-    ($vau (lhs . body) env
-      ($if (pair? lhs)
-           (env (cons $define!
-                      (cons (car lhs)
-                            (@ (@ '$lambda (cdr lhs)
-                                  ($if (null? (cdr body)) (car body) (cons '$begin body)))))))
-           (env (@ raw-def! lhs (car body))))))
+  ($define! child
+    ($lambda (parent)
+      (parent '(($lambda () (env))))))
+
+  ;; Encapsulate raw-root!, raw-def!, *module-cache*, and def-head so they never leak into user scope
+  (($lambda (raw-root! raw-def!)
+     ;; Definition-site isomorphism:
+     ;;   ($define! x val)           -> bind value
+     ;;   ($define! (f x y) body...) -> define function (supports currying ((add x) y))
+     ;;   ($define! (f) body...)     -> define zero-arg thunk
+     (raw-root!
+       (@ raw-def! '$define!
+          ($vau (lhs . body) env
+            ($if (pair? lhs)
+                 (env (cons $define!
+                            (cons (car lhs)
+                                  (@ (@ '$lambda (cdr lhs)
+                                        ($if (null? (cdr body)) (car body) (cons '$begin body)))))))
+                 (env (@ raw-def! lhs (car body)))))))
+
+     ($let ((*module-cache* ($comptime! (dict!))))
+       (raw-root!
+         (@ raw-def! '$import
+            ($vau (sym . rest) env
+              ($let ((mod ($comptime!
+                            ($if (dict-has?! *module-cache* sym)
+                                 (dict-get! *module-cache* sym)
+                                 ($let ((m ($let ((module (child raw-root!)))
+                                             (module (@ $raw-import! sym)))))
+                                   (dict-set! *module-cache* sym m)
+                                   m)))))
+                ($if (null? rest)
+                     mod
+                     (env (cons '$begin
+                                (map ($lambda (spec)
+                                       ($let ((orig  ($if (pair? spec) (car spec) spec))
+                                              (alias ($if (pair? spec) (cadr spec) spec)))
+                                         (@ '$define! alias (@ mod orig))))
+                                     (car rest))))))))))
+
+     (raw-root!
+       (@ raw-def! '$export
+          ($vau exports private
+            ($let ((public (child raw-root!)))
+              (map ($lambda (sym)
+                     (public (@ $define! sym (private sym))))
+                   exports)
+              (unwrap public)))))
+
+     ;; First-class $module with $pub: pure Kernel environment override (zero AST walking!)
+     ($let ()
+       ($define! (def-head x) ($if (pair? x) (def-head (car x)) x))
+       (raw-root!
+         (@ raw-def! '$module
+            ($vau body env
+              ($let ((priv (child env))
+                     (pub  (child raw-root!)))
+                ($let ((pub-exec (child priv)))
+                  (pub-exec (@ raw-def! '$define!
+                               ($vau (lhs . body) _
+                                 ($let ((nm (def-head lhs)))
+                                   (priv (cons $define! (cons lhs body)))
+                                   (pub  (@ raw-def! nm (@ priv (@ $quote nm))))))))
+                  (priv (@ raw-def! '$pub
+                           ($vau pstmts _
+                             (pub-exec (cons $begin pstmts)))))
+                  (priv (cons $begin body))
+                  (unwrap pub))))))))
+   (env)
+   $define!)
 
   ;; true and false are built-in boolean literals in the parser.
-
-  ($define! (child parent)
-    (parent '(($lambda () (env)))))
-
-  ($define! *module-cache* ($comptime! (dict!)))
-
-  ($define! $import
-    ($vau (sym . rest) env
-      ($let ((mod ($comptime!
-                    ($if (dict-has?! *module-cache* sym)
-                         (dict-get! *module-cache* sym)
-                         ($let ((m ($let ((module (child raw-root!)))
-                                     (module (@ $raw-import! sym)))))
-                           (dict-set! *module-cache* sym m)
-                           m)))))
-        ($if (null? rest)
-             mod
-             (env (cons '$begin
-                        (map ($lambda (spec)
-                               ($let ((orig  ($if (pair? spec) (car spec) spec))
-                                      (alias ($if (pair? spec) (cadr spec) spec)))
-                                 (@ '$define! alias (@ mod orig))))
-                             (car rest))))))))
-
-  ($define! $export
-    ($vau exports private
-          ($let ((public (child raw-root!)))
-            (map ($lambda (sym)
-                   (public (@ $define! sym (private sym))))
-                 exports)
-            (unwrap public))))
 
   ($define! $and
     ($vau args env
@@ -227,26 +251,6 @@
             (env (@ $let (@ (@ '__mv expr))
                     (match-clauses '__mv clauses))))))
 
-  ;; First-class $module with $pub: pure Kernel environment override (zero AST walking!)
-  ($define! (def-head x) ($if (pair? x) (def-head (car x)) x))
-
-  ($define! $module
-    ($vau body env
-      ($let* ((priv (child env))
-              (pub  (child raw-root!))
-              (pub-exec (child priv)))
-        (pub-exec (@ raw-def! '$define!
-                     ($vau (lhs . body) _
-                       ($let ((nm (def-head lhs)))
-                         ($begin
-                           (priv (cons $define! (cons lhs body)))
-                           (pub  (@ raw-def! nm (@ priv (@ $quote nm)))))))))
-        (priv (@ raw-def! '$pub
-                 ($vau pstmts _
-                   (pub-exec (cons $begin pstmts)))))
-        (priv (cons $begin body))
-        (unwrap pub))))
-
   ;; Lists & higher-order utilities
 
   ($define! (caddr lst) (car (cdr (cdr lst))))
@@ -361,6 +365,6 @@
     (pmap func lst)
     ())
 
-  ($define! root (child raw-root!))
+  ($define! root (child (env)))
 
   root)
