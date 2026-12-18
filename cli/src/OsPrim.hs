@@ -38,7 +38,6 @@ import SExpr
 import System.Directory (createDirectoryIfMissing, doesFileExist, listDirectory, removeFile)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
-import System.IO (hFlush, isEOF, stdout)
 import System.Posix.IO (FdOption (..), closeFd, setFdOption)
 import System.Posix.Types (CSsize (..), Fd (..))
 import System.Process (readCreateProcessWithExitCode, shell)
@@ -367,17 +366,6 @@ removeFilePrim pathExpr = do
   path <- expectStr "remove-file!" pathExpr
   liftIOCatch $ (removeFile path `catch` (\(_ :: SomeException) -> pure ())) >> pure SNil
 
-readlinePrim :: SExpr -> Eval SExpr
-readlinePrim promptExpr = do
-  prompt <- expectStr "readline!" promptExpr
-  liftIOCatch $ do
-    putStr prompt
-    hFlush stdout
-    eof <- isEOF
-    if eof
-      then pure (SBool False)
-      else strToSExpr <$> getLine
-
 osPrimitives :: [String] -> [(Text, SExpr)]
 osPrimitives scriptArgs =
   [ ("read-file!", unaryApp readFilePrim),
@@ -388,10 +376,6 @@ osPrimitives scriptArgs =
     ("mkdir-p!", unaryApp mkdirPPrim),
     ("remove-file!", unaryApp removeFilePrim),
     ("str-hash", unaryApp strHashPrim),
-    ("readline!", unaryApp readlinePrim),
-    ("readline-history-add!", unaryApp $ \_ -> pure SNil),
-    ("readline-history-load!", unaryApp $ \_ -> pure (SBool False)),
-    ("readline-history-save!", unaryApp $ \_ -> pure (SBool False)),
     ("getenv!", unaryApp getenvPrim),
     ("cli-args!", nullaryApp $ pure $ foldr (SPair . strToSExpr) SNil scriptArgs),
     ("exec!", unaryApp execPrim),

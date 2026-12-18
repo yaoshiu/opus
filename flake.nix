@@ -88,6 +88,7 @@
                 --set-default OPUS_RT_DIR "$out/share/opus/rt" \
                 --set-default OPUS_RT_OBJ "$out/share/opus/rt/opus_rt.o" \
                 --set-default OPUS_STD_DIR "$out/share/opus/std" \
+                --set-default OPUS_READLINE_LIB "${pkgs.lib.getLib pkgs.libedit}/lib/libedit${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}" \
                 --set-default OPUS_CC "${pkgs.clang}/bin/clang" \
                 --set-default OPUS_CFLAGS "${rtCflags}" \
                 --set-default OPUS_LDFLAGS "${rtLdflags}" \

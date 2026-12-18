@@ -48,6 +48,20 @@ static Val p_ffi_open(Env *e, Val a) {
     return v_cons(v_sym("__ffi_lib"), v_int((int64_t)(uintptr_t)lib));
 }
 
+static Val p_ffi_try_open(Env *e, Val a) {
+    (void)e;
+    char *path = v_to_cstr(v_car(a));
+    uv_lib_t *lib = (uv_lib_t *)malloc(sizeof(uv_lib_t));
+    if (uv_dlopen(path, lib) != 0) {
+        uv_dlclose(lib);
+        free(lib);
+        free(path);
+        return v_bool(0);
+    }
+    free(path);
+    return v_cons(v_sym("__ffi_lib"), v_int((int64_t)(uintptr_t)lib));
+}
+
 static Val p_ffi_close(Env *e, Val a) {
     (void)e;
     Val h = v_car(a);

@@ -16,6 +16,8 @@
   ($import std/cli
     (cli-app cli-cmd cli-cmd-passthrough cli-flag cli-opt cli-multi
      cli-dispatch cli-get cli-format-help cli-format-cmd-help))
+  ($import std/readline
+    (readline! add-history! read-history! write-history!))
 
   (ref-set! mc-loader-hook mc-load-or-compile-mod!)
 
@@ -144,23 +146,23 @@
     ($let ((raw (repl-read-expr "" 0)))
       ($if (not raw)
            ($begin
-             ($when hist-path (readline-history-save! hist-path))
+             ($when hist-path (write-history! hist-path))
              (newline!))
            ($let ((trimmed (chars->string (trim-end (drop-leading-ws (string->chars raw))))))
              ($cond
                ((= (string-length trimmed) 0) (repl-loop renv senv hist-path))
                (($or (= trimmed ":quit") (= trimmed ":q"))
-                ($when hist-path (readline-history-save! hist-path)))
+                ($when hist-path (write-history! hist-path)))
                ((= trimmed ":help")
                 ($begin
                   (displayln! "REPL commands:")
                   (displayln! "  :help          Show this help")
                   (displayln! "  :quit, :q      Exit the REPL (or Ctrl-D)")
-                  (displayln! "Keys: Up/Down history, Left/Right/Ctrl-A/Ctrl-E move, Ctrl-W/Ctrl-U/Ctrl-K edit, Ctrl-L clear")
+                  (displayln! "Powered by std/readline (libedit / libreadline via FFI).")
                   (repl-loop renv senv hist-path)))
                (true
                 ($begin
-                  (readline-history-add! trimmed)
+                  (add-history! trimmed)
                   ($let* ((ast0 (parse-file "<repl>" trimmed))
                           (ast (pe-res->ast (pe-eval senv ast0 0)))
                           (val (renv ast)))
@@ -196,7 +198,7 @@
 
   ($define! (start-repl!)
     ($let ((hist-path (repl-history-path)))
-      ($when hist-path (readline-history-load! hist-path))
+      ($when hist-path (read-history! hist-path))
       (displayln! "Welcome to Opus (self-hosted native REPL)! Type :help or :quit to exit.")
       (repl-loop (child (env)) (pe-init-root-env) hist-path)))
 

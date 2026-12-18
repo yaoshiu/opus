@@ -180,6 +180,17 @@ ffiOpenPrim pathExpr = do
     ((nextId + 1, IntMap.insert nextId dl m), nextId)
   pure (mkLibExpr lid)
 
+ffiTryOpenPrim :: SExpr -> Eval SExpr
+ffiTryOpenPrim pathExpr = do
+  path <- expectStr "ffi-try-open!" pathExpr
+  mDl <- liftIO $ (Just <$> dlopen path [RTLD_NOW]) `catch` (\(_ :: SomeException) -> pure Nothing)
+  case mDl of
+    Nothing -> pure (SBool False)
+    Just dl -> do
+      lid <- liftIO $ atomicModifyIORef' ffiLibTable $ \(nextId, m) ->
+        ((nextId + 1, IntMap.insert nextId dl m), nextId)
+      pure (mkLibExpr lid)
+
 ffiClosePrim :: SExpr -> Eval SExpr
 ffiClosePrim libExpr = do
   (lid, dl) <- expectLib "ffi-close!" libExpr
@@ -233,6 +244,7 @@ ternaryApp op = SOp $ OpIO $ \args -> Eval $ \env k -> case args of
 ffiPrimitives :: [(Text, SExpr)]
 ffiPrimitives =
   [ ("ffi-open!", unaryApp ffiOpenPrim),
+    ("ffi-try-open!", unaryApp ffiTryOpenPrim),
     ("ffi-sym!", ternaryApp ffiSymPrim),
     ("ffi-close!", unaryApp ffiClosePrim)
   ]

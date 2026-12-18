@@ -1,0 +1,73 @@
+;; std/readline.op — Pure-Opus FFI bindings to system libedit / libreadline
+;;
+;; Dynamically loads libedit (macOS / BSD / Linux) or libreadline (Linux) via
+;; libffi (ffi-try-open! / ffi-sym!), with zero extra link-time dependencies.
+;; Automatically falls back to plain (display! prompt) + (read-line!) if no
+;; readline shared library is available on the host.
+
+($module
+  ($define! *rl-state* (ref! false))
+
+  ($define! (try-open-any names)
+    ($if (null? names)
+         false
+         ($let ((h (ffi-try-open! (car names))))
+           ($if h h (try-open-any (cdr names))))))
+
+  ($define! (rl-candidates)
+    ($let* ((env-lib (getenv! "OPUS_READLINE_LIB"))
+            (defaults (list "libedit.dylib"
+                            "/usr/lib/libedit.dylib"
+                            "libreadline.so.8"
+                            "libreadline.so"
+                            "libedit.so.2"
+                            "libedit.so")))
+      ($if ($and env-lib (> (string-length env-lib) 0))
+           (cons env-lib defaults)
+           defaults)))
+
+  ($define! (ensure-rl!)
+    ($let ((st (deref! *rl-state*)))
+      ($if st
+           st
+           ($let* ((lib (try-open-any (rl-candidates)))
+                   (res ($if lib
+                             (list 'ffi
+                                   (ffi-sym! lib "readline"      '(str -> str))
+                                   (ffi-sym! lib "add_history"   '(str -> void))
+                                   (ffi-sym! lib "read_history"  '(str -> i32))
+                                   (ffi-sym! lib "write_history" '(str -> i32)))
+                             (list 'fallback))))
+             (ref-set! *rl-state* res)
+             res))))
+
+  ($pub
+    ($define! (readline! prompt)
+      ($match (ensure-rl!)
+        (('ffi fn-rl _ _ _)
+         ($let ((line (fn-rl prompt)))
+           ($if ($or (not line) (null? line)) false line)))
+        (_
+         ($begin
+           (display! prompt)
+           (read-line!)))))
+
+    ($define! (add-history! line)
+      ($match (ensure-rl!)
+        (('ffi _ fn-add _ _)
+         ($when (> (string-length line) 0)
+           (fn-add line)))
+        (_ ())))
+
+    ($define! (read-history! path)
+      ($match (ensure-rl!)
+        (('ffi _ _ fn-read _)
+         (= (fn-read path) 0))
+        (_ false)))
+
+    ($define! (write-history! path)
+      ($match (ensure-rl!)
+        (('ffi _ _ _ fn-write)
+         (= (fn-write path) 0))
+        (_ false))))
+)
