@@ -342,7 +342,7 @@
                  ($or (not (sym? box-nm)) (= (pe-count-occ box-nm body) 0))
                  ($or (not (sym? hint-nm)) (= (pe-count-occ hint-nm body) 0))
                  (pe-inline-params? params ars ()))
-           ($let* ((cenv (pe-mk-env def-senv))
+           ($let* ((cenv (pe-mk-nonisolated-env def-senv))
                    (bp (pe-bind-inline! cenv params ars body ()))
                    (br (pe-eval cenv body (+ depth 1))))
              (pe-wrap-let (car bp) (pe-wrap-let (cdr bp) br)))

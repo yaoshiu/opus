@@ -1,20 +1,18 @@
-;; examples/async.opi — Pure-Opus Colorless epoll Async Runtime!
+;; examples/async.opi — Pure-Opus Colorless Completion-Based Async Runtime!
 ;;
 ;; Built purely on delimited continuations (examples/effects.opi reset!/shift!)
-;; + thin Linux epoll syscalls. Zero async/await function coloring:
-;; ordinary functions (map, foldl, helpers) can freely suspend on timers,
-;; channels, or non-blocking TCP I/O.
+;; + platform-neutral completion I/O (libuv: epoll / kqueue / IOCP).
+;; Zero async/await function coloring, zero raw fds, zero would-block retry loops!
 
 $module
   $import examples/effects.opi (reset! shift!)
 
   ;; Scheduler state (single-threaded cooperative M:1 runtime — zero locks!)
-  $define! *epfd*   (ref! -1)
-  $define! *q-head* (ref! ())
-  $define! *q-tail* (ref! ())
-  $define! *timers* (ref! ())
-  $define! *rwait*  (ref! (dict!))
-  $define! *wwait*  (ref! (dict!))
+  $define! *loop*    (ref! 0)
+  $define! *q-head*  (ref! ())
+  $define! *q-tail*  (ref! ())
+  $define! *timers*  (ref! ())
+  $define! *pending* (ref! (dict!))
 
   ;; Amortized O(1) FIFO ready queue
   $define! (enqueue! thunk)
@@ -33,17 +31,6 @@ $module
               ref-set! *q-tail* ()
               ref-set! *q-head* (cdr rev)
               car rev
-
-  ;; Epoll interest sync (combines read=1 and write=2 waiters on same fd)
-  $define! (sync-epoll! fd)
-    $let*
-      (ep (deref! *epfd*))
-        rw (deref! *rwait*)
-        ww (deref! *wwait*)
-        m (+ ($if (dict-has?! rw fd) 1 0) ($if (dict-has?! ww fd) 2 0))
-      $if (> m 0)
-        epoll-add! ep fd m
-        epoll-del! ep fd
 
   ;; Timer queue helpers
   $define! (wake-timers!)
@@ -72,48 +59,31 @@ $module
                     go rest ($if ($or (< best 0) (< r best)) r best)
 
   $define! (has-waiters?)
-    $or (pair? (deref! *timers*)) (> (dict-len! (deref! *rwait*)) 0) (> (dict-len! (deref! *wwait*)) 0)
+    $or (pair? (deref! *timers*)) (> (dict-len! (deref! *pending*)) 0)
 
   $define! (dispatch-io-events! evs)
-    $let*
-      (rw (deref! *rwait*))
-        ww (deref! *wwait*)
+    $let ((p (deref! *pending*)))
       $loop go ((xs evs))
         $match xs
           () ()
-          ((fd . mask) . rest)
-            $when ($and ($or (= mask 1) (= mask 3)) (dict-has?! rw fd))
-              $let ((k (dict-get! rw fd)))
-                dict-del! rw fd
-                sync-epoll! fd
-                enqueue! ($lambda () (k ()))
-            $when ($and ($or (= mask 2) (= mask 3)) (dict-has?! ww fd))
-              $let ((k (dict-get! ww fd)))
-                dict-del! ww fd
-                sync-epoll! fd
-                enqueue! ($lambda () (k ()))
+          ((req-id . val) . rest)
+            $when (dict-has?! p req-id)
+              $let ((k (dict-get! p req-id)))
+                dict-del! p req-id
+                enqueue! ($lambda () (k val))
             go rest
 
   $define! (poll-io!)
     $let ((to (next-timeout-ms)))
-      $let ((evs (epoll-wait! (deref! *epfd*) to)))
+      $let ((evs (io-loop-step! (deref! *loop*) to)))
         dispatch-io-events! evs
         wake-timers!
 
-  ;; Low-level suspension points (via delimited shift!)
-  $define! (await-read! fd)
+  ;; Single universal suspension primitive for any completion request!
+  $define! (await-io! req-id)
     shift!
       $lambda (k)
-        $begin
-          dict-set! (deref! *rwait*) fd k
-          sync-epoll! fd
-
-  $define! (await-write! fd)
-    shift!
-      $lambda (k)
-        $begin
-          dict-set! (deref! *wwait*) fd k
-          sync-epoll! fd
+        dict-set! (deref! *pending*) req-id k
 
   ;; ============================================================
   ;; Public Colorless Async API
@@ -175,63 +145,36 @@ $module
       $let ((chs (map ($lambda (x) ($let ((ch (chan!))) ($begin (go! ($lambda () (send! ch (f x)))) ch))) xs)))
         map recv! chs
 
-    ;; Non-blocking colorless TCP sockets
+    ;; Platform-neutral completion-based colorless TCP
     $define! (listen! host port)
-      $let ((lfd (tcp-listen! host port)))
-        fd-nonblock! lfd
-        id lfd
+      io-tcp-listen! (deref! *loop*) host port
 
-    $define! (accept! lfd)
-      $loop go ()
-        $let ((r (tcp-accept-nb! lfd)))
-          $if (= r 'would-block)
-            $begin
-              await-read! lfd
-              go
-            id r
+    $define! (accept! srv)
+      $let ((r (io-tcp-accept! (deref! *loop*) srv)))
+        $if (pair? r)
+          cdr r
+          await-io! r
 
     $define! (connect! host port)
-      $let ((res (tcp-connect-nb! host port)))
-        $let ((fd (car res)) (ready (cdr res)))
-          $unless ready
-            await-write! fd
-          id fd
+      await-io! (io-tcp-connect! (deref! *loop*) host port)
 
-    $define! (recv-str! fd maxn)
-      $loop go ()
-        $let ((r (tcp-recv-nb! fd maxn)))
-          $if (= r 'would-block)
-            $begin
-              await-read! fd
-              go
-            id r
+    $define! (recv-str! h maxn)
+      await-io! (io-tcp-read! (deref! *loop*) h maxn)
 
-    $define! (send-str! fd data)
-      $loop go ((rem data))
-        $if (= (string-length rem) 0)
-          id ()
-          $let ((n (tcp-send-nb! fd rem)))
-            $cond
-              (= n 'would-block) ($begin (await-write! fd) (go rem))
-              (<= n 0) ()
-              (< n (string-length rem)) (go (string-drop rem n))
-              true ()
+    $define! (send-str! h data)
+      await-io! (io-tcp-write! (deref! *loop*) h data)
 
-    $define! (close! fd)
-      dict-del! (deref! *rwait*) fd
-      dict-del! (deref! *wwait*) fd
-      epoll-del! (deref! *epfd*) fd
-      tcp-close! fd
+    $define! (close! h)
+      io-tcp-close! h
 
-    ;; Run main thunk inside the epoll event loop until all fibers complete
+    ;; Run main thunk inside the completion event loop until all fibers complete
     $define! (run! main-thunk)
-      $let ((ep (epoll-create!)) (res (ref! ())))
-        ref-set! *epfd* ep
+      $let ((lp (io-loop-new!)) (res (ref! ())))
+        ref-set! *loop* lp
         ref-set! *q-head* ()
         ref-set! *q-tail* ()
         ref-set! *timers* ()
-        ref-set! *rwait* (dict!)
-        ref-set! *wwait* (dict!)
+        ref-set! *pending* (dict!)
         enqueue! ($lambda () (ref-set! res (main-thunk)))
         $loop loop ()
           wake-timers!
@@ -245,5 +188,5 @@ $module
                   poll-io!
                   loop
                 $begin
-                  tcp-close! ep
+                  io-loop-close! lp
                   deref! res
