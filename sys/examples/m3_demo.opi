@@ -55,9 +55,9 @@ $def! (MakeStack T)
           print-str! "[Stack len]"
           print-usize! (. self len)
 
-;; Instantiate parameterized module for BOTH i64 and f64!
-$use is (MakeStack i64)
-$use fs (MakeStack f64)
+;; Instantiate parameterized module for BOTH i64 and f64 as first-class Module env values!
+$def! is (MakeStack i64)
+$def! fs (MakeStack f64)
 
 ;; Polymorphic function accepting ANY (Box (dyn Display)) 16B fat pointer!
 $: show-any (fn ((ref (Box (dyn Display)))) void)

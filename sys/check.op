@@ -10,6 +10,7 @@
     (prim-type? ct-type? struct-type? enum-type? fn-type? fn-effs
      trait-val? trait-val-name trait-val-msigs trait-val-impls
      effect-val? effect-val-name effect-val-kind effect-val-ops
+     module-val? module-val-name module-val-ct module-val-val module-val-cnames
      never-type? void-type? ev-cname res-cname
      ref-type? mut-type? ptr-type? array-type? box-type? dyn-type? box-dyn?
      borrow-type? strip-borrow dyn-trait-name independent?
@@ -35,11 +36,18 @@
               (dict-get (car e) k)
               (env-get (cdr e) k))))
 
-  ;; Split "Prefix/Name" symbol into (Prefix . Name), or false if no '/'
+  ;; Split "Prefix/Name" symbol into (Prefix . Name), or false if not 2 segments
   ($define! (split-slash-sym s)
     ($let ((parts (string-split "/" (sym->string s))))
       ($if ($and (pair? parts) ($and (pair? (cdr parts)) (null? (cdr (cdr parts)))))
            (cons (string->sym (car parts)) (string->sym (cadr parts)))
+           false)))
+
+  ;; Split "a/b/c" symbol into list of symbols '(a b c), or false if no '/'
+  ($define! (split-slash-path s)
+    ($let ((parts (string-split "/" (sym->string s))))
+      ($if ($and (pair? parts) (pair? (cdr parts)))
+           (map string->sym parts)
            false)))
 
   ($define! (sym-in-list? s xs)
@@ -341,13 +349,59 @@
           (add-cts (cdr cs))))
       e))
 
-  ;; Resolve a Trait or Effect symbol via ct-env (supporting aliases & module exports)
+  ;; Resolve a comptime symbol (or chained mod/sub/Member path) via ct-env
+  ($define! (resolve-ct-path ct-env sym)
+    ($let ((direct (env-get ct-env sym)))
+      ($if direct
+           direct
+           ($let ((segs (split-slash-path sym)))
+             ($if segs
+                  ($let ((first (env-get ct-env (car segs))))
+                    ($loop walk ((cur first) (rest (cdr segs)))
+                      ($cond
+                        ((null? rest) cur)
+                        ((not (module-val? cur)) false)
+                        (true
+                         ($let ((ctd (module-val-ct cur)))
+                           ($if (dict-has? ctd (car rest))
+                                (walk (dict-get ctd (car rest)) (cdr rest))
+                                false))))))
+                  false)))))
+
+  ;; Resolve a runtime value/function symbol (or chained mod/sub/fn path) -> (ty . cnm) or false
+  ($define! (resolve-val-path tenv ct-env sym)
+    ($let ((direct (env-get tenv sym)))
+      ($if direct
+           (cons direct ($if (dict-has? (deref st-fn-cnames) sym)
+                             (dict-get (deref st-fn-cnames) sym)
+                             (mangle-sym sym)))
+           ($let ((segs (split-slash-path sym)))
+             ($if segs
+                  ($let ((first (env-get ct-env (car segs))))
+                    ($loop walk ((cur first) (rest (cdr segs)))
+                      ($cond
+                        ((not (module-val? cur)) false)
+                        ((null? (cdr rest))
+                         ($let* ((mem (car rest))
+                                 (vdict (module-val-val cur))
+                                 (cdict (module-val-cnames cur)))
+                           ($if (dict-has? vdict mem)
+                                (cons (dict-get vdict mem) (dict-get cdict mem))
+                                false)))
+                        (true
+                         ($let ((ctd (module-val-ct cur)))
+                           ($if (dict-has? ctd (car rest))
+                                (walk (dict-get ctd (car rest)) (cdr rest))
+                                false))))))
+                  false)))))
+
+  ;; Resolve a Trait or Effect symbol (or module path) via ct-env
   ($define! (resolve-trait-sym ct-env sym)
-    ($let ((v (env-get ct-env sym)))
+    ($let ((v (resolve-ct-path ct-env sym)))
       ($if ($and v (trait-val? v)) (trait-val-name v) false)))
 
   ($define! (resolve-effect-sym ct-env sym)
-    ($let ((v (env-get ct-env sym)))
+    ($let ((v (resolve-ct-path ct-env sym)))
       ($if ($and v (effect-val? v)) (effect-val-name v) false)))
 
   ;; Check whether an AST type expression mentions 'Self
@@ -409,11 +463,11 @@
           (register-drop-type! (list 'box conc-t))
           (ref-set! st-vtables (cons (list trait-sym conc-t (dict-get impls tkey)) (deref st-vtables)))))))
 
-  ;; Evaluate a compile-time value expression (Type, Trait, Effect)
+  ;; Evaluate a compile-time value expression (Type, Trait, Effect, Module member)
   ($define! (eval-type-expr ct-env expr hint-name)
     ($cond
       ((sym? expr)
-       ($let ((v (env-get ct-env expr)))
+       ($let ((v (resolve-ct-path ct-env expr)))
          ($if v
               v
               (error! (string-append "TypeError: unknown type '" (sym->string expr) "'")))))
@@ -421,6 +475,16 @@
        ($let ((hd (car expr))
               (args (cdr expr)))
          ($cond
+           ;; Direct environment lookup form: (mod-env Member) == mod-env/Member
+           (($and (sym? hd) ($and (pair? args) ($and (null? (cdr args)) ($and (sym? (car args))
+                  ($and (resolve-ct-path ct-env hd) (module-val? (resolve-ct-path ct-env hd)))))))
+            ($let* ((mv (resolve-ct-path ct-env hd))
+                    (ctd (module-val-ct mv))
+                    (mem (car args)))
+              ($if (dict-has? ctd mem)
+                   (dict-get ctd mem)
+                   (error! (string-append "TypeError: module '" (sym->string (module-val-name mv))
+                                          "' has no exported type '" (sym->string mem) "'")))))
            ((= hd '*)
             ($let ((inner (eval-type-expr ct-env (car args) false)))
               (assert-independent! "pointer target" inner)
@@ -1445,15 +1509,23 @@
                                     (cons (check-expr tenv ct-env (car as) (car ps)) acc))))))
                 (list 'recur ($if lret lret '(prim never)) arg-irs))))
 
-           ;; Struct constructor call
-           (($and (sym? hd) ($and (env-get ct-env hd) (struct-type? (env-get ct-env hd))))
-            (check-struct-init tenv ct-env (env-get ct-env hd) args))
+           ;; Struct constructor call (supports mod/Struct, a/b/Struct)
+           (($and (sym? hd) ($and (resolve-ct-path ct-env hd) (struct-type? (resolve-ct-path ct-env hd))))
+            (check-struct-init tenv ct-env (resolve-ct-path ct-env hd) args))
 
            (($and (pair? hd) ($and (sym? (car hd)) (dict-has? (deref st-ct-fns) (car hd))))
             ($let ((st (eval-type-expr ct-env hd false)))
               ($unless (struct-type? st)
                 (error! (string-append "TypeError: expected struct type, got " (type->string st))))
               (check-struct-init tenv ct-env st args)))
+
+           ;; Direct module struct constructor: ((mod Struct) args...)
+           (($and (pair? hd) ($and (sym? (car hd)) ($and (pair? (cdr hd)) ($and (null? (cdr (cdr hd)))
+                  ($and (resolve-ct-path ct-env (car hd))
+                        ($and (module-val? (resolve-ct-path ct-env (car hd)))
+                              ($and (dict-has? (module-val-ct (resolve-ct-path ct-env (car hd))) (cadr hd))
+                                    (struct-type? (dict-get (module-val-ct (resolve-ct-path ct-env (car hd))) (cadr hd))))))))))
+            (check-struct-init tenv ct-env (dict-get (module-val-ct (resolve-ct-path ct-env (car hd))) (cadr hd)) args))
 
            ;; Enum variant constructor call
            (($and (sym? hd) (dict-has? (deref st-enum-ctors) hd))
@@ -1478,50 +1550,62 @@
                     (tsym (resolve-trait-sym ct-env (car sp))))
               (check-trait-call tenv ct-env tsym (cdr sp) args)))
 
-           ;; Regular function call
+           ;; Direct module function call: ((mod fn) args...) == (mod/fn args...)
+           (($and (pair? hd) ($and (sym? (car hd)) ($and (pair? (cdr hd)) ($and (null? (cdr (cdr hd)))
+                  ($and (sym? (cadr hd)) ($and (resolve-ct-path ct-env (car hd)) (module-val? (resolve-ct-path ct-env (car hd)))))))))
+            ($let* ((mv (resolve-ct-path ct-env (car hd)))
+                    (mem (cadr hd))
+                    (vdict (module-val-val mv))
+                    (cdict (module-val-cnames mv)))
+              ($unless (dict-has? vdict mem)
+                (error! (string-append "TypeError: module '" (sym->string (module-val-name mv))
+                                       "' has no exported function '" (sym->string mem) "'")))
+              (check-fn-call tenv ct-env
+                             (string-append (sym->string (car hd)) "/" (sym->string mem))
+                             (dict-get vdict mem) (dict-get cdict mem) args)))
+
+           ;; Regular function call (including mod/fn and a/b/fn paths!)
            ((sym? hd)
-            ($let ((ft (env-get tenv hd)))
-              ($unless ft
+            ($let ((resolved (resolve-val-path tenv ct-env hd)))
+              ($unless resolved
                 (error! (string-append "TypeError: unbound function '" (sym->string hd) "'")))
-              ($unless (fn-type? ft)
-                (error! (string-append "TypeError: '" (sym->string hd)
-                                       "' is not a function (type '" (type->string ft) "')")))
-              ($let ((ptypes (cadr ft))
-                     (ret-t (caddr ft))
-                     (effs (fn-effs ft)))
-                ($when (!= (length args) (length ptypes))
-                  (error! (string-append "TypeError: function '" (sym->string hd)
-                                         "' expects " (show (length ptypes)) " args, got " (show (length args)))))
-                ;; Local eff-ctx check: every effect required by callee MUST be handled in current context!
-                ($loop chk-effs ((es effs))
-                  ($when (pair? es)
-                    ($let ((e (car es)))
-                      ($unless (sym-in-list? e (deref st-eff-ctx))
-                        (error! (string-append "EffectError: effect '" (sym->string e)
-                                               "' is not handled in current context (required by '"
-                                               (sym->string hd) "')"))))
-                    (chk-effs (cdr es))))
-                (check-call-borrows! (sym->string hd) args ptypes)
-                ($let* ((arg-irs
-                          ($loop chk-as ((as args) (ps ptypes) (acc ()))
-                            ($if (null? as) (reverse acc)
-                                 (chk-as (cdr as) (cdr ps)
-                                         (cons (check-expr tenv ct-env (car as) (car ps)) acc)))))
-                        (cnm ($if (dict-has? (deref st-fn-cnames) hd)
-                                  (dict-get (deref st-fn-cnames) hd)
-                                  (mangle-sym hd)))
-                        (tail-effs (filter-tail-effs effs))
-                        (abort-eff (find-abort-eff effs)))
-                  ($if abort-eff
-                       ($begin
-                         (ensure-res-def! ret-t abort-eff)
-                         ($let* ((target (deref st-abort-target))
-                                 (drops (own-abort-drops target)))
-                           (list 'call-abort ret-t cnm arg-irs tail-effs abort-eff target drops)))
-                       (list 'call ret-t cnm arg-irs tail-effs))))))
+              (check-fn-call tenv ct-env (sym->string hd) (car resolved) (cdr resolved) args)))
 
            (true (error! (string-append "TypeError: unsupported expression " (show expr)))))))
       (true (error! (string-append "TypeError: unsupported expression " (show expr))))))
+
+  ($define! (check-fn-call tenv ct-env label ft cnm args)
+    ($unless (fn-type? ft)
+      (error! (string-append "TypeError: '" label "' is not a function (type '" (type->string ft) "')")))
+    ($let ((ptypes (cadr ft))
+           (ret-t (caddr ft))
+           (effs (fn-effs ft)))
+      ($when (!= (length args) (length ptypes))
+        (error! (string-append "TypeError: function '" label
+                               "' expects " (show (length ptypes)) " args, got " (show (length args)))))
+      ;; Local eff-ctx check: every effect required by callee MUST be handled in current context!
+      ($loop chk-effs ((es effs))
+        ($when (pair? es)
+          ($let ((e (car es)))
+            ($unless (sym-in-list? e (deref st-eff-ctx))
+              (error! (string-append "EffectError: effect '" (sym->string e)
+                                     "' is not handled in current context (required by '" label "')"))))
+          (chk-effs (cdr es))))
+      (check-call-borrows! label args ptypes)
+      ($let* ((arg-irs
+                ($loop chk-as ((as args) (ps ptypes) (acc ()))
+                  ($if (null? as) (reverse acc)
+                       (chk-as (cdr as) (cdr ps)
+                               (cons (check-expr tenv ct-env (car as) (car ps)) acc)))))
+              (tail-effs (filter-tail-effs effs))
+              (abort-eff (find-abort-eff effs)))
+        ($if abort-eff
+             ($begin
+               (ensure-res-def! ret-t abort-eff)
+               ($let* ((target (deref st-abort-target))
+                       (drops (own-abort-drops target)))
+                 (list 'call-abort ret-t cnm arg-irs tail-effs abort-eff target drops)))
+             (list 'call ret-t cnm arg-irs tail-effs)))))
 
   ($define! (check-struct-init tenv ct-env st args)
     ($let ((fields (struct-fields st)))
@@ -1624,73 +1708,114 @@
             (chk-comp (cdr ms))))
         (dict-set! impls tkey method-map)))))
 
-  ;; Instantiate a parameterized $module via ($use prefix (MakeMod T1 ...)) or ($use prefix Mod)
-  ($define! (instantiate-module! prefix mod-expr outer-tenv outer-ct-env)
-    ($let* ((gnm ($if (sym? mod-expr) mod-expr (car mod-expr)))
-            (gargs ($if (sym? mod-expr) () (cdr mod-expr))))
-      ($unless (dict-has? (deref st-mod-gens) gnm)
-        (error! (string-append "TypeError: unknown module generator '" (sym->string gnm) "'")))
-      ($let* ((minfo (dict-get (deref st-mod-gens) gnm))
-              (mparams (car minfo))
-              (pub-forms (cadr minfo))
-              (m-def-ct (caddr minfo)))
-        ($when (!= (length mparams) (length gargs))
-          (error! (string-append "TypeError: module '" (sym->string gnm)
-                                 "' expects " (show (length mparams)) " type args, got " (show (length gargs)))))
-        ($let ((m-ct (env-new m-def-ct))
-               (m-tenv (env-new outer-tenv))
-               (m-local-fns (dict)))
-          ;; Bind type parameters
-          ($loop bind-mp ((ps mparams) (as gargs))
-            ($when (pair? ps)
-              (env-def! m-ct (car ps) (eval-type-expr outer-ct-env (car as) false))
-              (bind-mp (cdr ps) (cdr as))))
-          ;; Pass 1 inside module: types & $: signatures
-          ($loop mp1 ((fs pub-forms))
-            ($when (pair? fs)
-              ($let ((f (car fs)))
-                ($when (pair? f)
-                  ($let ((hd (car f)) (args (cdr f)))
-                    ($cond
-                      (($and (= hd '$def!) ($and (sym? (car args)) (is-type-def-rhs? (cadr args))))
-                       ($let* ((nm (car args))
-                               (qnm (string->sym (string-append (sym->string prefix) "/" (sym->string nm))))
-                               (ty (eval-type-expr m-ct (cadr args) qnm)))
-                         (env-def! m-ct nm ty)
-                         (env-def! outer-ct-env qnm ty)))
-                      ((= hd '$:)
-                       ($let* ((nm (car args))
-                               (qnm (string->sym (string-append (sym->string prefix) "/" (sym->string nm))))
-                               (ty (eval-type-expr m-ct (cadr args) false))
-                               (cnm (mangle-sym qnm)))
-                         (env-def! m-tenv nm ty)
-                         (env-def! outer-tenv qnm ty)
-                         (dict-set! m-local-fns nm cnm)
-                         (dict-set! (deref st-fn-cnames) nm cnm)
-                         (dict-set! (deref st-fn-cnames) qnm cnm)))
-                      (true ())))))
-              (mp1 (cdr fs))))
-          ;; Pass 2 inside module: $def! functions & $impl blocks!
-          ($loop mp2 ((fs pub-forms))
-            ($when (pair? fs)
-              ($let ((f (car fs)))
-                ($when (pair? f)
-                  ($let ((hd (car f)) (args (cdr f)))
-                    ($cond
-                      (($and (= hd '$def!) (pair? (car args)))
-                       ($let* ((lhs (car args))
-                               (fnm (car lhs))
-                               (pnames (cdr lhs))
-                               (rest (cdr args))
-                               (ft (env-get-local m-tenv fnm))
-                               (cnm (dict-get m-local-fns fnm)))
-                         ($unless ft
-                           (error! (string-append "TypeError: module function '" (sym->string fnm) "' requires $:")))
-                         (check-fn-def! fnm cnm pnames ft rest m-tenv m-ct)))
-                      ((= hd '$impl)
-                       (process-impl! (car args) (cadr args) (cdr (cdr args)) m-tenv m-ct))
-                      (true ())))))
-              (mp2 (cdr fs))))))))
+  ;; Evaluate a $module body into a first-class compile-time static Env (Module value)
+  ($define! (eval-module-forms! mod-name pub-forms m-ct m-tenv)
+    ($let ((ct-exports (dict))
+           (val-exports (dict))
+           (fn-cnames (dict)))
+      ;; Pass 1 inside module: types/traits/effects/submodules/aliases & $: signatures
+      ($loop mp1 ((fs pub-forms))
+        ($when (pair? fs)
+          ($let ((f (car fs)))
+            ($when (pair? f)
+              ($let ((hd (car f)) (args (cdr f)))
+                ($cond
+                  (($and (= hd '$def!) ($and (sym? (car args)) (is-type-def-rhs? (cadr args))))
+                   ($let* ((nm (car args))
+                           (qnm (string->sym (string-append (sym->string mod-name) "/" (sym->string nm))))
+                           (ty (eval-type-expr m-ct (cadr args) qnm)))
+                     (env-def! m-ct nm ty)
+                     (dict-set! ct-exports nm ty)))
+                  (($and (= hd '$def!) ($and (sym? (car args)) (is-module-rhs? (cadr args))))
+                   ($let* ((nm (car args))
+                           (qnm (string->sym (string-append (sym->string mod-name) "/" (sym->string nm))))
+                           (sub-mod (eval-module-forms! qnm (extract-module-pub (cadr args)) (env-new m-ct) (env-new m-tenv))))
+                     (env-def! m-ct nm sub-mod)
+                     (dict-set! ct-exports nm sub-mod)))
+                  (($and (= hd '$def!) ($and (sym? (car args)) (is-mod-gen-call? (cadr args))))
+                   ($let* ((nm (car args))
+                           (qnm (string->sym (string-append (sym->string mod-name) "/" (sym->string nm))))
+                           (sub-mod (eval-module-call! qnm (cadr args) m-tenv m-ct)))
+                     (env-def! m-ct nm sub-mod)
+                     (dict-set! ct-exports nm sub-mod)))
+                  (($and (= hd '$def!) ($and (sym? (car args)) ($and (sym? (cadr args)) (resolve-ct-path m-ct (cadr args)))))
+                   ($let ((val (resolve-ct-path m-ct (cadr args))))
+                     (env-def! m-ct (car args) val)
+                     (dict-set! ct-exports (car args) val)))
+                  ((= hd '$:)
+                   ($let* ((nm (car args))
+                           (qnm (string->sym (string-append (sym->string mod-name) "/" (sym->string nm))))
+                           (ty (eval-type-expr m-ct (cadr args) false))
+                           (cnm (mangle-sym qnm)))
+                     (env-def! m-tenv nm ty)
+                     (dict-set! val-exports nm ty)
+                     (dict-set! fn-cnames nm cnm)
+                     (dict-set! (deref st-fn-cnames) nm cnm)))
+                  (true ())))))
+          (mp1 (cdr fs))))
+      ;; Pass 2 inside module: $def! functions & $impl blocks
+      ($loop mp2 ((fs pub-forms))
+        ($when (pair? fs)
+          ($let ((f (car fs)))
+            ($when (pair? f)
+              ($let ((hd (car f)) (args (cdr f)))
+                ($cond
+                  (($and (= hd '$def!) (pair? (car args)))
+                   ($let* ((lhs (car args))
+                           (fnm (car lhs))
+                           (pnames (cdr lhs))
+                           (rest (cdr args))
+                           (ft (env-get-local m-tenv fnm))
+                           (cnm (dict-get fn-cnames fnm)))
+                     ($unless ft
+                       (error! (string-append "TypeError: module function '" (sym->string fnm) "' requires $:")))
+                     (check-fn-def! fnm cnm pnames ft rest m-tenv m-ct)))
+                  ((= hd '$impl)
+                   (process-impl! (car args) (cadr args) (cdr (cdr args)) m-tenv m-ct))
+                  (true ())))))
+          (mp2 (cdr fs))))
+      (list 'module mod-name ct-exports val-exports fn-cnames)))
+
+  ;; Instantiate a parameterized module generator: (MakeMod T1 ...) -> Module value
+  ($define! (eval-module-call! mod-name mod-expr outer-tenv outer-ct-env)
+    ($let* ((gnm (car mod-expr))
+            (gargs (cdr mod-expr))
+            (minfo (dict-get (deref st-mod-gens) gnm))
+            (mparams (car minfo))
+            (pub-forms (cadr minfo))
+            (m-def-ct (caddr minfo)))
+      ($when (!= (length mparams) (length gargs))
+        (error! (string-append "TypeError: module '" (sym->string gnm)
+                               "' expects " (show (length mparams)) " args, got " (show (length gargs)))))
+      ($let ((m-ct (env-new m-def-ct))
+             (m-tenv (env-new outer-tenv)))
+        ($loop bind-mp ((ps mparams) (as gargs))
+          ($when (pair? ps)
+            (env-def! m-ct (car ps) (eval-type-expr outer-ct-env (car as) false))
+            (bind-mp (cdr ps) (cdr as))))
+        (eval-module-forms! mod-name pub-forms m-ct m-tenv))))
+
+  ;; ($import mod-sym (s1 s2 ...)) -> selectively bring module exports into current scope
+  ($define! (process-import! mod-sym syms tenv ct-env)
+    ($let ((mv (resolve-ct-path ct-env mod-sym)))
+      ($unless ($and mv (module-val? mv))
+        (error! (string-append "ImportError: '" (sym->string mod-sym) "' is not a Module")))
+      ($let ((ctd (module-val-ct mv))
+             (vd (module-val-val mv))
+             (cd (module-val-cnames mv)))
+        ($loop go ((ss syms))
+          ($when (pair? ss)
+            ($let* ((s (car ss))
+                    (has-ct (dict-has? ctd s))
+                    (has-v (dict-has? vd s)))
+              ($unless ($or has-ct has-v)
+                (error! (string-append "ImportError: module '" (sym->string (module-val-name mv))
+                                       "' has no exported symbol '" (sym->string s) "'")))
+              ($when has-ct (env-def! ct-env s (dict-get ctd s)))
+              ($when has-v
+                (env-def! tenv s (dict-get vd s))
+                (dict-set! (deref st-fn-cnames) s (dict-get cd s))))
+            (go (cdr ss)))))))
 
   ($define! (flatten-top forms acc)
     ($if (null? forms)
@@ -1710,6 +1835,9 @@
   ($define! (is-module-rhs? rhs)
     ($and (pair? rhs) (= (car rhs) '$module)))
 
+  ($define! (is-mod-gen-call? rhs)
+    ($and (pair? rhs) ($and (sym? (car rhs)) (dict-has? (deref st-mod-gens) (car rhs)))))
+
   ($define! (extract-module-pub mod-expr)
     ($let ((body (cdr mod-expr)))
       ($loop go ((xs body) (acc ()))
@@ -1728,7 +1856,7 @@
               (ct-env (make-init-ct-env))
               (tenv (env-new ())))
 
-        ;; Pass 1: Comptime value defs ($struct/$enum/$trait/$effect/$module/aliases), generators, $use, and $: declarations
+        ;; Pass 1: Comptime value defs ($struct/$enum/$trait/$effect/$module/generators/aliases), $import, and $: declarations
         ($loop p1 ((fs forms))
           ($when (pair? fs)
             ($let ((f (car fs)))
@@ -1753,14 +1881,21 @@
                              (val (eval-type-expr ct-env (cadr args) nm)))
                        (env-def! ct-env nm val)))
 
-                    ;; Comptime alias: ($def! NewName ExistingTypeOrTraitOrEffect)
-                    (($and (= hd '$def!) ($and (sym? (car args)) ($and (sym? (cadr args)) (env-get ct-env (cadr args)))))
-                     (env-def! ct-env (car args) (env-get ct-env (cadr args))))
-
-                    ;; ($def! ModName ($module ...))
+                    ;; ($def! ModName ($module ...)) -> first-class Module value in ct-env!
                     (($and (= hd '$def!) ($and (sym? (car args)) (is-module-rhs? (cadr args))))
-                     (dict-set! (deref st-mod-gens) (car args)
-                                (list () (extract-module-pub (cadr args)) ct-env)))
+                     ($let* ((nm (car args))
+                             (mv (eval-module-forms! nm (extract-module-pub (cadr args)) (env-new ct-env) (env-new tenv))))
+                       (env-def! ct-env nm mv)))
+
+                    ;; ($def! is (MakeStack i64)) -> instantiate parameterized module into first-class Module value!
+                    (($and (= hd '$def!) ($and (sym? (car args)) (is-mod-gen-call? (cadr args))))
+                     ($let* ((nm (car args))
+                             (mv (eval-module-call! nm (cadr args) tenv ct-env)))
+                       (env-def! ct-env nm mv)))
+
+                    ;; Comptime alias: ($def! NewName ExistingTypeOrTraitOrEffectOrModule)
+                    (($and (= hd '$def!) ($and (sym? (car args)) ($and (sym? (cadr args)) (resolve-ct-path ct-env (cadr args)))))
+                     (env-def! ct-env (car args) (resolve-ct-path ct-env (cadr args))))
 
                     ;; Comptime type/trait/effect/module generator: ($def! (MakeVec T) ($module ...)) or ($def! (Pair A B) ($struct ...))
                     (($and (= hd '$def!) ($and (pair? (car args)) (not (env-get-local tenv (car (car args))))))
@@ -1775,9 +1910,9 @@
                           (dict-set! (deref st-mod-gens) gnm (list gps (extract-module-pub gbody) ct-env)))
                          (true ()))))
 
-                    ;; ($use prefix (MakeStack i64))
-                    ((= hd '$use)
-                     (instantiate-module! (car args) (cadr args) tenv ct-env))
+                    ;; ($import mod-sym (s1 s2 ...))
+                    ((= hd '$import)
+                     (process-import! (car args) (cadr args) tenv ct-env))
 
                     (true ())))))
             (p1 (cdr fs))))
@@ -1798,7 +1933,7 @@
                 ($let ((lhs (cadr f))
                        (rest (cdr (cdr f))))
                   ($cond
-                    (($and (sym? lhs) ($or (env-get-local ct-env lhs) ($or (is-type-def-rhs? (car rest)) (is-module-rhs? (car rest))))) ())
+                    (($and (sym? lhs) ($or (env-get-local ct-env lhs) ($or (is-type-def-rhs? (car rest)) ($or (is-module-rhs? (car rest)) (is-mod-gen-call? (car rest)))))) ())
                     (($and (pair? lhs) ($or (dict-has? (deref st-ct-fns) (car lhs)) (dict-has? (deref st-mod-gens) (car lhs)))) ())
 
                     ((pair? lhs)
