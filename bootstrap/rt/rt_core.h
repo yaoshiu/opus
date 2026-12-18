@@ -233,13 +233,25 @@ static void rt_print_backtrace(void) {
 #ifdef OPUS_RT_MOD
 extern __thread int rt_try_active;
 extern __thread jmp_buf rt_try_jb;
+extern __thread Val rt_error_hook;
 #else
 __thread int rt_try_active = 0;
 __thread jmp_buf rt_try_jb;
+__thread Val rt_error_hook = { .tag = T_NIL };
 #endif
+
+static inline Val v_cons(Val h, Val t);
+static inline Val v_text_cstr(const char *s);
+static Val rt_call(Val fn, Val args);
 
 static void rt_die(const char *msg) {
     if (rt_try_active) longjmp(rt_try_jb, 1);
+    if (rt_error_hook.tag != T_NIL && rt_error_hook.tag != T_BOOL) {
+        Val hook = rt_error_hook;
+        rt_error_hook = v_nil();
+        (void)rt_call(hook, v_cons(v_text_cstr(msg ? msg : "runtime error"), v_nil()));
+        rt_error_hook = hook;
+    }
     int col = rt_stderr_color();
     if (col) {
         fprintf(stderr, "\033[1;31merror[RuntimeError]\033[0m: \033[1m%s\033[0m\n", msg);

@@ -721,6 +721,10 @@ primitives =
     (">", binaryApp gtPrim),
     (">=", binaryApp gePrim),
     ("call/cc", SOp OpCallCC),
+    ("error!", unaryIO (\v -> case v of
+      SText t -> throwError (RuntimeError t)
+      _       -> throwError (RuntimeError (renderVal False v)))),
+    ("set-error-hook!", unaryIO (\_ -> pure (SBool False))),
     ("$raw-import!", SOp $ OpIO $ unary rawImport),
     ("$comptime!", SOp OpComptime),
     ("$begin", SOp OpBegin),

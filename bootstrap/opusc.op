@@ -18,6 +18,8 @@
      cli-dispatch cli-get cli-format-help cli-format-cmd-help))
   ($import std/readline
     (readline! add-history! read-history! write-history!))
+  ($import std/effects
+    ($handle run-with-handler))
 
   (ref-set! mc-loader-hook mc-load-or-compile-mod!)
 
@@ -163,16 +165,20 @@
                (true
                 ($begin
                   (add-history! trimmed)
-                  (ref-set! pe-hoisted-defs ())
-                  ($let* ((ast0 (parse-file "<repl>" trimmed))
-                          (ast (pe-res->ast (pe-eval senv ast0 0)))
-                          (hoisted (reverse (deref pe-hoisted-defs)))
-                          (full-ast ($if (null? hoisted)
-                                         ast
-                                         (cons '$begin (append hoisted (list ast)))))
-                          (val (renv full-ast)))
-                    (io/displayln! (show val))
-                    (repl-loop renv senv hist-path)))))))))
+                  ($handle
+                    ($begin
+                      (ref-set! pe-hoisted-defs ())
+                      ($let* ((ast0 (parse-file "<repl>" trimmed))
+                              (ast (pe-res->ast (pe-eval senv ast0 0)))
+                              (hoisted (reverse (deref pe-hoisted-defs)))
+                              (full-ast ($if (null? hoisted)
+                                             ast
+                                             (cons '$begin (append hoisted (list ast)))))
+                              (val (renv full-ast)))
+                        (io/displayln! (show val))))
+                    ((error msg _)
+                     (io/displayln! (string-append "error: " msg))))
+                  (repl-loop renv senv hist-path))))))))
 
   ($define! (add-include-dirs! dirs)
     ($when (pair? dirs)

@@ -15,6 +15,11 @@ $module
   $define! (abort-reset! v)
     (deref *meta-k*) v
 
+  $define! (sync-error-hook!)
+    $if (null? (deref *handlers*))
+      set-error-hook! false
+      set-error-hook! ($lambda (msg) (perform! 'error msg))
+
   $pub
     $define! (reset! thunk)
       $let ((old-mk (deref *meta-k*)))
@@ -31,15 +36,19 @@ $module
     $define! (run-with-handler h ret thunk)
       $let ((saved (deref *handlers*)))
         ref-set! *handlers* (cons (@ h ret saved) saved)
-        $let ((res (reset! ($lambda () ($let ((v (thunk))) (ref-set! *handlers* saved) (ret v))))))
+        sync-error-hook!
+        $let ((res (reset! ($lambda () ($let ((v (thunk))) (ref-set! *handlers* saved) (sync-error-hook!) (ret v))))))
           ref-set! *handlers* saved
+          sync-error-hook!
           id res
 
   $define! (perform-eff! tag args)
     $let ((hs (deref *handlers*)))
       $if (null? hs)
         $begin
-          io/displayln! (string-append "Unhandled effect: " (sym->string tag))
+          $if ($and (= tag 'error) (pair? args))
+            io/displayln! (string-append "error[RuntimeError]: " (car args))
+            io/displayln! (string-append "Unhandled effect: " (sym->string tag))
           os/exit! 1
         $let*
           (top (car hs))
@@ -52,6 +61,7 @@ $module
                 $lambda ()
                   $begin
                     ref-set! *handlers* saved
+                    sync-error-hook!
                     $let ((deep-k ($lambda (v) (run-with-handler h ret ($lambda () (k v))))))
                       $let ((handled (h tag args deep-k)))
                         $if (= handled '__eff-unhandled)

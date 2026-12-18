@@ -151,6 +151,25 @@ static Val p_try_apply_prim(Env *e, Val a) {
     return rt_try_apply_in(rt_root_env, v_car(a), v_car(v_cdr(a)));
 }
 
+static Val p_error(Env *e, Val a) {
+    (void)e;
+    Val v = v_car(a);
+    if (v.tag == T_TEXT) {
+        rt_die(v.as.txt->data);
+    } else {
+        char *s = v_to_cstr(v);
+        rt_die(s);
+    }
+    return v_nil();
+}
+
+static Val p_set_error_hook(Env *e, Val a) {
+    (void)e;
+    Val prev = rt_error_hook;
+    rt_error_hook = v_car(a);
+    return prev;
+}
+
 static Env *rt_init(int argc, char **argv) {
 #ifdef OPUS_USE_GC
     GC_INIT();
@@ -175,6 +194,8 @@ static Env *rt_init(int argc, char **argv) {
     rt_env_define(g, "wrap", v_clos(p_wrap, g));
     rt_env_define(g, "child", v_clos(p_child, g));
     rt_env_define(g, "call/cc", v_clos(p_callcc, g));
+    rt_env_define(g, "error!", v_clos(p_error, g));
+    rt_env_define(g, "set-error-hook!", v_clos(p_set_error_hook, g));
     rt_env_define(g, "pure-prim?", v_clos(p_pure_primq, g));
     rt_env_define(g, "try-apply-pure", v_clos(p_try_apply_pure, g));
     rt_env_define(g, "try-apply-prim", v_clos(p_try_apply_prim, g));
