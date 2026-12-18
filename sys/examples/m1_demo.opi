@@ -65,11 +65,11 @@ $def! (main)
   print-usize! (sizeof Particle)
 
   $let ((p (Particle (Vec3 1.0 2.0 3.0) (Vec3 0.5 1.0 -0.5) 2.5)))
-    step-particle! (mut p) 2.0
+    step-particle! p 2.0
     print-str! "Particle.pos.x after step (expect 2.0):"
     print-f64! (. p pos x)
     print-str! "vec3-len(Particle.pos):"
-    print-f64! (vec3-len (ref (. p pos)))
+    print-f64! (vec3-len (. p pos))
 
   $let ((pr (make-pair 42 99.5)))
     print-str! "Pair(i64, f64).fst:"
@@ -78,9 +78,9 @@ $def! (main)
 
   $let ((c (Circle 3.0)) (r (Rect 4.0 5.0)) (pt (Point)))
     print-str! "Shape areas (Circle 3, Rect 4x5, Point):"
-    print-f64! (shape-area (ref c))
-    print-f64! (shape-area (ref r))
-    print-f64! (shape-area (ref pt))
+    print-f64! (shape-area c)
+    print-f64! (shape-area r)
+    print-f64! (shape-area pt)
 
   $let ((u (add-u8 100 55)))
     print-str! "u8 narrowed ok (100 + 55 == 155):"
@@ -94,6 +94,6 @@ $def! (main)
           print-str! "10M particle steps pos.x (expect 10000.0):"
           print-f64! (. sim pos x)
         $begin
-          step-particle! (mut sim) 0.001
+          step-particle! sim 0.001
           run (+ i 1)
   : 0 i32

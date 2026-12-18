@@ -39,8 +39,9 @@
   ($define! st-cur-loop     (ref false))   ;; (loop-name param-types ret-type)
   ($define! st-drop-types   (ref ()))      ;; list of non-Copy types needing drop fns
   ($define! st-drop-seen    (ref (dict)))  ;; drop-fn-name -> true
-  ($define! st-own          (ref (dict)))  ;; var-sym -> (state . type), state = 'owned | 'moved
-  ($define! st-loop-locked  (ref (dict)))  ;; var-sym -> true (outer vars forbidden to move in $loop)
+  ($define! st-own            (ref (dict)))  ;; var-sym -> (state . type), state = 'owned | 'moved
+  ($define! st-loop-locked    (ref (dict)))  ;; var-sym -> true (outer vars forbidden to move in $loop)
+  ($define! st-active-borrows (ref ()))      ;; list of (root-sym . 'ref|'mut) active in enclosing $with-* blocks
 
   ($define! (check-reset!)
     (ref-set! st-type-defs ())
@@ -54,7 +55,25 @@
     (ref-set! st-drop-types ())
     (ref-set! st-drop-seen (dict))
     (ref-set! st-own (dict))
-    (ref-set! st-loop-locked (dict)))
+    (ref-set! st-loop-locked (dict))
+    (ref-set! st-active-borrows ()))
+
+  ($define! (check-not-borrowed! nm mode)
+    ($loop go ((bs (deref st-active-borrows)))
+      ($when (pair? bs)
+        ($let ((broot (car (car bs)))
+               (bmode (cdr (car bs))))
+          ($when (= broot nm)
+            ($cond
+              ((= mode 'move)
+               (error! (string-append "BorrowError: cannot move '" (sym->string nm)
+                                      "' while it is actively borrowed")))
+              (($or (= mode 'mut) (= bmode 'mut))
+               (error! (string-append "BorrowError: cannot borrow '" (sym->string nm)
+                                      "' as " (sym->string mode)
+                                      " while already borrowed as " (sym->string bmode))))
+              (true ()))))
+        (go (cdr bs)))))
 
   ($define! (dict-clone d)
     ($let ((nd (dict)))
@@ -69,7 +88,6 @@
       ($let ((dfn (drop-fn-name t)))
         ($unless (dict-has? (deref st-drop-seen) dfn)
           (dict-set! (deref st-drop-seen) dfn true)
-          ;; Register inner drop dependencies first (post-order!)
           ($cond
             ((box-type? t)
              (register-drop-type! (box-elem t)))
@@ -127,13 +145,13 @@
 
   ($define! (own-move! nm)
     (own-check-alive! nm)
+    (check-not-borrowed! nm 'move)
     ($when (dict-has? (deref st-own) nm)
       ($when (dict-has? (deref st-loop-locked) nm)
         (error! (string-append "OwnershipError: cannot move outer variable '" (sym->string nm) "' inside $loop")))
       ($let ((ty (cdr (dict-get (deref st-own) nm))))
         (dict-set! (deref st-own) nm (cons 'moved ty)))))
 
-  ;; Collect still-owned variables declared in a scope (in reverse/LIFO order) and remove from st-own
   ($define! (own-pop-scope! var-names)
     ($let ((own (deref st-own)))
       ($loop go ((vs (reverse var-names)) (drops ()))
@@ -148,24 +166,20 @@
                            (go (cdr vs) drops)))
                     (go (cdr vs) drops)))))))
 
-  ;; Attach automatic drops to an IR node (runs drops AFTER computing result, preserving return value)
   ($define! (wrap-drops ir drops)
     ($if (null? drops)
          ir
          (list 'with-drops (cadr ir) ir drops)))
 
-  ;; Root variable extraction for Aliasing XOR Mutability check
+  ;; Root variable extraction for Aliasing XOR Mutability check (pure place traversal, zero ref/mut AST hacks!)
   ($define! (place-root-var expr)
     ($cond
       ((sym? expr) expr)
-      (($and (pair? expr) ($or (= (car expr) '.) ($or (= (car expr) 'array-get) (= (car expr) 'box-ref))))
-       (place-root-var (cadr expr)))
-      (($and (pair? expr) ($or (= (car expr) 'ref) (= (car expr) 'mut)))
+      (($and (pair? expr) ($or (= (car expr) '.) (= (car expr) 'array-get)))
        (place-root-var (cadr expr)))
       (true false)))
 
-  ;; Check Aliasing XOR Mutability across all arguments in a call:
-  ;; entries = ((mode . root-sym) ...) where mode is 'ref | 'mut | 'move
+  ;; Signature-driven Aliasing XOR Mutability check across all arguments in a call
   ($define! (check-call-borrows! fn-label args ptypes tenv)
     ($let ((entries
             ($loop collect ((as args) (ps ptypes) (acc ()))
@@ -175,14 +189,14 @@
                            (pt (car ps))
                            (root (place-root-var a)))
                      ($cond
-                       (($and (pair? a) (= (car a) 'mut))
-                        (collect (cdr as) (cdr ps) ($if root (cons (cons 'mut root) acc) acc)))
-                       (($and (pair? a) (= (car a) 'ref))
-                        (collect (cdr as) (cdr ps) ($if root (cons (cons 'ref root) acc) acc)))
                        ((mut-type? pt)
-                        (collect (cdr as) (cdr ps) ($if root (cons (cons 'mut root) acc) acc)))
+                        ($begin
+                          ($when root (check-not-borrowed! root 'mut))
+                          (collect (cdr as) (cdr ps) ($if root (cons (cons 'mut root) acc) acc))))
                        ((ref-type? pt)
-                        (collect (cdr as) (cdr ps) ($if root (cons (cons 'ref root) acc) acc)))
+                        ($begin
+                          ($when root (check-not-borrowed! root 'ref))
+                          (collect (cdr as) (cdr ps) ($if root (cons (cons 'ref root) acc) acc))))
                        (($and (sym? a) (needs-drop? pt))
                         (collect (cdr as) (cdr ps) (cons (cons 'move a) acc)))
                        (true
@@ -441,6 +455,43 @@
   ;; Bidirectional CHECK
   ($define! (check-expr tenv ct-env expr expected)
     ($cond
+      ;; Signature-driven second-class ref borrow: no (ref ...) expression keyword needed!
+      ((ref-type? expected)
+       ($let* ((t-ir (infer-place tenv ct-env expr))
+               (tt (ir-type t-ir))
+               (want (cadr expected)))
+         ($cond
+           ((borrow-type? tt)
+            ($if (type-eq? (strip-borrow tt) want)
+                 (list 'var expected (caddr t-ir) true)
+                 (error! (string-append "TypeError: expected '" (type->string expected)
+                                        "', got '" (type->string tt) "'"))))
+           ((type-eq? tt want)
+            (list 'addr-of expected t-ir))
+           (true
+            (error! (string-append "TypeError: expected '" (type->string expected)
+                                   "', got '" (type->string tt) "'"))))))
+
+      ;; Signature-driven second-class mut borrow: no (mut ...) expression keyword needed!
+      ((mut-type? expected)
+       ($let* ((t-ir (infer-place tenv ct-env expr))
+               (tt (ir-type t-ir))
+               (want (cadr expected)))
+         ($cond
+           ((ref-type? tt)
+            (error! (string-append "BorrowError: cannot pass immutable '" (type->string tt)
+                                   "' as '" (type->string expected) "'")))
+           ((mut-type? tt)
+            ($if (type-eq? (strip-borrow tt) want)
+                 t-ir
+                 (error! (string-append "TypeError: expected '" (type->string expected)
+                                        "', got '" (type->string tt) "'"))))
+           ((type-eq? tt want)
+            (list 'addr-mut expected t-ir))
+           (true
+            (error! (string-append "TypeError: expected '" (type->string expected)
+                                   "', got '" (type->string tt) "'"))))))
+
       ((int? expr)
        ($if (int-prim? expected)
             ($if (int-fits? expr expected)
@@ -544,6 +595,8 @@
             (at-expr (cadr spec))
             (arr-expr (cadr at-expr))
             (idx-expr (caddr at-expr))
+            (arr-root (place-root-var arr-expr))
+            (bmode ($if is-mut? 'mut 'ref))
             (arr-ir (infer-place tenv ct-env arr-expr))
             (at-raw (ir-type arr-ir))
             (arr-is-ptr (borrow-type? at-raw))
@@ -552,14 +605,19 @@
         (error! (string-append "TypeError: array-at expects (array T N), got '" (type->string at-raw) "'")))
       ($when ($and is-mut? (ref-type? at-raw))
         (error! "BorrowError: cannot take $with-mut element from immutable (ref array)"))
+      ($when arr-root (check-not-borrowed! arr-root bmode))
       ($let* ((idx-ir (check-expr tenv ct-env idx-expr '(prim usize)))
               (elem-t (array-elem at))
-              (borrow-t (list ($if is-mut? 'mut 'ref) elem-t))
-              (sub (env-new tenv)))
+              (borrow-t (list bmode elem-t))
+              (sub (env-new tenv))
+              (prev-borrows (deref st-active-borrows)))
         (env-def! sub elem-nm borrow-t)
+        ($when arr-root
+          (ref-set! st-active-borrows (cons (cons arr-root bmode) prev-borrows)))
         ($let ((b-ir ($if expected
                           (check-seq sub ct-env body-exprs expected ())
                           (infer-seq sub ct-env body-exprs ()))))
+          (ref-set! st-active-borrows prev-borrows)
           (list ($if is-mut? 'with-elem-mut 'with-elem-ref)
                 (ir-type b-ir) elem-nm borrow-t arr-ir arr-is-ptr idx-ir b-ir)))))
 
@@ -698,25 +756,6 @@
        ($let ((hd (car expr))
               (args (cdr expr)))
          ($cond
-           ;; Borrow creation: (ref x) / (mut x) — uses infer-place (NO move, checks alive!)
-           ((= hd 'ref)
-            ($let* ((target (car args))
-                    (t-ir (infer-place tenv ct-env target))
-                    (tt (ir-type t-ir)))
-              ($if (borrow-type? tt)
-                   (list 'var (list 'ref (strip-borrow tt)) (caddr t-ir) true)
-                   (list 'addr-of (list 'ref tt) t-ir))))
-
-           ((= hd 'mut)
-            ($let* ((target (car args))
-                    (t-ir (infer-place tenv ct-env target))
-                    (tt (ir-type t-ir)))
-              ($if (mut-type? tt)
-                   t-ir
-                   ($if (ref-type? tt)
-                        (error! "BorrowError: cannot take (mut ...) of an immutable (ref ...)")
-                        (list 'addr-mut (list 'mut tt) t-ir)))))
-
            ;; Field access: (. p x) or (. p pos x)
            ((= hd '.)
             ($let ((base-ir (infer-place tenv ct-env (car args))))

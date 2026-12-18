@@ -41,7 +41,7 @@ $def! (main)
   $let ((arr (array-fill Vec3 4 (Vec3 1.0 2.0 3.0))))
     ;; CPS $with-mut: zero-copy in-place mutation of arr[2], borrow ends at scope exit
     $with-mut (elem (array-at arr 2))
-      scale-vec3! (mut elem) 10.0
+      scale-vec3! elem 10.0
     ;; CPS $with-ref: zero-copy read of arr[2]
     $with-ref (elem (array-at arr 2))
       print-str! "arr[2].x after $with-mut scale x10 (expect 10.0):"
@@ -54,8 +54,8 @@ $def! (main)
   $let ((n (Node 7 (box-new (Vec3 4.0 5.0 6.0)))))
     print-str! "live-boxes inside Node scope (expect 1):"
     print-i64! (live-boxes)
-    print-str! "peek-node(ref n) pos.x (expect 4.0):"
-    print-f64! (peek-node (ref n))
+    print-str! "peek-node(n) pos.x (expect 4.0):"
+    print-f64! (peek-node n)
 
   print-str! "live-boxes after Node scope auto-drop (expect 0):"
   print-i64! (live-boxes)
