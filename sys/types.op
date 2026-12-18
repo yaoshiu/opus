@@ -121,6 +121,7 @@
              ((= p 'f64)   8)
              ((= p 'str)   8)
              (true 0))))
+        ((box-dyn? t)     16)
         (($or (ptr-type? t) ($or (box-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t))))) 8)
         ((array-type? t)  (* (type-size (cadr t)) (caddr t)))
         ((struct-type? t) (car (cdr (cdr (cdr (cdr t))))))
@@ -138,6 +139,22 @@
       ($and (pair? t) (= (car t) 'box)))
 
     ($define! (box-elem t) (cadr t))
+
+    ($define! (dyn-type? t)
+      ($and (pair? t) (= (car t) 'dyn)))
+
+    ($define! (dyn-trait-name t) (cadr t))
+
+    ($define! (box-dyn? t)
+      ($and (box-type? t) (dyn-type? (box-elem t))))
+
+    ;; Built-in marker trait Independent:
+    ;; All sized runtime value types (including (Box (dyn Trait))) satisfy Independent.
+    ;; Second-class borrows (ref T)/(mut T), bare unsized (dyn Trait), and comptime-only types do NOT.
+    ($define! (independent? t)
+      ($and (not (ct-type? t))
+            ($and (not (borrow-type? t))
+                  (not (dyn-type? t)))))
 
     ;; Affine Copy vs Move classification:
     ;; Scalars and raw ptrs are Copy; (Box T) is Move-only;
@@ -159,7 +176,8 @@
     ($define! (needs-drop? t)
       ($and (not (ct-type? t))
             ($and (not (borrow-type? t))
-                  (not (is-copy? t)))))
+                  ($and (not (dyn-type? t))
+                        (not (is-copy? t))))))
 
     ($define! (type-align t)
       ($cond
@@ -255,6 +273,7 @@
         (($and (ct-type? a) (ct-type? b)) (= (cadr a) (cadr b)))
         (($and (ptr-type? a) (ptr-type? b)) (type-eq? (cadr a) (cadr b)))
         (($and (box-type? a) (box-type? b)) (type-eq? (cadr a) (cadr b)))
+        (($and (dyn-type? a) (dyn-type? b)) (= (dyn-trait-name a) (dyn-trait-name b)))
         (($and (ref-type? a) (ref-type? b)) (type-eq? (cadr a) (cadr b)))
         (($and (mut-type? a) (mut-type? b)) (type-eq? (cadr a) (cadr b)))
         (($and (array-type? a) (array-type? b))
@@ -280,6 +299,7 @@
         ((ct-type? t)     (sym->string (cadr t)))
         ((ptr-type? t)    (string-append "(* " (type->string (cadr t)) ")"))
         ((box-type? t)    (string-append "(Box " (type->string (cadr t)) ")"))
+        ((dyn-type? t)    (string-append "(dyn " (sym->string (dyn-trait-name t)) ")"))
         ((ref-type? t)    (string-append "(ref " (type->string (cadr t)) ")"))
         ((mut-type? t)    (string-append "(mut " (type->string (cadr t)) ")"))
         ((array-type? t)  (string-append "(array " (type->string (array-elem t)) " " (show (array-len t)) ")"))
@@ -311,6 +331,7 @@
              ((= p 'f64)   "double")
              ((= p 'str)   "const char *")
              (true "void"))))
+        ((box-dyn? t)     (dyn-cname (dyn-trait-name (box-elem t))))
         ((ptr-type? t)    (string-append (type->c (cadr t)) " *"))
         ((box-type? t)    (string-append (type->c (cadr t)) " *"))
         ((ref-type? t)    (string-append "const " (type->c (cadr t)) " *"))
@@ -341,6 +362,12 @@
     ($define! (make-array-type elem-t n)
       ($let ((cnm (string-append "os_arr_" (mangle-sym (string->sym (type->string elem-t))) "_" (show n))))
         (list 'array elem-t n cnm)))
+
+    ($define! (dyn-cname trait-sym)
+      (string-append "os_dyn_" (mangle-sym trait-sym)))
+
+    ($define! (vtable-cname trait-sym)
+      (string-append "os_vtable_" (mangle-sym trait-sym)))
 
     ($define! (drop-fn-name t)
       (string-append "os_drop_" (mangle-sym (string->sym (type->string t)))))))

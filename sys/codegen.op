@@ -1,13 +1,14 @@
-;; sys/codegen.op - Standalone Zero-GC, Zero-Val Pure C11 Code Generator (Milestone 2)
+;; sys/codegen.op - Standalone Zero-GC, Zero-Val Pure C11 Code Generator (Milestone 3)
 ;; Emits flat C-ABI structs, tagged unions, stack arrays, Box malloc/free,
-;; recursive deterministic RAII drop functions, and CPS $with-ref/$with-mut scopes.
+;; recursive RAII drop functions, 16B dyn Trait fat pointers, and static const vtables.
 
 ($module
   ($import sys/types
-    (prim-type? struct-type? enum-type? array-type? box-type? borrow-type? strip-borrow
+    (prim-type? struct-type? enum-type? array-type? box-type? dyn-type? box-dyn?
+     borrow-type? strip-borrow dyn-trait-name
      array-elem array-len array-cname box-elem needs-drop? drop-fn-name
-     struct-cname struct-fields enum-cname enum-variants
-     type->c mangle-sym))
+     dyn-cname vtable-cname struct-cname struct-fields enum-cname enum-variants
+     type->c type->string mangle-sym))
 
   ($define! cg-tmp-id (ref 0))
   ($define! cg-cur-loop-vars (ref ()))
@@ -68,8 +69,7 @@
                                "    struct { "
                                (string-join " "
                                  ($loop fs-go ((xs fts) (i 0) (acc ()))
-                                   ($if (null? xs)
-                                        (reverse acc)
+                                   ($if (null? xs) (reverse acc)
                                         (fs-go (cdr xs) (+ i 1)
                                                (cons (string-append (type->c (car xs)) " _" (show i) ";") acc)))))
                                " } " vn ";\n"))))
@@ -86,11 +86,109 @@
       ((array-type? t)  (emit-array-typedef t))
       (true "")))
 
+  ;; Emit os_vtable_<Trait> + 16B fat pointer os_dyn_<Trait>
+  ($define! (emit-dyn-trait-typedef dt)
+    ($let* ((tsym (car dt))
+            (ms (cadr dt))
+            (vcnm (vtable-cname tsym))
+            (dcnm (dyn-cname tsym)))
+      (string-append
+        "typedef struct " vcnm " {\n"
+        (string-join ""
+          (map ($lambda (m)
+                 ($let* ((mnm (mangle-sym (car m)))
+                         (rmode (cadr m))
+                         (rest-pts (caddr m))
+                         (ret-t (car (cdr (cdr (cdr m)))))
+                         (p0 ($if (= rmode 'ref) "const void *" "void *"))
+                         (all-ps (cons p0 (map type->c rest-pts))))
+                   (string-append "  " (type->c ret-t) " (*" mnm ")(" (string-join ", " all-ps) ");\n")))
+               ms))
+        "  void (*drop)(void *);\n"
+        "} " vcnm ";\n\n"
+        "typedef struct " dcnm " {\n"
+        "  void *data;\n"
+        "  const " vcnm " *vtable;\n"
+        "} " dcnm ";\n\n")))
+
+  ($define! (vtable-sym-name tsym conc-t)
+    (string-append "os_vt_" (mangle-sym tsym) "_" (mangle-sym (string->sym (type->string conc-t)))))
+
+  ;; Emit typed thunks + static const vtable for (Trait, ConcreteType)
+  ($define! (emit-vtable-def vt dyn-traits)
+    ($let* ((tsym (car vt))
+            (conc-t (cadr vt))
+            (impl-map (caddr vt))
+            (vcnm (vtable-cname tsym))
+            (vtsym (vtable-sym-name tsym conc-t))
+            (conc-c (type->c conc-t))
+            (ms ($loop fd ((ds dyn-traits))
+                  ($if (null? ds) ()
+                       ($if (= (car (car ds)) tsym) (cadr (car ds)) (fd (cdr ds))))))
+            (drop-thunk-nm (string-append "os_thunk_drop_" (mangle-sym tsym) "_" (mangle-sym (string->sym (type->string conc-t)))))
+            (box-drop-fn (drop-fn-name (list 'box conc-t))))
+      (string-append
+        ;; Method wrapper thunks
+        (string-join ""
+          (map ($lambda (m)
+                 ($let* ((msym (car m))
+                         (mnm (mangle-sym msym))
+                         (rmode (cadr m))
+                         (rest-pts (caddr m))
+                         (ret-t (car (cdr (cdr (cdr m)))))
+                         (impl-cnm (car (dict-get impl-map msym)))
+                         (thunk-nm (string-append "os_thunk_" (mangle-sym tsym) "_" (mangle-sym (string->sym (type->string conc-t))) "_" mnm))
+                         (p0-decl ($if (= rmode 'ref) "const void *_raw" "void *_raw"))
+                         (p0-cast ($if (= rmode 'ref)
+                                       (string-append "(const " conc-c " *)_raw")
+                                       (string-append "(" conc-c " *)_raw")))
+                         (rest-decls ($loop rd ((xs rest-pts) (i 0) (acc ()))
+                                       ($if (null? xs) (reverse acc)
+                                            (rd (cdr xs) (+ i 1)
+                                                (cons (string-append (type->c (car xs)) " _a" (show i)) acc)))))
+                         (rest-args ($loop ra ((xs rest-pts) (i 0) (acc ()))
+                                      ($if (null? xs) (reverse acc)
+                                           (ra (cdr xs) (+ i 1)
+                                               (cons (string-append "_a" (show i)) acc)))))
+                         (all-decls (cons p0-decl rest-decls))
+                         (all-args (cons p0-cast rest-args)))
+                   (string-append
+                     "static " (type->c ret-t) " " thunk-nm "(" (string-join ", " all-decls) ") {\n"
+                     ($if (void-type? ret-t)
+                          (string-append "  os_fn_" impl-cnm "(" (string-join ", " all-args) ");\n")
+                          (string-append "  return os_fn_" impl-cnm "(" (string-join ", " all-args) ");\n"))
+                     "}\n")))
+               ms))
+        ;; Drop thunk
+        "static void " drop-thunk-nm "(void *_raw) {\n"
+        "  " conc-c " *_p = (" conc-c " *)_raw;\n"
+        "  " box-drop-fn "(&_p);\n"
+        "}\n"
+        ;; Static const vtable instance
+        "static const " vcnm " " vtsym " = {\n"
+        (string-join ""
+          (map ($lambda (m)
+                 ($let* ((mnm (mangle-sym (car m)))
+                         (thunk-nm (string-append "os_thunk_" (mangle-sym tsym) "_" (mangle-sym (string->sym (type->string conc-t))) "_" mnm)))
+                   (string-append "  ." mnm " = " thunk-nm ",\n")))
+               ms))
+        "  .drop = " drop-thunk-nm "\n"
+        "};\n\n")))
+
   ;; Emit deterministic RAII drop function for any non-Copy type
   ($define! (emit-drop-fn t)
     ($let ((dfn (drop-fn-name t))
            (ct  (type->c t)))
       ($cond
+        ((box-dyn? t)
+         (string-append
+           "static void " dfn "(" ct " *p) {\n"
+           "  if (p->data) {\n"
+           "    p->vtable->drop(p->data);\n"
+           "    p->data = NULL;\n"
+           "  }\n"
+           "}\n\n"))
+
         ((box-type? t)
          ($let ((et (box-elem t)))
            (string-append
@@ -172,18 +270,15 @@
     ($let ((tag (car ir))
            (ty  (cadr ir)))
       ($cond
-        ((= tag 'lit-int)  (string-append "((" (type->c ty) ")" (show (caddr ir)) ")"))
-        ((= tag 'lit-flt)  (string-append "((" (type->c ty) ")" (show (caddr ir)) ")"))
-        ((= tag 'lit-bool) ($if (caddr ir) "true" "false"))
-        ((= tag 'lit-str)  (escape-c-str (caddr ir)))
-        ((= tag 'lit-void) "((void)0)")
+        ((= tag 'lit-int)    (string-append "((" (type->c ty) ")" (show (caddr ir)) ")"))
+        ((= tag 'lit-flt)    (string-append "((" (type->c ty) ")" (show (caddr ir)) ")"))
+        ((= tag 'lit-bool)   ($if (caddr ir) "true" "false"))
+        ((= tag 'lit-str)    (escape-c-str (caddr ir)))
+        ((= tag 'lit-void)   "((void)0)")
         ((= tag 'live-boxes) "os_live_boxes")
 
-        ((= tag 'var)
-         (string-append "v_" (mangle-sym (caddr ir))))
-
-        ((= tag 'deref-ptr)
-         (string-append "(*(" (emit-expr (caddr ir)) "))"))
+        ((= tag 'var)        (string-append "v_" (mangle-sym (caddr ir))))
+        ((= tag 'deref-ptr)  (string-append "(*(" (emit-expr (caddr ir)) "))"))
 
         ((= tag 'addr-of)
          ($let ((inner (caddr ir)))
@@ -200,6 +295,25 @@
                  (is-ptr (car (cdr (cdr (cdr (cdr ir)))))))
            (string-append "(" (emit-expr base-ir) ($if is-ptr "->" ".") fnm ")")))
 
+        ((= tag 'pack-dyn)
+         ($let* ((tsym (caddr ir))
+                 (conc-t (car (cdr (cdr (cdr ir)))))
+                 (box-c (emit-expr (car (cdr (cdr (cdr (cdr ir)))))))
+                 (dcnm (dyn-cname tsym))
+                 (vtsym (vtable-sym-name tsym conc-t)))
+           (string-append "((" dcnm "){ .data = (void *)(" box-c "), .vtable = &" vtsym " })")))
+
+        ((= tag 'dyn-call)
+         ($let* ((msym (mangle-sym (car (cdr (cdr (cdr ir))))))
+                 (recv-ir (car (cdr (cdr (cdr (cdr ir))))))
+                 (is-ptr (car (cdr (cdr (cdr (cdr (cdr ir)))))))
+                 (rest-irs (car (cdr (cdr (cdr (cdr (cdr (cdr ir))))))))
+                 (tmp (fresh-tmp))
+                 (op-acc ($if is-ptr "->" "."))
+                 (all-args (cons (string-append tmp op-acc "data") (map emit-expr rest-irs))))
+           (string-append "({ " (type->c (cadr recv-ir)) " " tmp " = " (emit-expr recv-ir) "; "
+                          tmp op-acc "vtable->" msym "(" (string-join ", " all-args) "); })")))
+
         ((= tag 'box-new)
          ($let* ((et (box-elem ty))
                  (tmp (fresh-tmp)))
@@ -209,9 +323,7 @@
         ((= tag 'box-val)
          ($let ((b-c (emit-expr (caddr ir)))
                 (is-ptr (car (cdr (cdr (cdr ir))))))
-           ($if is-ptr
-                (string-append "(**(" b-c "))")
-                (string-append "(*(" b-c "))"))))
+           ($if is-ptr (string-append "(**(" b-c "))") (string-append "(*(" b-c "))"))))
 
         ((= tag 'box-set!)
          ($let ((b-c (emit-expr (caddr ir)))
@@ -502,14 +614,16 @@
       (ref-set! cg-tmp-id 0)
       (ref-set! cg-cur-loop-vars ())
       ($let* ((type-defs  (car checked))
-              (drop-types (cadr checked))
-              (fn-irs     (caddr checked))
-              (glob-irs   (car (cdr (cdr (cdr checked)))))
+              (dyn-traits (cadr checked))
+              (vtables    (caddr checked))
+              (drop-types (car (cdr (cdr (cdr checked)))))
+              (fn-irs     (car (cdr (cdr (cdr (cdr checked))))))
+              (glob-irs   (car (cdr (cdr (cdr (cdr (cdr checked)))))))
               (main-fn ($loop find-m ((fs fn-irs))
                          ($if (null? fs) false
                               ($if (= (car (car fs)) 'main) (car fs) (find-m (cdr fs)))))))
         (string-append
-          "/* Generated by Opus-Sys (Milestone 2) — Zero GC, Affine Ownership, Pure C11 */\n"
+          "/* Generated by Opus-Sys (Milestone 3) — Zero GC, Modules, Traits, 16B Dyn VTables */\n"
           "#include <stdint.h>\n"
           "#include <stddef.h>\n"
           "#include <stdbool.h>\n"
@@ -519,19 +633,23 @@
           "__attribute__((unused)) static int64_t os_live_boxes = 0;\n\n"
           "/* 1. Flat C-ABI Struct, Array & Enum Definitions */\n"
           (string-join "" (map emit-type-def type-defs))
-          "/* 2. Auto-Generated Deterministic RAII Drop Functions */\n"
+          "/* 2. Dynamic Trait VTable & 16B Fat Pointer Definitions */\n"
+          (string-join "" (map emit-dyn-trait-typedef dyn-traits))
+          "/* 3. Auto-Generated Deterministic RAII Drop Functions */\n"
           (string-join "" (map emit-drop-fn drop-types))
-          "/* 3. Global Variables */\n"
+          "/* 4. Global Variables */\n"
           (string-join ""
             (map ($lambda (g)
                    (string-append "static " (type->c (caddr g)) " v_" (cadr g) ";\n"))
                  glob-irs))
-          "\n/* 4. Function Prototypes */\n"
+          "\n/* 5. Function Prototypes */\n"
           (string-join ""
             (map ($lambda (f) (string-append (emit-fn-sig f) ";\n")) fn-irs))
-          "\n/* 5. Function Definitions */\n"
+          "\n/* 6. Static Const VTables & Thunks */\n"
+          (string-join "" (map ($lambda (vt) (emit-vtable-def vt dyn-traits)) vtables))
+          "/* 7. Function Definitions */\n"
           (string-join "" (map emit-fn-def fn-irs))
-          "/* 6. Native Entry Point */\n"
+          "/* 8. Native Entry Point */\n"
           "int main(void) {\n"
           (string-join ""
             (map ($lambda (g)

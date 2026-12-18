@@ -1,0 +1,96 @@
+;; sys/examples/m3_demo.opi — Opus-Sys Milestone 3 End-to-End Demo
+;;   - Marker trait Independent + explicit (ref x)/(mut x)
+;;   - Parameterized $module / $pub / $use (ML Functor generics!)
+;;   - $trait / $impl + zero-overhead static dispatch
+;;   - Object-safe (Box (dyn Trait)) 16B fat pointers + heterogeneous dispatch + vtable RAII drop
+
+$trait Display
+  $: display (fn ((ref Self)) void)
+
+$def! Point
+  $struct
+    x f64
+    y f64
+
+$def! Circle
+  $struct
+    radius f64
+
+$impl Display Point
+  $def! (display self)
+    print-str! "[Point]"
+    print-f64! (. self x)
+    print-f64! (. self y)
+
+$impl Display Circle
+  $def! (display self)
+    print-str! "[Circle r]"
+    print-f64! (. self radius)
+
+;; Parameterized module (ML Functor) with automatic per-instantiation $impl Display!
+$def! (MakeStack T)
+  $module
+    $pub
+      $def! Stack
+        $struct
+          data (array T 8)
+          len  usize
+
+      $: new (fn (T) Stack)
+      $def! (new zero)
+        Stack (array-fill T 8 zero) 0
+
+      $: push! (fn ((mut Stack) T) void)
+      $def! (push! s x)
+        array-set! (. s data) (. s len) x
+        set! (. s len) (+ (. s len) 1)
+
+      $: len (fn ((ref Stack)) usize)
+      $def! (len s)
+        . s len
+
+      $impl Display Stack
+        $def! (display self)
+          print-str! "[Stack len]"
+          print-usize! (. self len)
+
+;; Instantiate parameterized module for BOTH i64 and f64!
+$use is (MakeStack i64)
+$use fs (MakeStack f64)
+
+;; Polymorphic function accepting ANY (Box (dyn Display)) 16B fat pointer!
+$: show-any (fn ((ref (Box (dyn Display)))) void)
+$def! (show-any item)
+  Display/display item
+
+$: main (fn () i32)
+$def! (main)
+  print-str! "=== Opus-Sys Milestone 3 (Modules, Traits, 16B Dyn VTables) ==="
+  print-str! "sizeof((Box (dyn Display))) [expect 16]:"
+  print-usize! (sizeof (Box (dyn Display)))
+
+  ;; 1. Zero-overhead static trait dispatch on concrete Point & Parameterized Module Stacks
+  $let ((p (Point 3.0 4.0)) (s1 (is/new 0)) (s2 (fs/new 0.0)))
+    is/push! (mut s1) 10
+    is/push! (mut s1) 20
+    fs/push! (mut s2) 3.14
+    print-str! "--- Static Dispatch ---"
+    Display/display (ref p)
+    Display/display (ref s1)
+    Display/display (ref s2)
+
+  ;; 2. Dynamic dispatch via 16B (Box (dyn Display)) fat pointers + vtable RAII drop!
+  print-str! "--- Dynamic Dispatch (Box (dyn Display)) ---"
+  print-str! "live-boxes before dyn scope (expect 0):"
+  print-i64! (live-boxes)
+
+  $let ((d1 (into-dyn Display (box-new (Point 7.0 8.0)))) (d2 (into-dyn Display (box-new (Circle 5.0)))) (d3 (into-dyn Display (box-new (is/new 0)))))
+    print-str! "live-boxes with 3 heterogeneous dyn objects (expect 3):"
+    print-i64! (live-boxes)
+    show-any (ref d1)
+    show-any (ref d2)
+    show-any (ref d3)
+
+  print-str! "live-boxes after dyn scope vtable->drop (expect 0):"
+  print-i64! (live-boxes)
+  : 0 i32

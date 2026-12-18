@@ -1,12 +1,16 @@
-;; sys/check.op - Opus-Sys Comptime Evaluator + Bidirectional Type Checker
-;;                + Affine Ownership, Auto-Drop, & Second-Class Borrow Checker (Milestone 2)
+;; sys/check.op - Opus-Sys Milestone 3 Compiler Front-End
+;;   - Two-universe types + Independent marker trait + explicit (ref x)/(mut x)
+;;   - Parameterized $module / $pub / $use (ML Functor generics)
+;;   - $trait / $impl + zero-overhead static dispatch + object-safe (Box (dyn Trait)) 16B fat pointers
+;;   - Affine ownership + recursive RAII auto-drop + block-level borrow lock
 
 ($module
   ($import sys/types
     (prim-type? ct-type? struct-type? enum-type? fn-type?
-     ref-type? mut-type? ptr-type? array-type? box-type? borrow-type? strip-borrow
+     ref-type? mut-type? ptr-type? array-type? box-type? dyn-type? box-dyn?
+     borrow-type? strip-borrow dyn-trait-name independent?
      array-elem array-len array-cname box-elem make-array-type
-     is-copy? needs-drop? drop-fn-name
+     is-copy? needs-drop? drop-fn-name dyn-cname vtable-cname
      comptime-only-type? int-prim? float-prim? numeric-prim?
      comptime-int? comptime-float? int-fits?
      type-size type-align make-struct-type make-enum-type
@@ -14,7 +18,6 @@
      enum-name enum-cname enum-variants enum-find-variant
      type-eq? type-list-eq? type->string mangle-sym))
 
-  ;; Environment frame: (table . parent)
   ($define! (env-new parent) (cons (dict) parent))
   ($define! (env-def! e k v) (dict-set! (car e) k v))
 
@@ -28,26 +31,43 @@
               (dict-get (car e) k)
               (env-get (cdr e) k))))
 
-  ;; Global compiler state for current compilation unit
-  ($define! st-type-defs    (ref ()))      ;; struct/enum/array typedefs in emission order
-  ($define! st-type-cache   (ref (dict)))  ;; cache key string -> Type
-  ($define! st-type-id      (ref 0))
-  ($define! st-ct-fns       (ref (dict)))  ;; sym -> (params body env)
-  ($define! st-enum-ctors   (ref (dict)))  ;; variant-sym -> (enum-type . variant-info)
-  ($define! st-decl-syms    (ref ()))      ;; list of syms declared via $:
-  ($define! st-def-syms     (ref (dict)))  ;; sym -> true
-  ($define! st-cur-loop     (ref false))   ;; (loop-name param-types ret-type)
-  ($define! st-drop-types   (ref ()))      ;; list of non-Copy types needing drop fns
-  ($define! st-drop-seen    (ref (dict)))  ;; drop-fn-name -> true
-  ($define! st-own            (ref (dict)))  ;; var-sym -> (state . type), state = 'owned | 'moved
-  ($define! st-loop-locked    (ref (dict)))  ;; var-sym -> true (outer vars forbidden to move in $loop)
-  ($define! st-active-borrows (ref ()))      ;; list of (root-sym . 'ref|'mut) active in enclosing $with-* blocks
+  ;; Split "Prefix/Name" symbol into (Prefix . Name), or false if no '/'
+  ($define! (split-slash-sym s)
+    ($let ((parts (string-split "/" (sym->string s))))
+      ($if ($and (pair? parts) ($and (pair? (cdr parts)) (null? (cdr (cdr parts)))))
+           (cons (string->sym (car parts)) (string->sym (cadr parts)))
+           false)))
+
+  ;; Global compiler state
+  ($define! st-type-defs      (ref ()))
+  ($define! st-type-cache     (ref (dict)))
+  ($define! st-type-id        (ref 0))
+  ($define! st-ct-fns         (ref (dict)))  ;; sym -> (params body env) for type generators
+  ($define! st-mod-gens       (ref (dict)))  ;; sym -> (params pub-forms env) for $module generators
+  ($define! st-enum-ctors     (ref (dict)))  ;; variant-sym -> (enum-type . variant-info)
+  ($define! st-decl-syms      (ref ()))
+  ($define! st-def-syms       (ref (dict)))
+  ($define! st-cur-loop       (ref false))
+  ($define! st-drop-types     (ref ()))
+  ($define! st-drop-seen      (ref (dict)))
+  ($define! st-own            (ref (dict)))
+  ($define! st-loop-locked    (ref (dict)))
+  ($define! st-active-borrows (ref ()))
+  ($define! st-traits         (ref (dict)))  ;; trait-sym -> (method-sigs-ast impls-dict)
+  ($define! st-dyn-traits     (ref ()))      ;; list of (trait-sym method-sigs-resolved) for vtable typedefs
+  ($define! st-dyn-seen       (ref (dict)))  ;; trait-sym -> true
+  ($define! st-vtables        (ref ()))      ;; list of (trait-sym concrete-type impl-map)
+  ($define! st-vtable-seen    (ref (dict)))  ;; "Trait__Type" -> true
+  ($define! st-fn-irs         (ref ()))
+  ($define! st-glob-irs       (ref ()))
+  ($define! st-fn-cnames      (ref (dict)))  ;; sym -> mangled C fn name
 
   ($define! (check-reset!)
     (ref-set! st-type-defs ())
     (ref-set! st-type-cache (dict))
     (ref-set! st-type-id 0)
     (ref-set! st-ct-fns (dict))
+    (ref-set! st-mod-gens (dict))
     (ref-set! st-enum-ctors (dict))
     (ref-set! st-decl-syms ())
     (ref-set! st-def-syms (dict))
@@ -56,7 +76,23 @@
     (ref-set! st-drop-seen (dict))
     (ref-set! st-own (dict))
     (ref-set! st-loop-locked (dict))
-    (ref-set! st-active-borrows ()))
+    (ref-set! st-active-borrows ())
+    (ref-set! st-traits (dict))
+    (ref-set! st-dyn-traits ())
+    (ref-set! st-dyn-seen (dict))
+    (ref-set! st-vtables ())
+    (ref-set! st-vtable-seen (dict))
+    (ref-set! st-fn-irs ())
+    (ref-set! st-glob-irs ())
+    (ref-set! st-fn-cnames (dict)))
+
+  ($define! (dict-clone d)
+    ($let ((nd (dict)))
+      ($loop go ((ks (dict-keys d)))
+        ($when (pair? ks)
+          (dict-set! nd (car ks) (dict-get d (car ks)))
+          (go (cdr ks))))
+      nd))
 
   ($define! (check-not-borrowed! nm mode)
     ($loop go ((bs (deref st-active-borrows)))
@@ -75,20 +111,13 @@
               (true ()))))
         (go (cdr bs)))))
 
-  ($define! (dict-clone d)
-    ($let ((nd (dict)))
-      ($loop go ((ks (dict-keys d)))
-        ($when (pair? ks)
-          (dict-set! nd (car ks) (dict-get d (car ks)))
-          (go (cdr ks))))
-      nd))
-
   ($define! (register-drop-type! t)
     ($when (needs-drop? t)
       ($let ((dfn (drop-fn-name t)))
         ($unless (dict-has? (deref st-drop-seen) dfn)
           (dict-set! (deref st-drop-seen) dfn true)
           ($cond
+            ((box-dyn? t) ())
             ((box-type? t)
              (register-drop-type! (box-elem t)))
             ((array-type? t)
@@ -125,11 +154,12 @@
       (error! (string-append "PhaseError: comptime-only type '" (type->string t)
                              "' cannot escape into runtime (" ctx ")"))))
 
-  ($define! (assert-storable-type! ctx t)
+  ;; Marker trait Independent: required for $def!, $let, struct/enum/Box/array fields, and function returns
+  ($define! (assert-independent! ctx t)
     (assert-runtime-type! ctx t)
-    ($when (borrow-type? t)
-      (error! (string-append "BorrowError: second-class borrow '" (type->string t)
-                             "' cannot be stored or returned (" ctx ")"))))
+    ($unless (independent? t)
+      (error! (string-append "TraitError: type '" (type->string t)
+                             "' does not satisfy marker trait 'Independent' (" ctx ")"))))
 
   ;; Ownership state helpers
   ($define! (own-bind! nm ty)
@@ -171,16 +201,14 @@
          ir
          (list 'with-drops (cadr ir) ir drops)))
 
-  ;; Root variable extraction for Aliasing XOR Mutability check (pure place traversal, zero ref/mut AST hacks!)
   ($define! (place-root-var expr)
     ($cond
       ((sym? expr) expr)
-      (($and (pair? expr) ($or (= (car expr) '.) (= (car expr) 'array-get)))
+      (($and (pair? expr) ($or (= (car expr) 'ref) ($or (= (car expr) 'mut) ($or (= (car expr) '.) (= (car expr) 'array-get)))))
        (place-root-var (cadr expr)))
       (true false)))
 
-  ;; Signature-driven Aliasing XOR Mutability check across all arguments in a call
-  ($define! (check-call-borrows! fn-label args ptypes tenv)
+  ($define! (check-call-borrows! fn-label args ptypes)
     ($let ((entries
             ($loop collect ((as args) (ps ptypes) (acc ()))
               ($if (null? as)
@@ -217,7 +245,6 @@
                 (inner (cdr ys)))))
           (outer (cdr xs))))))
 
-  ;; Initial compile-time value environment
   ($define! (make-init-ct-env)
     ($let ((e (env-new ())))
       ($loop add-prims ((ps '(void never bool i8 u8 i16 u16 i32 u32 i64 u64 isize usize f32 f64 str)))
@@ -229,6 +256,65 @@
           (env-def! e (car cs) (list 'ct (car cs)))
           (add-cts (cdr cs))))
       e))
+
+  ;; Check whether an AST type expression mentions 'Self
+  ($define! (expr-has-self? e)
+    ($cond
+      ((sym? e) (= e 'Self))
+      ((pair? e) ($or (expr-has-self? (car e)) (expr-has-self? (cdr e))))
+      (true false)))
+
+  ;; Object-safety check for (dyn Trait):
+  ;; Every method must take (ref Self) or (mut Self) as param 0, and Self must not appear in rest params or return type.
+  ($define! (verify-object-safe! trait-sym ct-env)
+    ($unless (dict-has? (deref st-traits) trait-sym)
+      (error! (string-append "TraitError: unknown trait '" (sym->string trait-sym) "'")))
+    ($let* ((tinfo (dict-get (deref st-traits) trait-sym))
+            (msigs (car tinfo))
+            (resolved-ms
+              (map ($lambda (ms)
+                     ($let* ((mname (car ms))
+                             (raw-fn (cadr ms))
+                             (raw-ps (cadr raw-fn))
+                             (raw-ret (caddr raw-fn)))
+                       ($when (null? raw-ps)
+                         (error! (string-append "TraitError: trait '" (sym->string trait-sym)
+                                                "' is not object-safe: method '" (sym->string mname)
+                                                "' has no receiver")))
+                       ($let ((p0 (car raw-ps))
+                              (rest-ps (cdr raw-ps)))
+                         ($unless ($and (pair? p0) ($and ($or (= (car p0) 'ref) (= (car p0) 'mut)) (= (cadr p0) 'Self)))
+                           (error! (string-append "TraitError: trait '" (sym->string trait-sym)
+                                                  "' is not object-safe: method '" (sym->string mname)
+                                                  "' receiver must be (ref Self) or (mut Self)")))
+                         ($when (any? expr-has-self? rest-ps)
+                           (error! (string-append "TraitError: trait '" (sym->string trait-sym)
+                                                  "' is not object-safe: method '" (sym->string mname)
+                                                  "' uses Self in non-receiver parameter")))
+                         ($when (expr-has-self? raw-ret)
+                           (error! (string-append "TraitError: trait '" (sym->string trait-sym)
+                                                  "' is not object-safe: method '" (sym->string mname)
+                                                  "' returns Self")))
+                         (list mname (car p0)
+                               (map ($lambda (p) (eval-type-expr ct-env p false)) rest-ps)
+                               (eval-type-expr ct-env raw-ret false)))))
+                   msigs)))
+      ($unless (dict-has? (deref st-dyn-seen) trait-sym)
+        (dict-set! (deref st-dyn-seen) trait-sym true)
+        (ref-set! st-dyn-traits (cons (list trait-sym resolved-ms) (deref st-dyn-traits))))))
+
+  ;; Ensure vtable for (Trait, ConcreteType) is registered
+  ($define! (ensure-vtable! trait-sym conc-t)
+    ($let* ((tinfo (dict-get (deref st-traits) trait-sym))
+            (impls (cadr tinfo))
+            (tkey (type->string conc-t)))
+      ($unless (dict-has? impls tkey)
+        (error! (string-append "TraitError: type '" tkey "' does not implement trait '" (sym->string trait-sym) "'")))
+      ($let ((vt-key (string-append (sym->string trait-sym) "__" tkey)))
+        ($unless (dict-has? (deref st-vtable-seen) vt-key)
+          (dict-set! (deref st-vtable-seen) vt-key true)
+          (register-drop-type! (list 'box conc-t))
+          (ref-set! st-vtables (cons (list trait-sym conc-t (dict-get impls tkey)) (deref st-vtables)))))))
 
   ;; Evaluate a compile-time Type expression
   ($define! (eval-type-expr ct-env expr hint-name)
@@ -244,26 +330,33 @@
          ($cond
            ((= hd '*)
             ($let ((inner (eval-type-expr ct-env (car args) false)))
-              (assert-storable-type! "pointer target" inner)
+              (assert-independent! "pointer target" inner)
               (list 'ptr inner)))
+           ((= hd 'dyn)
+            ($let ((tsym (car args)))
+              (verify-object-safe! tsym ct-env)
+              (list 'dyn tsym)))
            ((= hd 'Box)
             ($let ((inner (eval-type-expr ct-env (car args) false)))
-              (assert-storable-type! "Box target" inner)
+              ($unless (dyn-type? inner)
+                (assert-independent! "Box target" inner))
               ($let ((bt (list 'box inner)))
                 (register-drop-type! bt)
                 bt)))
            ((= hd 'ref)
             ($let ((inner (eval-type-expr ct-env (car args) false)))
-              (assert-storable-type! "ref borrow" inner)
+              ($unless (dyn-type? inner)
+                (assert-independent! "ref borrow" inner))
               (list 'ref inner)))
            ((= hd 'mut)
             ($let ((inner (eval-type-expr ct-env (car args) false)))
-              (assert-storable-type! "mut borrow" inner)
+              ($unless (dyn-type? inner)
+                (assert-independent! "mut borrow" inner))
               (list 'mut inner)))
            ((= hd 'array)
             ($let* ((elem-t (eval-type-expr ct-env (car args) false))
                     (n (cadr args)))
-              (assert-storable-type! "array element" elem-t)
+              (assert-independent! "array element" elem-t)
               ($unless ($and (int? n) (>= n 0))
                 (error! (string-append "TypeError: array length must be a non-negative ComptimeInt, got " (show n))))
               ($let* ((at (make-array-type elem-t n))
@@ -278,7 +371,7 @@
                     (raw-ret (cadr args))
                     (ps (map ($lambda (p) (eval-type-expr ct-env p false)) raw-ps))
                     (rt (eval-type-expr ct-env raw-ret false)))
-              (assert-storable-type! "function return type" rt)
+              (assert-independent! "function return type" rt)
               (list 'fn ps rt ())))
            ((= hd '$struct)
             ($let* ((nm ($if hint-name hint-name
@@ -287,7 +380,7 @@
                     (fields (map ($lambda (f)
                                    ($let* ((fnm (car f))
                                            (fty (eval-type-expr ct-env (cadr f) false)))
-                                     (assert-storable-type!
+                                     (assert-independent!
                                        (string-append "struct field " (sym->string nm) "." (sym->string fnm))
                                        fty)
                                      (list fnm fty)))
@@ -304,7 +397,7 @@
                                           ($let* ((vnm (car v))
                                                   (fts (map ($lambda (ft)
                                                               ($let ((t (eval-type-expr ct-env ft false)))
-                                                                (assert-storable-type!
+                                                                (assert-independent!
                                                                   (string-append "enum variant " (sym->string vnm))
                                                                   t)
                                                                 t))
@@ -313,7 +406,6 @@
                                    args))
                     (et (make-enum-type nm cnm variants)))
               (register-type-def! et)))
-           ;; Comptime type generator call: e.g. (Pair i64 f64)
            (($and (sym? hd) (dict-has? (deref st-ct-fns) hd))
             ($let* ((ginfo (dict-get (deref st-ct-fns) hd))
                     (gparams (car ginfo))
@@ -350,6 +442,12 @@
     ($let ((nt (ir-type node)))
       ($cond
         ((type-eq? nt target) node)
+        ;; Implicit coercion: (Box ConcreteT) -> (Box (dyn Trait))!
+        (($and (box-dyn? target) ($and (box-type? nt) (not (box-dyn? nt))))
+         ($let ((tsym (dyn-trait-name (box-elem target)))
+                (conc-t (box-elem nt)))
+           (ensure-vtable! tsym conc-t)
+           (list 'pack-dyn target tsym conc-t node)))
         (($and (= (car node) 'lit-int) (int-prim? target))
          ($let ((n (caddr node)))
            ($if (int-fits? n target)
@@ -380,7 +478,6 @@
   ($define! (bin-cmp-op? s)
     ($or (= s '=) ($or (= s '!=) ($or (= s '<) ($or (= s '<=) ($or (= s '>) (= s '>=)))))))
 
-  ;; Infer a PLACE expression without moving the root variable (used by ref/mut/field/array-get/box-val/set!)
   ($define! (infer-place tenv ct-env expr)
     ($cond
       ((sym? expr)
@@ -395,7 +492,6 @@
          (infer-field-chain tenv ct-env base-ir (cdr (cdr expr)))))
       (true (infer-expr tenv ct-env expr))))
 
-  ;; Resolve field chain (. base f1 f2 ...), auto-dereferencing ref/mut and Box!
   ($define! (infer-field-chain tenv ct-env base-ir fields)
     ($if (null? fields)
          base-ir
@@ -404,7 +500,6 @@
                  (inner ($cond ((borrow-type? bt) (strip-borrow bt))
                                ((box-type? bt)    (box-elem bt))
                                (true bt)))
-                 ;; Handle (ref (Box Struct)) -> double deref? Unwrap box inside borrow!
                  (st ($if (box-type? inner) (box-elem inner) inner))
                  (eff-base ($if ($and (borrow-type? bt) (box-type? inner))
                                 (list 'deref-ptr inner base-ir)
@@ -422,7 +517,8 @@
                                 (list 'field ft eff-base fnm eff-ptr)
                                 (cdr fields))))))
 
-  ;; Join two ownership snapshots after $if branches
+  ($define! (own-snapshot) (dict-clone (deref st-own)))
+
   ($define! (join-if-ownership before after-t after-e t-ir e-ir)
     ($let ((joined (dict-clone before))
            (t-drops (ref ()))
@@ -455,43 +551,6 @@
   ;; Bidirectional CHECK
   ($define! (check-expr tenv ct-env expr expected)
     ($cond
-      ;; Signature-driven second-class ref borrow: no (ref ...) expression keyword needed!
-      ((ref-type? expected)
-       ($let* ((t-ir (infer-place tenv ct-env expr))
-               (tt (ir-type t-ir))
-               (want (cadr expected)))
-         ($cond
-           ((borrow-type? tt)
-            ($if (type-eq? (strip-borrow tt) want)
-                 (list 'var expected (caddr t-ir) true)
-                 (error! (string-append "TypeError: expected '" (type->string expected)
-                                        "', got '" (type->string tt) "'"))))
-           ((type-eq? tt want)
-            (list 'addr-of expected t-ir))
-           (true
-            (error! (string-append "TypeError: expected '" (type->string expected)
-                                   "', got '" (type->string tt) "'"))))))
-
-      ;; Signature-driven second-class mut borrow: no (mut ...) expression keyword needed!
-      ((mut-type? expected)
-       ($let* ((t-ir (infer-place tenv ct-env expr))
-               (tt (ir-type t-ir))
-               (want (cadr expected)))
-         ($cond
-           ((ref-type? tt)
-            (error! (string-append "BorrowError: cannot pass immutable '" (type->string tt)
-                                   "' as '" (type->string expected) "'")))
-           ((mut-type? tt)
-            ($if (type-eq? (strip-borrow tt) want)
-                 t-ir
-                 (error! (string-append "TypeError: expected '" (type->string expected)
-                                        "', got '" (type->string tt) "'"))))
-           ((type-eq? tt want)
-            (list 'addr-mut expected t-ir))
-           (true
-            (error! (string-append "TypeError: expected '" (type->string expected)
-                                   "', got '" (type->string tt) "'"))))))
-
       ((int? expr)
        ($if (int-prim? expected)
             ($if (int-fits? expr expected)
@@ -546,8 +605,6 @@
        ($let ((ir (infer-expr tenv ct-env expr)))
          (coerce-ir ir expected)))))
 
-  ($define! (own-snapshot) (dict-clone (deref st-own)))
-
   ($define! (check-seq tenv ct-env exprs expected acc)
     ($cond
       ((null? exprs)
@@ -578,7 +635,7 @@
                                                   (rt (default-runtime-type (ir-type raw))))
                                             (coerce-ir raw rt))))
                              (vt (ir-type rhs-ir)))
-                       (assert-storable-type! (string-append "local variable '" (sym->string nm) "'") vt)
+                       (assert-independent! (string-append "local variable '" (sym->string nm) "'") vt)
                        (env-def! sub nm vt)
                        (own-bind! nm vt)
                        (ref-set! scope-vars (cons nm (deref scope-vars)))
@@ -589,7 +646,6 @@
                 (drops (own-pop-scope! (reverse (deref scope-vars)))))
           (list 'let (ir-type b-ir) b-irs (wrap-drops b-ir drops))))))
 
-  ;; CPS scoped element borrow: ($with-ref (elem (array-at arr i)) body...) / ($with-mut ...)
   ($define! (check-with-elem tenv ct-env is-mut? spec body-exprs expected)
     ($let* ((elem-nm (car spec))
             (at-expr (cadr spec))
@@ -695,7 +751,6 @@
   ($define! (check-loop tenv ct-env loop-name bindings body-exprs expected)
     ($let ((sub (env-new tenv))
            (prev-locked (dict-clone (deref st-loop-locked))))
-      ;; Lock all currently owned outer variables so they cannot be moved inside $loop
       ($loop lock-outer ((ks (dict-keys (deref st-own))))
         ($when (pair? ks)
           ($when (= (car (dict-get (deref st-own) (car ks))) 'owned)
@@ -711,7 +766,7 @@
                              (raw (infer-expr sub ct-env rhs))
                              (vt (default-runtime-type (ir-type raw)))
                              (rhs-ir (coerce-ir raw vt)))
-                       (assert-storable-type! (string-append "$loop var '" (sym->string nm) "'") vt)
+                       (assert-independent! (string-append "$loop var '" (sym->string nm) "'") vt)
                        (env-def! sub nm vt)
                        (go (cdr bs) (cons (list nm vt rhs-ir) acc)))))))
         ($let ((prev-loop (deref st-cur-loop))
@@ -723,6 +778,72 @@
             (ref-set! st-cur-loop prev-loop)
             (ref-set! st-loop-locked prev-locked)
             (list 'loop (ir-type b-ir) loop-name b-irs b-ir))))))
+
+  ;; Trait method dispatch: (Trait/method recv args...)
+  ;; - Concrete receiver -> zero-overhead static direct call!
+  ;; - (Box (dyn Trait)) receiver -> 16B fat-pointer vtable dynamic dispatch!
+  ($define! (check-trait-call tenv ct-env trait-sym method-sym args)
+    ($let* ((tinfo (dict-get (deref st-traits) trait-sym))
+            (impls (cadr tinfo))
+            (recv-expr (car args))
+            (rest-args (cdr args))
+            (recv-ir (infer-expr tenv ct-env recv-expr))
+            (rt-raw (ir-type recv-ir))
+            (recv-inner (strip-borrow rt-raw)))
+      ($cond
+        ;; Dynamic dispatch on (ref (Box (dyn Trait))) or (mut (Box (dyn Trait))) or (Box (dyn Trait))
+        ((box-dyn? recv-inner)
+         ($let* ((dyn-t (dyn-trait-name (box-elem recv-inner)))
+                 (dyn-info ($loop fd ((ds (deref st-dyn-traits)))
+                             ($if (null? ds) false
+                                  ($if (= (car (car ds)) trait-sym) (cadr (car ds)) (fd (cdr ds)))))))
+           ($unless (= dyn-t trait-sym)
+             (error! (string-append "TraitError: expected (dyn " (sym->string trait-sym)
+                                    "), got '" (type->string rt-raw) "'")))
+           ($let ((minfo ($loop fm ((ms dyn-info))
+                           ($if (null? ms) false
+                                ($if (= (car (car ms)) method-sym) (car ms) (fm (cdr ms)))))))
+             ($unless minfo
+               (error! (string-append "TraitError: trait '" (sym->string trait-sym)
+                                      "' has no method '" (sym->string method-sym) "'")))
+             ($let ((req-mode (cadr minfo))
+                    (rest-pts (caddr minfo))
+                    (ret-t (car (cdr (cdr (cdr minfo))))))
+               ($when ($and (= req-mode 'mut) (ref-type? rt-raw))
+                 (error! (string-append "BorrowError: method '" (sym->string trait-sym) "/" (sym->string method-sym)
+                                        "' requires (mut Self), got immutable ref")))
+               ($when (!= (length rest-args) (length rest-pts))
+                 (error! (string-append "TypeError: method '" (sym->string method-sym) "' arity mismatch")))
+               ($let ((r-irs ($loop chk-r ((as rest-args) (ps rest-pts) (acc ()))
+                               ($if (null? as) (reverse acc)
+                                    (chk-r (cdr as) (cdr ps) (cons (check-expr tenv ct-env (car as) (car ps)) acc))))))
+                 (list 'dyn-call ret-t trait-sym method-sym recv-ir (borrow-type? rt-raw) r-irs))))))
+
+        ;; Static dispatch on concrete type T!
+        (true
+         ($let* ((conc-t ($if (box-type? recv-inner) (box-elem recv-inner) recv-inner))
+                 (tkey (type->string conc-t)))
+           ($unless (dict-has? impls tkey)
+             (error! (string-append "TraitError: type '" tkey
+                                    "' does not implement trait '" (sym->string trait-sym) "'")))
+           ($let ((mmap (dict-get impls tkey)))
+             ($unless (dict-has? mmap method-sym)
+               (error! (string-append "TraitError: trait '" (sym->string trait-sym)
+                                      "' has no method '" (sym->string method-sym) "'")))
+             ($let* ((mentry (dict-get mmap method-sym))
+                     (impl-cnm (car mentry))
+                     (ft (cdr mentry))
+                     (ptypes (cadr ft))
+                     (ret-t (caddr ft)))
+               ($when (!= (length args) (length ptypes))
+                 (error! (string-append "TypeError: trait method '" (sym->string trait-sym) "/" (sym->string method-sym)
+                                        "' expects " (show (length ptypes)) " args, got " (show (length args)))))
+               (check-call-borrows! (string-append (sym->string trait-sym) "/" (sym->string method-sym)) args ptypes)
+               ($let ((a0 (coerce-ir recv-ir (car ptypes)))
+                      (r-irs ($loop chk-r ((as rest-args) (ps (cdr ptypes)) (acc ()))
+                               ($if (null? as) (reverse acc)
+                                    (chk-r (cdr as) (cdr ps) (cons (check-expr tenv ct-env (car as) (car ps)) acc))))))
+                 (list 'call ret-t impl-cnm (cons a0 r-irs))))))))))
 
   ;; Bidirectional INFER
   ($define! (infer-expr tenv ct-env expr)
@@ -741,7 +862,6 @@
           ($let ((vt (env-get tenv expr)))
             ($if vt
                  ($begin
-                   ;; Value use: check alive; if non-Copy, MOVE!
                    ($if (needs-drop? vt)
                         (own-move! expr)
                         (own-check-alive! expr))
@@ -756,7 +876,36 @@
        ($let ((hd (car expr))
               (args (cdr expr)))
          ($cond
-           ;; Field access: (. p x) or (. p pos x)
+           ;; Built-in second-class borrow operators (ref place) / (mut place):
+           ;; Produce non-Independent (ref T)/(mut T), so they can ONLY flow into borrow parameters!
+           ((= hd 'ref)
+            ($let* ((target (car args))
+                    (t-ir (infer-place tenv ct-env target))
+                    (tt (ir-type t-ir)))
+              ($if (borrow-type? tt)
+                   (list 'var (list 'ref (strip-borrow tt)) (caddr t-ir) true)
+                   (list 'addr-of (list 'ref tt) t-ir))))
+
+           ((= hd 'mut)
+            ($let* ((target (car args))
+                    (t-ir (infer-place tenv ct-env target))
+                    (tt (ir-type t-ir)))
+              ($cond
+                ((mut-type? tt) t-ir)
+                ((ref-type? tt)
+                 (error! "BorrowError: cannot take (mut ...) of an immutable (ref ...)"))
+                (true (list 'addr-mut (list 'mut tt) t-ir)))))
+
+           ;; Explicit dyn packing: (into-dyn Trait box-expr)
+           ((= hd 'into-dyn)
+            ($let* ((tsym (car args))
+                    (dyn-t (eval-type-expr ct-env (list 'dyn tsym) false))
+                    (target (list 'box dyn-t))
+                    (b-ir (infer-expr tenv ct-env (cadr args))))
+              (register-drop-type! target)
+              (coerce-ir b-ir target)))
+
+           ;; Field access
            ((= hd '.)
             ($let ((base-ir (infer-place tenv ct-env (car args))))
               (infer-field-chain tenv ct-env base-ir (cdr args))))
@@ -771,12 +920,12 @@
             ($let ((t (eval-type-expr ct-env (cadr args) false)))
               (check-expr tenv ct-env (car args) t)))
 
-           ;; Heap Box allocation & access (zero-GC malloc/free with affine ownership!)
+           ;; Heap Box allocation & access
            ((= hd 'box-new)
             ($let* ((raw (infer-expr tenv ct-env (car args)))
                     (vt (default-runtime-type (ir-type raw)))
                     (v-ir (coerce-ir raw vt)))
-              (assert-storable-type! "box-new" vt)
+              (assert-independent! "box-new" vt)
               ($let ((bt (list 'box vt)))
                 (register-drop-type! bt)
                 (list 'box-new bt v-ir))))
@@ -805,7 +954,6 @@
               ($let ((v-ir (check-expr tenv ct-env (cadr args) (box-elem bt))))
                 (list 'box-set! '(prim void) b-ir is-ptr v-ir))))
 
-           ;; Explicit early drop: (drop! x)
            ((= hd 'drop!)
             ($let* ((v-ir (infer-expr tenv ct-env (car args)))
                     (vt (ir-type v-ir)))
@@ -813,7 +961,7 @@
                    (list 'drop-val '(prim void) vt v-ir)
                    '(lit-void (prim void)))))
 
-           ;; Stack arrays: (array-fill T N val), (array-get arr i), (array-set! arr i val), (array-len arr)
+           ;; Stack arrays
            ((= hd 'array-fill)
             ($let* ((et (eval-type-expr ct-env (car args) false))
                     (n (cadr args))
@@ -856,7 +1004,6 @@
                 (error! (string-append "TypeError: array-len expects (array T N), got '" (type->string (ir-type a-ir)) "'")))
               (list 'lit-int '(prim usize) (array-len at))))
 
-           ;; Assignment: (set! lhs rhs)
            ((= hd 'set!)
             ($let* ((lhs-ir (infer-place tenv ct-env (car args)))
                     (lt (ir-type lhs-ir))
@@ -866,11 +1013,11 @@
               (list 'set! '(prim void) lhs-ir rhs-ir)))
 
            ;; Control flow
-           ((= hd '$begin)   (infer-seq tenv ct-env args ()))
-           ((= hd '$let)     (check-let tenv ct-env (car args) (cdr args) false))
-           ((= hd '$let*)    (check-let tenv ct-env (car args) (cdr args) false))
-           ((= hd '$match)   (check-match tenv ct-env (car args) (cdr args) false))
-           ((= hd '$loop)    (check-loop tenv ct-env (car args) (cadr args) (cdr (cdr args)) false))
+           ((= hd '$begin)    (infer-seq tenv ct-env args ()))
+           ((= hd '$let)      (check-let tenv ct-env (car args) (cdr args) false))
+           ((= hd '$let*)     (check-let tenv ct-env (car args) (cdr args) false))
+           ((= hd '$match)    (check-match tenv ct-env (car args) (cdr args) false))
+           ((= hd '$loop)     (check-loop tenv ct-env (car args) (cadr args) (cdr (cdr args)) false))
            ((= hd '$with-ref) (check-with-elem tenv ct-env false (car args) (cdr args) false))
            ((= hd '$with-mut) (check-with-elem tenv ct-env true  (car args) (cdr args) false))
 
@@ -894,7 +1041,6 @@
                                                        (coerce-ir t-ir rt) (coerce-ir e-ir rt))))
                   (list 'if rt c-ir (car joined-irs) (cadr joined-irs))))))
 
-           ;; Unary ops
            ((= hd 'neg)
             ($let* ((a-ir (infer-expr tenv ct-env (car args)))
                     (at (ir-type a-ir)))
@@ -908,7 +1054,6 @@
             ($let ((a-ir (check-expr tenv ct-env (car args) '(prim f64))))
               (list 'unop '(prim f64) 'sqrt a-ir)))
 
-           ;; Builtin print helpers
            ((= hd 'print-i64!)
             (list 'print! '(prim void) 'i64 (check-expr tenv ct-env (car args) '(prim i64))))
            ((= hd 'print-usize!)
@@ -922,7 +1067,6 @@
            ((= hd 'live-boxes)
             '(live-boxes (prim i64)))
 
-           ;; Binary arithmetic
            (($and (sym? hd) (bin-arith-op? hd))
             ($let* ((a-ir (infer-expr tenv ct-env (car args)))
                     (b-ir (infer-expr tenv ct-env (cadr args)))
@@ -937,7 +1081,6 @@
                                          "' expects numeric type, got '" (type->string rt) "'")))
                 (list 'binop rt hd (coerce-ir a-ir rt) (coerce-ir b-ir rt)))))
 
-           ;; Binary comparisons
            (($and (sym? hd) (bin-cmp-op? hd))
             ($let* ((a-ir (infer-expr tenv ct-env (car args)))
                     (b-ir (infer-expr tenv ct-env (cadr args)))
@@ -954,7 +1097,6 @@
                   (check-expr tenv ct-env (car args) '(prim bool))
                   (check-expr tenv ct-env (cadr args) '(prim bool))))
 
-           ;; Tail-recursive $loop call
            (($and (sym? hd) ($and (deref st-cur-loop) (= hd (car (deref st-cur-loop)))))
             ($let* ((linfo (deref st-cur-loop))
                     (ptypes (cadr linfo))
@@ -964,8 +1106,7 @@
                                        "' expects " (show (length ptypes)) " args, got " (show (length args)))))
               ($let ((arg-irs
                       ($loop chk-a ((as args) (ps ptypes) (acc ()))
-                        ($if (null? as)
-                             (reverse acc)
+                        ($if (null? as) (reverse acc)
                              (chk-a (cdr as) (cdr ps)
                                     (cons (check-expr tenv ct-env (car as) (car ps)) acc))))))
                 (list 'recur ($if lret lret '(prim never)) arg-irs))))
@@ -992,13 +1133,17 @@
                                        "' expects " (show (length ftypes)) " args, got " (show (length args)))))
               ($let ((p-irs
                       ($loop chk-p ((as args) (fs ftypes) (acc ()))
-                        ($if (null? as)
-                             (reverse acc)
+                        ($if (null? as) (reverse acc)
                              (chk-p (cdr as) (cdr fs)
                                     (cons (check-expr tenv ct-env (car as) (car fs)) acc))))))
                 (list 'enum-init et hd tag-idx p-irs))))
 
-           ;; Function call with Aliasing XOR Mutability borrow exclusivity check!
+           ;; Trait method call: (Trait/method recv args...)
+           (($and (sym? hd) ($and (split-slash-sym hd) (dict-has? (deref st-traits) (car (split-slash-sym hd)))))
+            ($let ((sp (split-slash-sym hd)))
+              (check-trait-call tenv ct-env (car sp) (cdr sp) args)))
+
+           ;; Regular function call
            ((sym? hd)
             ($let ((ft (env-get tenv hd)))
               ($unless ft
@@ -1011,14 +1156,16 @@
                 ($when (!= (length args) (length ptypes))
                   (error! (string-append "TypeError: function '" (sym->string hd)
                                          "' expects " (show (length ptypes)) " args, got " (show (length args)))))
-                (check-call-borrows! (sym->string hd) args ptypes tenv)
-                ($let ((arg-irs
-                        ($loop chk-as ((as args) (ps ptypes) (acc ()))
-                          ($if (null? as)
-                               (reverse acc)
-                               (chk-as (cdr as) (cdr ps)
-                                       (cons (check-expr tenv ct-env (car as) (car ps)) acc))))))
-                  (list 'call ret-t (mangle-sym hd) arg-irs)))))
+                (check-call-borrows! (sym->string hd) args ptypes)
+                ($let* ((arg-irs
+                          ($loop chk-as ((as args) (ps ptypes) (acc ()))
+                            ($if (null? as) (reverse acc)
+                                 (chk-as (cdr as) (cdr ps)
+                                         (cons (check-expr tenv ct-env (car as) (car ps)) acc)))))
+                        (cnm ($if (dict-has? (deref st-fn-cnames) hd)
+                                  (dict-get (deref st-fn-cnames) hd)
+                                  (mangle-sym hd))))
+                  (list 'call ret-t cnm arg-irs)))))
 
            (true (error! (string-append "TypeError: unsupported expression " (show expr)))))))
       (true (error! (string-append "TypeError: unsupported expression " (show expr))))))
@@ -1030,11 +1177,158 @@
                                "' expects " (show (length fields)) " fields, got " (show (length args)))))
       ($let ((f-irs
               ($loop chk-fs ((as args) (fs fields) (acc ()))
-                ($if (null? as)
-                     (reverse acc)
+                ($if (null? as) (reverse acc)
                      (chk-fs (cdr as) (cdr fs)
                              (cons (check-expr tenv ct-env (car as) (cadr (car fs))) acc))))))
         (list 'struct-init st f-irs))))
+
+  ;; Check a single runtime function definition and emit its IR into st-fn-irs
+  ($define! (check-fn-def! fnm cnm pnames ft rest tenv ct-env)
+    ($let ((ptypes (cadr ft))
+           (ret-t (caddr ft)))
+      ($when (!= (length pnames) (length ptypes))
+        (error! (string-append "TypeError: function '" (sym->string fnm)
+                               "' signature expects " (show (length ptypes))
+                               " params, got " (show (length pnames)))))
+      (assert-independent! (string-append "return type of '" (sym->string fnm) "'") ret-t)
+      (ref-set! st-own (dict))
+      (ref-set! st-loop-locked (dict))
+      (ref-set! st-active-borrows ())
+      ($let ((benv (env-new tenv)))
+        ($loop bind-ps ((ps pnames) (ts ptypes))
+          ($when (pair? ps)
+            (assert-runtime-type! (string-append "param '" (sym->string (car ps)) "'") (car ts))
+            (env-def! benv (car ps) (car ts))
+            (own-bind! (car ps) (car ts))
+            (bind-ps (cdr ps) (cdr ts))))
+        ($let* ((body-ir (check-seq benv ct-env rest ret-t ()))
+                (drops (own-pop-scope! pnames))
+                (full-body (wrap-drops body-ir drops)))
+          (ref-set! st-fn-irs
+                    (cons (list fnm cnm pnames ptypes ret-t full-body)
+                          (deref st-fn-irs)))))))
+
+  ;; Process ($impl Trait TargetType ($def! (m self ...) body...) ...)
+  ($define! (process-impl! trait-sym target-expr defs tenv ct-env)
+    ($unless (dict-has? (deref st-traits) trait-sym)
+      (error! (string-append "TraitError: unknown trait '" (sym->string trait-sym) "'")))
+    ($let* ((tinfo (dict-get (deref st-traits) trait-sym))
+            (msigs (car tinfo))
+            (impls (cadr tinfo))
+            (conc-t (eval-type-expr ct-env target-expr false))
+            (tkey (type->string conc-t)))
+      (assert-independent! (string-append "$impl " (sym->string trait-sym) " target") conc-t)
+      ($when (dict-has? impls tkey)
+        (error! (string-append "TraitError: duplicate $impl of '" (sym->string trait-sym)
+                               "' for '" tkey "'")))
+      ;; Substitute Self -> conc-t in a child ct-env
+      ($let ((impl-ct (env-new ct-env))
+             (expected-map (dict))
+             (method-map (dict)))
+        (env-def! impl-ct 'Self conc-t)
+        ($loop build-exp ((ms msigs))
+          ($when (pair? ms)
+            ($let* ((mname (car (car ms)))
+                    (raw-fn (cadr (car ms)))
+                    (ft (eval-type-expr impl-ct raw-fn false)))
+              (dict-set! expected-map mname ft))
+            (build-exp (cdr ms))))
+        ;; Type-check each $def! in the $impl body
+        ($loop chk-defs ((ds defs))
+          ($when (pair? ds)
+            ($let ((d (car ds)))
+              ($unless ($and (pair? d) ($and (= (car d) '$def!) (pair? (cadr d))))
+                (error! (string-append "TraitError: $impl body expects ($def! (method ...) ...), got " (show d))))
+              ($let* ((lhs (cadr d))
+                      (mname (car lhs))
+                      (pnames (cdr lhs))
+                      (body (cdr (cdr d))))
+                ($unless (dict-has? expected-map mname)
+                  (error! (string-append "TraitError: trait '" (sym->string trait-sym)
+                                         "' has no method '" (sym->string mname) "'")))
+                ($let* ((ft (dict-get expected-map mname))
+                        (cnm (string-append "impl_" (mangle-sym trait-sym) "_"
+                                            (mangle-sym (string->sym tkey)) "_" (mangle-sym mname))))
+                  (check-fn-def! mname cnm pnames ft body tenv impl-ct)
+                  (dict-set! method-map mname (cons cnm ft)))))
+            (chk-defs (cdr ds))))
+        ;; Verify completeness: every trait method must be implemented!
+        ($loop chk-comp ((ms msigs))
+          ($when (pair? ms)
+            ($let ((mname (car (car ms))))
+              ($unless (dict-has? method-map mname)
+                (error! (string-append "TraitError: incomplete $impl of '" (sym->string trait-sym)
+                                       "' for '" tkey "': missing method '" (sym->string mname) "'"))))
+            (chk-comp (cdr ms))))
+        (dict-set! impls tkey method-map))))
+
+  ;; Instantiate a parameterized $module via ($use prefix (MakeMod T1 ...)) or ($use prefix Mod)
+  ($define! (instantiate-module! prefix mod-expr outer-tenv outer-ct-env)
+    ($let* ((gnm ($if (sym? mod-expr) mod-expr (car mod-expr)))
+            (gargs ($if (sym? mod-expr) () (cdr mod-expr))))
+      ($unless (dict-has? (deref st-mod-gens) gnm)
+        (error! (string-append "TypeError: unknown module generator '" (sym->string gnm) "'")))
+      ($let* ((minfo (dict-get (deref st-mod-gens) gnm))
+              (mparams (car minfo))
+              (pub-forms (cadr minfo))
+              (m-def-ct (caddr minfo)))
+        ($when (!= (length mparams) (length gargs))
+          (error! (string-append "TypeError: module '" (sym->string gnm)
+                                 "' expects " (show (length mparams)) " type args, got " (show (length gargs)))))
+        ($let ((m-ct (env-new m-def-ct))
+               (m-tenv (env-new outer-tenv))
+               (m-local-fns (dict)))
+          ;; Bind type parameters
+          ($loop bind-mp ((ps mparams) (as gargs))
+            ($when (pair? ps)
+              (env-def! m-ct (car ps) (eval-type-expr outer-ct-env (car as) false))
+              (bind-mp (cdr ps) (cdr as))))
+          ;; Pass 1 inside module: types & $: signatures
+          ($loop mp1 ((fs pub-forms))
+            ($when (pair? fs)
+              ($let ((f (car fs)))
+                ($when (pair? f)
+                  ($let ((hd (car f)) (args (cdr f)))
+                    ($cond
+                      (($and (= hd '$def!) ($and (sym? (car args)) (is-type-def-rhs? (cadr args))))
+                       ($let* ((nm (car args))
+                               (qnm (string->sym (string-append (sym->string prefix) "/" (sym->string nm))))
+                               (ty (eval-type-expr m-ct (cadr args) qnm)))
+                         (env-def! m-ct nm ty)
+                         (env-def! outer-ct-env qnm ty)))
+                      ((= hd '$:)
+                       ($let* ((nm (car args))
+                               (qnm (string->sym (string-append (sym->string prefix) "/" (sym->string nm))))
+                               (ty (eval-type-expr m-ct (cadr args) false))
+                               (cnm (mangle-sym qnm)))
+                         (env-def! m-tenv nm ty)
+                         (env-def! outer-tenv qnm ty)
+                         (dict-set! m-local-fns nm cnm)
+                         (dict-set! (deref st-fn-cnames) nm cnm)
+                         (dict-set! (deref st-fn-cnames) qnm cnm)))
+                      (true ())))))
+              (mp1 (cdr fs))))
+          ;; Pass 2 inside module: $def! functions & $impl blocks!
+          ($loop mp2 ((fs pub-forms))
+            ($when (pair? fs)
+              ($let ((f (car fs)))
+                ($when (pair? f)
+                  ($let ((hd (car f)) (args (cdr f)))
+                    ($cond
+                      (($and (= hd '$def!) (pair? (car args)))
+                       ($let* ((lhs (car args))
+                               (fnm (car lhs))
+                               (pnames (cdr lhs))
+                               (rest (cdr args))
+                               (ft (env-get-local m-tenv fnm))
+                               (cnm (dict-get m-local-fns fnm)))
+                         ($unless ft
+                           (error! (string-append "TypeError: module function '" (sym->string fnm) "' requires $:")))
+                         (check-fn-def! fnm cnm pnames ft rest m-tenv m-ct)))
+                      ((= hd '$impl)
+                       (process-impl! (car args) (cadr args) (cdr (cdr args)) m-tenv m-ct))
+                      (true ())))))
+              (mp2 (cdr fs))))))))
 
   ($define! (flatten-top forms acc)
     ($if (null? forms)
@@ -1047,15 +1341,28 @@
   ($define! (is-type-def-rhs? rhs)
     ($and (pair? rhs) ($or (= (car rhs) '$struct) (= (car rhs) '$enum))))
 
+  ($define! (is-module-rhs? rhs)
+    ($and (pair? rhs) (= (car rhs) '$module)))
+
+  ($define! (extract-module-pub mod-expr)
+    ($let ((body (cdr mod-expr)))
+      ($loop go ((xs body) (acc ()))
+        ($if (null? xs)
+             (reverse acc)
+             ($let ((x (car xs)))
+               ($if ($and (pair? x) (= (car x) '$pub))
+                    (go (cdr xs) (append (reverse (cdr x)) acc))
+                    (go (cdr xs) (cons x acc))))))))
+
   ($pub
-    ;; Returns (type-defs drop-types fn-irs global-irs)
+    ;; Returns (type-defs dyn-traits vtables drop-types fn-irs global-irs)
     ($define! (check-program raw-forms)
       (check-reset!)
       ($let* ((forms (flatten-top raw-forms ()))
               (ct-env (make-init-ct-env))
               (tenv (env-new ())))
 
-        ;; Pass 1: Comptime type defs, comptime generators, and $: declarations
+        ;; Pass 1: Traits, Comptime type defs, type/module generators, $use, and $: declarations
         ($loop p1 ((fs forms))
           ($when (pair? fs)
             ($let ((f (car fs)))
@@ -1063,6 +1370,17 @@
                 ($let ((hd (car f))
                        (args (cdr f)))
                   ($cond
+                    ;; ($trait Name ($: m1 (fn ...)) ...)
+                    ((= hd '$trait)
+                     ($let* ((tnm (car args))
+                             (msigs (map ($lambda (m)
+                                           ($unless ($and (pair? m) (= (car m) '$:))
+                                             (error! (string-append "TraitError: $trait body expects ($: method fn-type), got " (show m))))
+                                           (list (cadr m) (caddr m)))
+                                         (cdr args))))
+                       (dict-set! (deref st-traits) tnm (list msigs (dict)))))
+
+                    ;; ($: sym TypeExpr)
                     ((= hd '$:)
                      ($let* ((nm (car args))
                              (ty (eval-type-expr ct-env (cadr args) false))
@@ -1070,95 +1388,98 @@
                        ($when ($and existing (not (type-eq? existing ty)))
                          (error! (string-append "TypeError: conflicting $: declaration for '" (sym->string nm) "'")))
                        (env-def! tenv nm ty)
+                       (dict-set! (deref st-fn-cnames) nm (mangle-sym nm))
                        (ref-set! st-decl-syms (cons nm (deref st-decl-syms)))))
 
+                    ;; ($def! Name ($struct ...)) or ($def! Name ($enum ...))
                     (($and (= hd '$def!) ($and (sym? (car args)) (is-type-def-rhs? (cadr args))))
                      ($let* ((nm (car args))
                              (ty (eval-type-expr ct-env (cadr args) nm)))
                        (env-def! ct-env nm ty)))
 
+                    ;; ($def! ModName ($module ...))
+                    (($and (= hd '$def!) ($and (sym? (car args)) (is-module-rhs? (cadr args))))
+                     (dict-set! (deref st-mod-gens) (car args)
+                                (list () (extract-module-pub (cadr args)) ct-env)))
+
+                    ;; Comptime type or module generator: ($def! (MakeVec T) ($module ...)) or ($def! (Pair A B) ($struct ...))
                     (($and (= hd '$def!) ($and (pair? (car args)) (not (env-get-local tenv (car (car args))))))
                      ($let* ((sig (car args))
                              (gnm (car sig))
                              (gps (cdr sig))
                              (gbody (cadr args)))
-                       ($when (is-type-def-rhs? gbody)
-                         (dict-set! (deref st-ct-fns) gnm (list gps gbody ct-env)))))
+                       ($cond
+                         ((is-type-def-rhs? gbody)
+                          (dict-set! (deref st-ct-fns) gnm (list gps gbody ct-env)))
+                         ((is-module-rhs? gbody)
+                          (dict-set! (deref st-mod-gens) gnm (list gps (extract-module-pub gbody) ct-env)))
+                         (true ()))))
+
+                    ;; ($use prefix (MakeStack i64))
+                    ((= hd '$use)
+                     (instantiate-module! (car args) (cadr args) tenv ct-env))
 
                     (true ())))))
             (p1 (cdr fs))))
 
-        ;; Pass 2: Type-check + ownership-check runtime functions and globals
-        ($let ((fn-irs (ref ()))
-               (glob-irs (ref ())))
-          ($loop p2 ((fs forms))
-            ($when (pair? fs)
-              ($let ((f (car fs)))
-                ($when ($and (pair? f) (= (car f) '$def!))
-                  ($let ((lhs (cadr f))
-                         (rest (cdr (cdr f))))
-                    ($cond
-                      (($and (sym? lhs) (is-type-def-rhs? (car rest))) ())
-                      (($and (pair? lhs) (dict-has? (deref st-ct-fns) (car lhs))) ())
+        ;; Pass 1.5: Top-level $impl blocks (so all trait impls are registered before function bodies run!)
+        ($loop p-impl ((fs forms))
+          ($when (pair? fs)
+            ($let ((f (car fs)))
+              ($when ($and (pair? f) (= (car f) '$impl))
+                (process-impl! (cadr f) (caddr f) (cdr (cdr (cdr f))) tenv ct-env)))
+            (p-impl (cdr fs))))
 
-                      ((pair? lhs)
-                       ($let* ((fnm (car lhs))
-                               (pnames (cdr lhs))
-                               (ft (env-get-local tenv fnm)))
-                         ($unless ft
-                           (error! (string-append "TypeError: function '" (sym->string fnm)
-                                                  "' requires a $: type signature")))
-                         ($unless (fn-type? ft)
-                           (error! (string-append "TypeError: '" (sym->string fnm)
-                                                  "' declared as '" (type->string ft) "', not a function")))
-                         ($let ((ptypes (cadr ft))
-                                (ret-t (caddr ft)))
-                           ($when (!= (length pnames) (length ptypes))
-                             (error! (string-append "TypeError: function '" (sym->string fnm)
-                                                    "' signature expects " (show (length ptypes))
-                                                    " params, got " (show (length pnames)))))
-                           (assert-storable-type! (string-append "return type of '" (sym->string fnm) "'") ret-t)
-                           (ref-set! st-own (dict))
-                           (ref-set! st-loop-locked (dict))
-                           ($let ((benv (env-new tenv)))
-                             ($loop bind-ps ((ps pnames) (ts ptypes))
-                               ($when (pair? ps)
-                                 (assert-runtime-type! (string-append "param '" (sym->string (car ps)) "'") (car ts))
-                                 (env-def! benv (car ps) (car ts))
-                                 (own-bind! (car ps) (car ts))
-                                 (bind-ps (cdr ps) (cdr ts))))
-                             ($let* ((body-ir (check-seq benv ct-env rest ret-t ()))
-                                     (drops (own-pop-scope! pnames))
-                                     (full-body (wrap-drops body-ir drops)))
-                               (dict-set! (deref st-def-syms) fnm true)
-                               (ref-set! fn-irs
-                                         (cons (list fnm (mangle-sym fnm) pnames ptypes ret-t full-body)
-                                               (deref fn-irs))))))))
+        ;; Pass 2: Type-check + ownership-check top-level runtime $def! functions and globals
+        ($loop p2 ((fs forms))
+          ($when (pair? fs)
+            ($let ((f (car fs)))
+              ($when ($and (pair? f) (= (car f) '$def!))
+                ($let ((lhs (cadr f))
+                       (rest (cdr (cdr f))))
+                  ($cond
+                    (($and (sym? lhs) ($or (is-type-def-rhs? (car rest)) (is-module-rhs? (car rest)))) ())
+                    (($and (pair? lhs) ($or (dict-has? (deref st-ct-fns) (car lhs)) (dict-has? (deref st-mod-gens) (car lhs)))) ())
 
-                      ((sym? lhs)
-                       ($let* ((decl-t (env-get-local tenv lhs))
-                               (rhs-ir ($if decl-t
-                                            (check-expr tenv ct-env (car rest) decl-t)
-                                            ($let* ((raw (infer-expr tenv ct-env (car rest)))
-                                                    (rt (default-runtime-type (ir-type raw))))
-                                              (coerce-ir raw rt))))
-                               (vt (ir-type rhs-ir)))
-                         (assert-storable-type! (string-append "global '" (sym->string lhs) "'") vt)
-                         (env-def! tenv lhs vt)
-                         (dict-set! (deref st-def-syms) lhs true)
-                         (ref-set! glob-irs (cons (list lhs (mangle-sym lhs) vt rhs-ir) (deref glob-irs)))))
+                    ((pair? lhs)
+                     ($let* ((fnm (car lhs))
+                             (pnames (cdr lhs))
+                             (ft (env-get-local tenv fnm)))
+                       ($unless ft
+                         (error! (string-append "TypeError: function '" (sym->string fnm)
+                                                "' requires a $: type signature")))
+                       ($unless (fn-type? ft)
+                         (error! (string-append "TypeError: '" (sym->string fnm)
+                                                "' declared as '" (type->string ft) "', not a function")))
+                       (check-fn-def! fnm (mangle-sym fnm) pnames ft rest tenv ct-env)
+                       (dict-set! (deref st-def-syms) fnm true)))
 
-                      (true ())))))
-              (p2 (cdr fs))))
+                    ((sym? lhs)
+                     ($let* ((decl-t (env-get-local tenv lhs))
+                             (rhs-ir ($if decl-t
+                                          (check-expr tenv ct-env (car rest) decl-t)
+                                          ($let* ((raw (infer-expr tenv ct-env (car rest)))
+                                                  (rt (default-runtime-type (ir-type raw))))
+                                            (coerce-ir raw rt))))
+                             (vt (ir-type rhs-ir)))
+                       (assert-independent! (string-append "global '" (sym->string lhs) "'") vt)
+                       (env-def! tenv lhs vt)
+                       (dict-set! (deref st-def-syms) lhs true)
+                       (ref-set! st-glob-irs (cons (list lhs (mangle-sym lhs) vt rhs-ir) (deref st-glob-irs)))))
 
-          ($loop chk-decls ((ds (deref st-decl-syms)))
-            ($when (pair? ds)
-              ($let ((nm (car ds)))
-                ($unless (dict-has? (deref st-def-syms) nm)
-                  (error! (string-append "TypeError: declared symbol '" (sym->string nm) "' has no $def! definition"))))
-              (chk-decls (cdr ds))))
+                    (true ())))))
+            (p2 (cdr fs))))
 
-          (list (reverse (deref st-type-defs))
-                (reverse (deref st-drop-types))
-                (reverse (deref fn-irs))
-                (reverse (deref glob-irs))))))))
+        ($loop chk-decls ((ds (deref st-decl-syms)))
+          ($when (pair? ds)
+            ($let ((nm (car ds)))
+              ($unless (dict-has? (deref st-def-syms) nm)
+                (error! (string-append "TypeError: declared symbol '" (sym->string nm) "' has no $def! definition"))))
+            (chk-decls (cdr ds))))
+
+        (list (reverse (deref st-type-defs))
+              (reverse (deref st-dyn-traits))
+              (reverse (deref st-vtables))
+              (reverse (deref st-drop-types))
+              (reverse (deref st-fn-irs))
+              (reverse (deref st-glob-irs)))))))
