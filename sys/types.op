@@ -18,6 +18,7 @@
 ;; Comptime Values (bound in ct-env via $def!):
 ;;   '(sig name msigs impls-dict)
 ;;   '(module name ct-exports val-exports fn-cnames)
+;;   '(ct-vau params env-param body-exprs def-ct-env)
 
 ($module
   ($pub
@@ -48,6 +49,14 @@
     ($define! (module-val-val t)    (car (cdr (cdr (cdr t)))))
     ($define! (module-val-cnames t) (car (cdr (cdr (cdr (cdr t))))))
 
+    ($define! (ct-vau? t)
+      ($and (pair? t) (= (car t) 'ct-vau)))
+
+    ($define! (ct-vau-params t) (cadr t))
+    ($define! (ct-vau-eparam t) (caddr t))
+    ($define! (ct-vau-body t)   (car (cdr (cdr (cdr t)))))
+    ($define! (ct-vau-env t)    (car (cdr (cdr (cdr (cdr t))))))
+
     ($define! (struct-type? t)
       ($and (pair? t) (= (car t) 'struct)))
 
@@ -77,6 +86,7 @@
         ((ct-type? t) true)
         ((sig-val? t) true)
         ((module-val? t) true)
+        ((ct-vau? t) true)
         (true false)))
 
     ($define! (int-prim? t)

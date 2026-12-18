@@ -1,0 +1,50 @@
+;; sys/examples/m5_vau_demo.opi - Comptime $vau & Environment-Evaluated $sig Demo
+;; Demonstrates:
+;;   1. User-defined comptime $vau control-flow operative (my-when) with dotted rest params
+;;   2. Comptime $vau generating $: declarations INSIDE a $sig environment (including $begin splicing!)
+;;   3. Comptime $vau generating top-level $struct + $impl! boilerplate
+;;   4. 100% zero-runtime-cost expansion into pure 16KB zero-GC C11
+
+;; 1. Control-flow operative: (my-when cond body...) -> ($if cond ($begin body...) ())
+$def! my-when
+  $vau (cond . body) _
+    list '$if cond (cons '$begin body) ()
+
+;; 2. Signature-building operatives for use inside $sig!
+$def! def-getter
+  $vau (name ty) _
+    list '$: name (list 'fn (list (list 'ref 'Self)) ty)
+
+$def! def-entity-ops
+  $vau () _
+    list '$begin
+      list 'def-getter 'id 'i64
+      list 'def-getter 'score 'f64
+
+;; $sig opens a fresh type-only environment: $vau expands & splices $: right into it!
+$def! Entity
+  $sig
+    def-entity-ops
+
+;; 3. Top-level boilerplate generator operative: defines a struct + its Entity $impl!
+$def! def-player
+  $vau (type-name) _
+    list '$begin
+      list '$def! type-name (list '$struct (list 'id 'i64) (list 'score 'f64))
+      list '$impl! 'Entity type-name
+        list '$def! (list 'id 'self) (list '. 'self 'id)
+        list '$def! (list 'score 'self) (list '. 'self 'score)
+
+def-player Player
+
+$: main (fn () i32)
+$def! (main)
+  print-str! "=== Opus-Sys Comptime $vau + $sig Env Demo ==="
+  $let ((p (Player 42 98.5)))
+    print-i64! (Entity/id (ref p))
+    print-f64! (Entity/score (ref p))
+    my-when (> (Entity/score (ref p)) 90.0)
+      print-str! "high score! (from comptime $vau my-when)"
+    my-when (< (Entity/score (ref p)) 50.0)
+      print-str! "SHOULD NOT PRINT"
+  : 0 i32
