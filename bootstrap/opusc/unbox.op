@@ -1,6 +1,18 @@
 ;; bootstrap/opusc/unbox.op - Unboxed int64_t (overflow-checked) & double specialization
 
 ($begin
+  ($import bootstrap/opusc/parser (lookup-assoc))
+  ($import bootstrap/opusc/peval (redefined-syms))
+
+  ($define! direct-fns (ref! ()))
+
+  ($define! (lookup-direct-fn s xs)
+    ($if (null? xs)
+         false
+         ($if (= s (car (car xs)))
+              (cdr (car xs))
+              (lookup-direct-fn s (cdr xs)))))
+
   ;; Unboxed int64_t specialization with overflow deopt to Val/GMP!
   ($define! unboxed-fns (ref! ()))
 
@@ -344,4 +356,5 @@
              (true
               (string-append "  return " (gen-f-expr self-name fname fmap e) ";\n"))))))
 
+  (unwrap (env))
 )

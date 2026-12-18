@@ -6,6 +6,9 @@
 ;;   '(dyn . ast)    -- residual runtime expression (IO / dynamic)
 
 ($begin
+  ($import bootstrap/opusc/parser (*prelude-src* is-char-list? maybe-indent parse-expr parse-file resolve-module-path))
+  ($define! redefined-syms (ref! (dict!)))
+  ($define! mc-loader-hook (ref! ($lambda (_) false)))
   ($define! pe-lift-counter (ref! 0))
   ($define! pe-tmp-counter (ref! 0))
   ($define! pe-hoisted-defs (ref! ()))
@@ -349,16 +352,9 @@
              (pe-wrap-let (car bp) (pe-wrap-let (cdr bp) br)))
            false)))
 
-  ($define! pe-ct-steps (ref! 0))
-  ($define! pe-ct-bailed (ref! false))
-
   ($define! (pe-eval senv e depth)
     ($cond
-      (($and (> (deref! pe-in-comptime) 0)
-             ($begin (ref-set! pe-ct-steps (+ (deref! pe-ct-steps) 1))
-                     (> (deref! pe-ct-steps) 2000)))
-       ($begin (ref-set! pe-ct-bailed true) (cons 'dyn e)))
-      ((> depth 512) (cons 'dyn e))
+      ((> depth 4096) (cons 'dyn e))
       ((null? e) (cons 'static ()))
       ((int? e) (cons 'static e))
       ((float? e) (cons 'static e))
@@ -395,40 +391,27 @@
            ((= hd '$comptime!)
             ($if (deref! pe-preexpanding)
                  (cons 'dyn e)
-                 ($let ((prev-steps (deref! pe-ct-steps))
-                        (prev-bailed (deref! pe-ct-bailed)))
-                   (ref-set! pe-ct-steps 0)
-                   (ref-set! pe-ct-bailed false)
+                 ($begin
                    (ref-set! pe-in-comptime (+ (deref! pe-in-comptime) 1))
-                   ($let ((ir (pe-eval senv (car args) (+ depth 1)))
-                          (bailed (deref! pe-ct-bailed)))
+                   ($let ((ir (pe-eval senv (car args) (+ depth 1))))
                      (ref-set! pe-in-comptime (- (deref! pe-in-comptime) 1))
-                     (ref-set! pe-ct-steps prev-steps)
-                     (ref-set! pe-ct-bailed prev-bailed)
-                     ($if ($and (not bailed) (= (car ir) 'static))
+                     ($if (= (car ir) 'static)
                           ir
-                          ($let ((val ((child (env)) ($if bailed (car args) (pe-res->ast ir)))))
-                            (cons 'static val)))))))
+                          (cons 'static ((child (env)) (pe-res->ast ir))))))))
 
-           ((= hd '$raw-import!)
+           (($and (= (pe-obj-tag hd0) '%prim) (= (cdr hd0) '$raw-import!))
             ($let ((path (pe-resolve-path (car args))))
               ($if path
-                   ($let ((saved-ct (deref! pe-in-comptime))
-                          (saved-steps (deref! pe-ct-steps))
-                          (saved-bailed (deref! pe-ct-bailed)))
+                   ($let ((saved-ct (deref! pe-in-comptime)))
                      (ref-set! pe-in-comptime 0)
-                     (ref-set! pe-ct-steps 0)
-                     (ref-set! pe-ct-bailed false)
-                     ($let* ((cached (mc-load-or-compile-mod! path))
+                     ($let* ((cached ((deref! mc-loader-hook) path))
                              (res ($if cached
                                        cached
                                        ($let* ((raw (read-file! path))
                                                (src (maybe-indent path raw))
-                                               (mod-ast (expand-imports (parse-file path src))))
-                                         (pe-eval senv mod-ast (+ depth 1))))))
+                                               (mod-ast (parse-file path src)))
+                                         (pe-eval senv mod-ast 0)))))
                        (ref-set! pe-in-comptime saved-ct)
-                       (ref-set! pe-ct-steps saved-steps)
-                       (ref-set! pe-ct-bailed saved-bailed)
                        res))
                    (cons 'dyn e))))
 
@@ -438,11 +421,14 @@
                    ($if (pe-truthy? (cdr cr))
                         (pe-eval senv (cadr args) (+ depth 1))
                         (pe-eval senv (caddr args) (+ depth 1)))
-                   ($let ((tr (pe-eval senv (cadr args) (+ depth 1)))
-                          (fr (pe-eval senv (caddr args) (+ depth 1))))
-                     (cons 'dyn (@ '$if (pe-strip-cond-bool (pe-res->ast cr))
-                                           (pe-res->ast tr)
-                                           (pe-res->ast fr)))))))
+                   ($let ((saved-ct (deref! pe-in-comptime)))
+                     (ref-set! pe-in-comptime 0)
+                     ($let ((tr (pe-eval senv (cadr args) (+ depth 1)))
+                            (fr (pe-eval senv (caddr args) (+ depth 1))))
+                       (ref-set! pe-in-comptime saved-ct)
+                       (cons 'dyn (@ '$if (pe-strip-cond-bool (pe-res->ast cr))
+                                             (pe-res->ast tr)
+                                             (pe-res->ast fr))))))))
 
            ((= hd '$begin)
             (pe-eval-begin senv args (+ depth 1) ()))
@@ -570,7 +556,7 @@
                                  (ref-set! pe-static-stack (cons (cons box (deref! pe-lam-depth)) prev-stk))
                                  ($let ((br (pe-eval cenv body (+ depth 1))))
                                    (ref-set! pe-static-stack prev-stk)
-                                   ($if ($or (deref! pe-ct-bailed) ($or (= (car br) 'static) (not (sym? hd))))
+                                   ($if ($or (= (car br) 'static) (not (sym? hd)))
                                         br
                                         ($if (deref! pe-preexpanding)
                                              (cons 'dyn (cons hd (map pe-res->ast ars)))
@@ -631,10 +617,6 @@
                         (cons 'dyn (cons (pe-res->ast hr) (map pe-res->ast ars))))))))))))
       (true (cons 'dyn e))))
 
-  ;; Single Source of Truth: embed parsed core/data/prelude.op into opusc at compile time!
-  ($define! *prelude-ast*
-    ($comptime! (car (parse-expr (read-file! "core/data/prelude.op")))))
-
   ($define! pe-kernel-axioms
     '($if $begin $define! $vau $raw-import! $comptime! wrap))
 
@@ -643,10 +625,20 @@
       (pe-env-def! senv (car syms) (cons 'static (cons '%prim (car syms))))
       (pe-seed-prims! senv (cdr syms))))
 
+  ($define! *prelude-ast-cache* (ref! false))
+
+  ($define! (get-prelude-ast)
+    ($let ((cached (deref! *prelude-ast-cache*)))
+      ($if cached
+           cached
+           ($let ((ast (car (parse-expr *prelude-src*))))
+             (ref-set! *prelude-ast-cache* ast)
+             ast))))
+
   ($define! (pe-init-root-env)
     ($let ((pre (pe-mk-isolated-env ())))
       (pe-seed-prims! pre pe-kernel-axioms)
-      (pe-eval pre *prelude-ast* 0)
+      (pe-eval pre (get-prelude-ast) 0)
       (ref-set! pe-hoisted-defs ())
       ($let ((root (pe-mk-nonisolated-env pre)))
         (ref-set! pe-root-env root)
@@ -668,4 +660,5 @@
                     (cons '$begin (append hoisted (cdr res)))
                     (cons '$begin (append hoisted (@ res)))))))))
 
+  (unwrap (env))
 )

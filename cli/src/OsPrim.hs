@@ -16,12 +16,14 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TEE
 import qualified Data.Text.IO as TIO
-import Data.Word (Word16, Word32, Word8)
+import Data.Bits (xor)
+import Data.Word (Word16, Word32, Word64, Word8)
 import Eval (countLen, evalFast)
 import Foreign (Ptr, alloca, allocaBytes, nullPtr, plusPtr, poke, pokeByteOff)
 import Foreign.C.Error (eAGAIN, eINPROGRESS, eINTR, eWOULDBLOCK, errnoToIOError, getErrno)
 import Foreign.C.String (CString, withCString)
 import Foreign.C.Types (CInt (..), CSize (..), CUInt (..), CUShort (..))
+import Numeric (showHex)
 import SExpr
   ( Eval (..),
     EvalError (..),
@@ -33,7 +35,7 @@ import SExpr
     renderVal,
     strToSExpr,
   )
-import System.Directory (doesFileExist, listDirectory)
+import System.Directory (createDirectoryIfMissing, doesFileExist, listDirectory, removeFile)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
 import System.Posix.IO (FdOption (..), closeFd, setFdOption)
@@ -344,6 +346,26 @@ tcpClosePrim sockExpr = do
   fd <- expectFd "tcp-close!" sockExpr
   liftIOCatch $ closeFd fd >> pure SNil
 
+strHashPrim :: SExpr -> Eval SExpr
+strHashPrim expr = do
+  str <- expectStr "str-hash" expr
+  let bytes = TE.encodeUtf8 (T.pack str)
+      h :: Word64
+      h = BS.foldl' (\acc b -> (acc `xor` fromIntegral b) * 1099511628211) 14695981039346656037 bytes
+      hex = showHex h ""
+      padded = replicate (16 - length hex) '0' ++ hex
+  pure $ strToSExpr padded
+
+mkdirPPrim :: SExpr -> Eval SExpr
+mkdirPPrim pathExpr = do
+  path <- expectStr "mkdir-p!" pathExpr
+  liftIOCatch $ createDirectoryIfMissing True path >> pure SNil
+
+removeFilePrim :: SExpr -> Eval SExpr
+removeFilePrim pathExpr = do
+  path <- expectStr "remove-file!" pathExpr
+  liftIOCatch $ (removeFile path `catch` (\(_ :: SomeException) -> pure ())) >> pure SNil
+
 osPrimitives :: [String] -> [(Text, SExpr)]
 osPrimitives scriptArgs =
   [ ("read-file!", unaryApp readFilePrim),
@@ -351,6 +373,9 @@ osPrimitives scriptArgs =
     ("append-file!", binaryApp appendFilePrim),
     ("file-exists?!", unaryApp fileExistsPrim),
     ("list-dir!", unaryApp listDirPrim),
+    ("mkdir-p!", unaryApp mkdirPPrim),
+    ("remove-file!", unaryApp removeFilePrim),
+    ("str-hash", unaryApp strHashPrim),
     ("getenv!", unaryApp getenvPrim),
     ("cli-args!", nullaryApp $ pure $ foldr (SPair . strToSExpr) SNil scriptArgs),
     ("exec!", unaryApp execPrim),

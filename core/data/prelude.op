@@ -63,8 +63,8 @@
     ($lambda (parent)
       (parent '(($lambda () (env))))))
 
-  ;; Encapsulate raw-root!, raw-def!, *module-cache*, and def-head so they never leak into user scope
-  (($lambda (raw-root! raw-def!)
+  ;; Encapsulate raw-root!, raw-def!, raw-import!, *module-cache*, and def-head so they never leak into user scope
+  (($lambda (raw-root! raw-def! raw-import!)
      ;; Definition-site isomorphism:
      ;;   ($define! x val)           -> bind value
      ;;   ($define! (f x y) body...) -> define function (supports currying ((add x) y))
@@ -79,6 +79,13 @@
                                         ($if (null? (cdr body)) (car body) (cons '$begin body)))))))
                  (env (@ raw-def! lhs (car body)))))))
 
+     (raw-root!
+       (@ raw-def! '$raw-import!
+          ($vau _ _
+            ($begin
+              (display! "RuntimeError: $raw-import! is internal; use $import\n")
+              (exit! 1)))))
+
      ($let ((*module-cache* ($comptime! (dict!))))
        (raw-root!
          (@ raw-def! '$import
@@ -87,7 +94,7 @@
                             ($if (dict-has?! *module-cache* sym)
                                  (dict-get! *module-cache* sym)
                                  ($let ((m ($let ((module (child raw-root!)))
-                                             (module (@ $raw-import! sym)))))
+                                             (module (@ raw-import! sym)))))
                                    (dict-set! *module-cache* sym m)
                                    m)))))
                 ($if (null? rest)
@@ -124,11 +131,12 @@
                                    (pub  (@ raw-def! nm (@ priv (@ $quote nm))))))))
                   (priv (@ raw-def! '$pub
                            ($vau pstmts _
-                             (pub-exec (cons $begin pstmts)))))
-                  (priv (cons $begin body))
+                             (pub-exec (cons '$begin pstmts)))))
+                  (priv (cons '$begin body))
                   (unwrap pub))))))))
    (env)
-   $define!)
+   $define!
+   $raw-import!)
 
   ;; true and false are built-in boolean literals in the parser.
 

@@ -4,6 +4,7 @@
 ;; parameters, unlocking direct calls, musttail mutual TCO, and zero-env fast bodies.
 
 ($begin
+  ($import bootstrap/opusc/parser (lookup-assoc simple-params?))
   ($define! ll-counter (ref! 0))
   ($define! ll-lifted  (ref! ()))
 
@@ -391,4 +392,6 @@
            ($if (null? lifted)
                 ast1
                 (cons '$begin (append lifted (@ ast1))))))))
+
+  (unwrap (env))
 )

@@ -1,13 +1,20 @@
 ;; opusc.op - Self-Hosting Opus AOT Compiler & Standalone Toolchain
-;; Modularized via Opus native $raw-import!
+;; Modularized via Opus first-class modules ($import)
 
 ($begin
-  ($raw-import! bootstrap/opusc/parser.op)
-  ($raw-import! bootstrap/opusc/peval.op)
-  ($raw-import! bootstrap/opusc/codegen.op)
-  ($raw-import! bootstrap/opusc/unbox.op)
-  ($raw-import! bootstrap/opusc/lift.op)
-  ($raw-import! bootstrap/opusc/modcache.op)
+  ($import bootstrap/opusc/parser
+    (drop-leading-ws join-chunks maybe-indent opus-include-dirs parse-file str-ends-with? trim-end))
+  ($import bootstrap/opusc/peval
+    (mc-loader-hook redefined-syms pe-eval pe-init-root-env pe-res->ast peval-program))
+  ($import bootstrap/opusc/lift (lambda-lift-program))
+  ($import bootstrap/opusc/codegen
+    (collect-redefined! const-counter const-decls const-inits const-map ensure-ext-mod!
+     ext-decls ext-decls-map fn-defs fn-protos gen-expr-ctx pre-register-direct-fns!))
+  ($import bootstrap/opusc/modcache
+    (mc-cc mc-cflags mc-enabled? mc-ensure-rt-obj! mc-ldflags mc-link-objs
+     mc-load-or-compile-mod! mc-mod-inits mc-reset-top! mc-rt-dir mc-uv-lib))
+
+  (ref-set! mc-loader-hook mc-load-or-compile-mod!)
 
   ;; ============================================================
   ;; 5. Standalone Self-Hosted Driver (build / run / repl / <in> <out>)
@@ -50,7 +57,7 @@
     ($let* ((out-c (string-append out-bin ".c"))
             (raw-src (read-file! in-path))
             (src (maybe-indent in-path raw-src))
-            (ast0 (expand-imports (parse-file in-path src))))
+            (ast0 (parse-file in-path src)))
       (mc-reset-top!)
       (ref-set! ext-decls-map (dict!))
       (ref-set! ext-decls ())
@@ -106,7 +113,7 @@
   ($define! (run-file! in-path script-args)
     ($let* ((raw-src (read-file! in-path))
             (src (maybe-indent in-path raw-src))
-            (ast0 (expand-imports (parse-file in-path src))))
+            (ast0 (parse-file in-path src)))
       (collect-redefined! ast0)
       ($let ((ast (peval-program ast0))
              (renv (child (env))))
@@ -124,7 +131,7 @@
                  ((= (string-length trimmed) 0) (repl-loop renv senv))
                  (($or (= trimmed ":quit") (= trimmed ":q")) ())
                  (true
-                  ($let* ((ast0 (expand-imports (parse-file "<repl>" trimmed)))
+                  ($let* ((ast0 (parse-file "<repl>" trimmed))
                           (ast (pe-res->ast (pe-eval senv ast0 0)))
                           (val (renv ast)))
                     ($begin

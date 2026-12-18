@@ -1,6 +1,20 @@
 ;; bootstrap/opusc/modcache.op - Separate module compilation (.o + .opm interface cache)
 
 ($begin
+  ($import bootstrap/opusc/parser (join-chunks maybe-indent parse-file))
+  ($import bootstrap/opusc/peval
+    (mc-loader-hook redefined-syms pe-count-defs-go pe-def-counts pe-env-def! pe-env-get
+     pe-eval pe-hoisted-defs pe-in-comptime pe-init-root-env pe-lam-depth pe-lift-clos
+     pe-lift-counter pe-mk-isolated-env pe-obj-tag pe-preexpanding pe-root-env
+     pe-static-stack pe-tmp-counter))
+  ($import bootstrap/opusc/lift (lambda-lift-program))
+  ($import bootstrap/opusc/unbox (direct-fns unboxed-flt-fns unboxed-fns))
+  ($import bootstrap/opusc/codegen
+    (c-str-lit collect-redefined! const-counter const-decls const-inits const-map
+     cur-locals dyn-vaus ensure-ext-mod! ext-decls ext-decls-map fn-counter fn-defs
+     fn-protos gen-expr-ctx mod-fn-exports mod-sym-prefix pre-fn-names
+     pre-register-direct-fns!))
+
   ($define! mc-enabled?   (ref! false))
   ($define! mc-cache-dir  (ref! ".opus-cache"))
   ($define! mc-link-objs  (ref! ()))
@@ -144,6 +158,12 @@
                 (cons (@ 'fn k lnm) rest)))
              (($and (= (car b) 'static) (mc-lit? (cdr b)))
               (cons (@ 'lit k (cdr b)) rest))
+             (($and (= (car b) 'static) (not (pe-obj-tag (cdr b))))
+              ($begin
+                (ref-set! pe-hoisted-defs
+                          (cons (@ '$define! k (@ '$quote (cdr b)))
+                                (deref! pe-hoisted-defs)))
+                (cons (@ 'val k (sym->string k)) rest)))
              ((= (car b) 'dyn)
               (cons (@ 'val k (sym->string (cdr b))) rest))
              (true rest)))))
@@ -201,7 +221,7 @@
                   cached
                   ;; 2. Cache miss: evaluate file in isolated env; if it produces a module (unwrap pub) without $vau exports, emit .o + .opm
                   ($let* ((src (maybe-indent path raw))
-                          (ast0 (expand-imports (parse-file path src))))
+                          (ast0 (parse-file path src)))
                     ;; Save all compiler global state
                     ($let ((s-hoisted   (deref! pe-hoisted-defs))
                                 (s-lcnt      (deref! pe-lift-counter))
@@ -358,4 +378,6 @@
                                     (mc-record-dep! path src-hash)
                                     (mc-build-mod-vau mod-id final-res))
                                   false)))))))))
+
+  (unwrap (env))
 )

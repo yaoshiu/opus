@@ -404,27 +404,26 @@
                    (hit (try-search-bases (append extra-bases std-bases))))
              ($if hit hit raw)))))
 
-  ($define! (expand-imports e)
-    ($if (not (pair? e))
-         e
-         ($let ((hd (car e)))
-           ($cond
-             ((= hd '$quote) e)
-             (($and (= hd '$raw-import!) (pair? (cdr e)) (null? (cdr (cdr e))))
-              ($let* ((target (cadr e))
-                      (raw ($cond
-                             ((sym? target) (sym->string target))
-                             ((string? target) target)
-                             ((is-char-list? target) (chars->string target))
-                             (($and (pair? target) (= (car target) '$quote) (is-char-list? (cadr target)))
-                              (chars->string (cadr target)))
-                             (true false))))
-                ($if raw
-                     ($let* ((path (resolve-module-path raw))
-                             (raw-src (read-file! path))
-                             (src (maybe-indent path raw-src))
-                             (ast (parse-file path src)))
-                       (expand-imports ast))
-                     e)))
-             (true (cons (expand-imports hd) (expand-imports (cdr e))))))))
+  ($define! (lookup-assoc s xs)
+    ($if (null? xs)
+         false
+         ($if (= s (car (car xs)))
+              (cdr (car xs))
+              (lookup-assoc s (cdr xs)))))
+
+  ($define! (simple-params? ps seen)
+    ($cond
+      ((null? ps) true)
+      ((pair? ps)
+       ($let ((p (car ps)))
+         ($if ($and (sym? p) ($and (!= p '_) (not (member? p seen))))
+              (simple-params? (cdr ps) (cons p seen))
+              false)))
+      (true false)))
+
+  ;; Single Source of Truth: embed core/data/prelude.op source into opusc at compile time!
+  ($define! *prelude-src*
+    ($comptime! (read-file! "core/data/prelude.op")))
+
+  (unwrap (env))
 )

@@ -1,6 +1,14 @@
 ;; bootstrap/opusc/codegen.op - Datum codegen, zero-env locals, unboxed int64_t, TCO & C11 emitter
 
 ($begin
+  ($import bootstrap/opusc/parser (*def-locs* emit! lookup-assoc simple-params?))
+  ($import bootstrap/opusc/peval (redefined-syms))
+  ($import bootstrap/opusc/unbox
+    (direct-fns lookup-direct-fn flt-expr? gen-f-call-from-d gen-f-check gen-f-expr
+     gen-f-params gen-f-tail gen-u-call-from-d gen-u-check gen-u-expr gen-u-params
+     gen-u-tail has-float-hint? int-expr? make-f-local-map make-u-local-map
+     unboxed-flt-fns unboxed-fns))
+
   ;; ============================================================
   ;; 3. C String Escaping & Datum Codegen
   ;; ============================================================
@@ -68,8 +76,6 @@
   ($define! fn-defs        (ref! ()))
   ($define! dyn-vaus       (ref! ()))
   ($define! cur-locals     (ref! ()))
-  ($define! direct-fns     (ref! ()))
-  ($define! redefined-syms (ref! (dict!)))
   ($define! mod-sym-prefix (ref! ""))
   ($define! mod-fn-exports (ref! ()))
   ($define! ext-decls-map  (ref! (dict!)))
@@ -91,13 +97,6 @@
     ($when (!= c-direct "")
       (emit-ext-decl! (string-append "extern Val " c-direct "(Env *" (gen-c-params arity 0) ");\n"))))
 
-  ($define! (lookup-assoc s xs)
-    ($if (null? xs)
-         false
-         ($if (= s (car (car xs)))
-              (cdr (car xs))
-              (lookup-assoc s (cdr xs)))))
-
   ($define! (def-head-sym x)
     ($if (pair? x) (def-head-sym (car x)) x))
 
@@ -117,16 +116,6 @@
   ($define! (fresh-fn-name)
     ($let ((n (atomic-add! fn-counter 1)))
       (string-append (deref! mod-sym-prefix) "opus_fn_" (show n))))
-
-  ($define! (simple-params? ps seen)
-    ($cond
-      ((null? ps) true)
-      ((pair? ps)
-       ($let ((p (car ps)))
-         ($if ($and (sym? p) ($and (!= p '_) (not (member? p seen))))
-              (simple-params? (cdr ps) (cons p seen))
-              false)))
-      (true false)))
 
   ($define! loc-counter (ref! 0))
   ($define! in-fast-fn? (ref! false))
@@ -667,13 +656,6 @@
           (ref-set! cur-locals saved)
           code))))
 
-  ($define! (lookup-direct-fn s xs)
-    ($if (null? xs)
-         false
-         ($if (= s (car (car xs)))
-              (cdr (car xs))
-              (lookup-direct-fn s (cdr xs)))))
-
   ($define! (lookup-direct-entry s arity xs)
     ($if (null? xs)
          false
@@ -798,4 +780,5 @@
             (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")")))))
       (true "v_nil()")))
 
+  (unwrap (env))
 )
