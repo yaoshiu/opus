@@ -1,0 +1,138 @@
+;; sys/examples/m6_generic_demo.opi - $forall Generics, $sig Bounds & Blanket $impl! Demo
+;; Demonstrates:
+;;   1. Single-identity $forall declaration scope with injective 1-step type inference
+;;   2. Unconstrained generic functions (pair-fst) & grouped container functions (Stack)
+;;   3. $sig-bounded generic functions (print-twice) & effectful generic functions (log-and-show)
+;;   4. Blanket $impl! Pretty T ($forall ((T Display))) + Conditional $impl! Display (Pair A B)
+;;   5. Automatic 16B (Box (dyn Pretty)) vtable synthesis for blanket-derived (Pair Point Circle)!
+
+$def! Display
+  $sig
+    $: display (fn ((Ref Self)) void)
+
+$def! Pretty
+  $sig
+    $: pretty (fn ((Ref Self)) void)
+
+$def! Log
+  $sig
+    $: info (fn (str) void)
+
+$def! Point
+  $struct
+    $: x f64
+    $: y f64
+
+$def! Circle
+  $struct
+    $: radius f64
+
+$impl! Display Point
+  $def! (display self)
+    print-str! "[Point]"
+    print-f64! (. self x)
+    print-f64! (. self y)
+
+$impl! Display Circle
+  $def! (display self)
+    print-str! "[Circle]"
+    print-f64! (. self radius)
+
+;; Generic data constructors (injective!)
+$def! (Pair A B)
+  $struct
+    $: fst A
+    $: snd B
+
+$def! (Stack T)
+  $struct
+    $: data (array T 8)
+    $: len  usize
+
+;; 1. Unconstrained generic function: pair-fst
+$forall (A B)
+  $: pair-fst (fn ((Ref (Pair A B))) A)
+  $def! (pair-fst p)
+    . p fst
+
+;; 2. $forall block grouping Stack's functions (T declared ONCE!)
+$forall (T)
+  $: stack-new (fn (T) (Stack T))
+  $def! (stack-new zero)
+    (Stack T) (array-fill T 8 zero) 0
+
+  $: stack-push! (fn ((Mut (Stack T)) T) void)
+  $def! (stack-push! s x)
+    array-set! (. s data) (. s len) x
+    set! (. s len) (+ (. s len) 1)
+
+  $: stack-len (fn ((Ref (Stack T))) usize)
+  $def! (stack-len s)
+    . s len
+
+;; 3. $sig-bounded generic function + effectful generic function
+$forall ((T Display))
+  $: print-twice (fn ((Ref T)) void)
+  $def! (print-twice x)
+    Display/display x
+    Display/display x
+
+  $: log-and-show (fn ((Ref T)) void (eff Log))
+  $def! (log-and-show x)
+    $perform! Log/info "log-and-show:"
+    Display/display x
+
+;; 4. Blanket $impl!: ANY type T implementing Display automatically gets Pretty!
+$forall ((T Display))
+  $impl! Pretty T
+    $def! (pretty self)
+      print-str! ">>>"
+      Display/display self
+
+;; 5. Conditional $impl!: (Pair A B) gets Display whenever A and B implement Display!
+;;    (And transitively gets Pretty via the blanket impl above!)
+$forall ((A Display) (B Display))
+  $impl! Display (Pair A B)
+    $def! (display self)
+      Display/display (ref (. self fst))
+      Display/display (ref (. self snd))
+
+$: show-pretty-dyn (fn ((Ref (Box (dyn Pretty)))) void)
+$def! (show-pretty-dyn item)
+  Pretty/pretty item
+
+$: main (fn () i32)
+$def! (main)
+  print-str! "=== Opus-Sys M6: $forall Generics & Blanket $impl! ==="
+
+  ;; A. Inferred pair-fst on (Pair i64 f64)
+  $let ((pr ((Pair i64 f64) 42 3.14)))
+    print-str! "pair-fst (expect 42):"
+    print-i64! (pair-fst (ref pr))
+
+  ;; B. Grouped $forall (T) Stack functions for both i64 and f64 (ZERO module instantiation!)
+  $let ((s1 (stack-new 0)) (s2 (stack-new 0.0)))
+    stack-push! (mut s1) 10
+    stack-push! (mut s1) 20
+    stack-push! (mut s2) 3.14
+    print-str! "stack lengths (expect 2, 1):"
+    print-usize! (stack-len (ref s1))
+    print-usize! (stack-len (ref s2))
+
+  ;; C. $sig-bounded print-twice + Blanket Pretty + Conditional (Pair Point Circle)
+  $let ((pt (Point 1.0 2.0)) (cc (Circle 5.0)))
+    print-twice (ref pt)
+    $let ((pc ((Pair Point Circle) pt cc)))
+      ;; Transitive: (Pair Point Circle) -> Display (conditional) -> Pretty (blanket) -> (Box (dyn Pretty))!
+      $let ((dyn-pc (: (box-new pc) (Box (dyn Pretty)))))
+        show-pretty-dyn (ref dyn-pc)
+
+  ;; D. Generic function composed with algebraic effect Log
+  $handle
+    $let ((c2 (Circle 9.0)))
+      log-and-show (ref c2)
+    (Log/info msg) (print-str! msg)
+
+  print-str! "final live-boxes (expect 0):"
+  print-i64! (live-boxes)
+  : 0 i32
