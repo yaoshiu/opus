@@ -14,9 +14,10 @@
   ($define! @ list)
 
   ($define! $lambda
-    ($vau (params expr) env
+    ($vau (params . body) env
           (env (@ wrap
-                     (@ $vau params '_ expr)))))
+                     (@ $vau params '_
+                        ($if (= (cdr body) ()) (car body) (cons $begin body)))))))
 
   ($define! null? ($lambda (lst) (= lst ())))
 

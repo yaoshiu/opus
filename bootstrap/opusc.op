@@ -37,7 +37,7 @@
     ($let* ((out-c (string-append out-bin ".c"))
             (raw-src (read-file! in-path))
             (src (maybe-indent in-path raw-src))
-            (ast0 (expand-imports (car (parse-expr src)))))
+            (ast0 (expand-imports (parse-file in-path src))))
       (collect-redefined! ast0)
       ($let ((ast (lambda-lift-program (peval-program ast0))))
         (ref-set! redefined-syms ())
@@ -75,7 +75,7 @@
   ($define! (run-file! in-path)
     ($let* ((raw-src (read-file! in-path))
             (src (maybe-indent in-path raw-src))
-            (ast0 (expand-imports (car (parse-expr src)))))
+            (ast0 (expand-imports (parse-file in-path src))))
       (collect-redefined! ast0)
       ($let ((ast (peval-program ast0))
              (renv (child (env))))
@@ -92,7 +92,7 @@
                  ((= (string-length trimmed) 0) (repl-loop renv senv))
                  (($or (= trimmed ":quit") (= trimmed ":q")) ())
                  (true
-                  ($let* ((ast0 (expand-imports (car (parse-expr trimmed))))
+                  ($let* ((ast0 (expand-imports (parse-file "<repl>" trimmed)))
                           (ast (pe-res->ast (pe-eval senv ast0 0)))
                           (val (renv ast)))
                     ($begin

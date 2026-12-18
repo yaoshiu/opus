@@ -397,7 +397,7 @@
               ($if path
                    ($let* ((raw (read-file! path))
                            (src (maybe-indent path raw))
-                           (mod-ast (expand-imports (car (parse-expr src))))
+                           (mod-ast (expand-imports (parse-file path src)))
                            (saved-ct (deref! pe-in-comptime)))
                      (ref-set! pe-in-comptime 0)
                      ($let ((res (pe-eval senv mod-ast (+ depth 1))))
