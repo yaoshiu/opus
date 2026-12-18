@@ -17,7 +17,6 @@ executable opus
     import:           warnings
     main-is:          Main.hs
     other-modules:    OsPrim,
-                      LLVMJit,
                       FFIPrim
     c-sources:        cbits/opus_ffi.c
     extra-libraries:  ffi

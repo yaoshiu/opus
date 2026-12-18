@@ -9,8 +9,7 @@ import Data.List (isPrefixOf, nub)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import FFIPrim (ffiPrimitives)
-import LLVMJit (enableAutoTier2JIT, llvmJitPrimitives)
-import Opus (OpusResult (..), initialEnvWith, pevalSource, runLine)
+import Opus (OpusResult (..), initialEnvWith, runLine)
 import OsPrim (osPrimitives)
 import SExpr (Env, envSymbols, renderVal)
 import System.Console.Haskeline (CompletionFunc, completeWord, defaultSettings, getInputLine, runInputT, setComplete, simpleCompletion)
@@ -51,7 +50,7 @@ repl env = runInputT settings (loop "")
               loop ""
 
 parseBuildArgs :: [String] -> Either String (FilePath, FilePath, Bool)
-parseBuildArgs [] = Left "Usage: opus build <input.op> [-o <output>] [--keep-temps]"
+parseBuildArgs [] = Left "Usage: opus build <input.op|.opi> [-o <output>] [--keep-temps]"
 parseBuildArgs (inPath : rest) = go rest (defaultOut inPath) False
   where
     defaultOut p =
@@ -74,35 +73,21 @@ runBuild buildArgs =
       putStrLn msg
       exitFailure
     Right (inPath, outBin, keepTemps) -> do
-      -- Pass 1: Tag-based partial evaluation (eliminates static $vau, folds pure code)
-      peEnv <- initialEnvWith (osPrimitives [] ++ llvmJitPrimitives ++ ffiPrimitives)
-      src <- TIO.readFile inPath
-      peRes <- pevalSource peEnv inPath src
-      case peRes of
-        Left err -> do
+      let cPath = outBin ++ ".c"
+      compEnv <- initialEnvWith (osPrimitives [inPath, outBin] ++ ffiPrimitives)
+      compilerSrc <- TIO.readFile "bootstrap/opusc.op"
+      compRes <- runLine compEnv "bootstrap/opusc.op" compilerSrc
+      unless keepTemps $ do
+        cExists <- doesFileExist cPath
+        whenExist cExists (removeFile cPath)
+      case compRes of
+        Incomplete -> do
+          putStrLn "unexpected eof in bootstrap/opusc.op"
+          exitFailure
+        Error err -> do
           TIO.putStrLn err
           exitFailure
-        Right loweredSrc -> do
-          let pePath = outBin ++ ".peval.op"
-              cPath = outBin ++ ".c"
-          TIO.writeFile pePath loweredSrc
-          -- Pass 2: Run self-hosted opusc.op AOT compiler -> C11 + Boehm GC + GMP -> Native ELF
-          compEnv <- initialEnvWith (osPrimitives [pePath, outBin] ++ llvmJitPrimitives ++ ffiPrimitives)
-          compilerSrc <- TIO.readFile "bootstrap/opusc.op"
-          compRes <- runLine compEnv "bootstrap/opusc.op" compilerSrc
-          unless keepTemps $ do
-            peExists <- doesFileExist pePath
-            whenExist peExists (removeFile pePath)
-            cExists <- doesFileExist cPath
-            whenExist cExists (removeFile cPath)
-          case compRes of
-            Incomplete -> do
-              putStrLn "unexpected eof in bootstrap/opusc.op"
-              exitFailure
-            Error err -> do
-              TIO.putStrLn err
-              exitFailure
-            Success {} -> pure ()
+        Success {} -> pure ()
   where
     whenExist True act = act
     whenExist False _ = pure ()
@@ -110,17 +95,16 @@ runBuild buildArgs =
 main :: IO ()
 main = do
   _ <- installHandler sigPIPE Ignore Nothing
-  enableAutoTier2JIT
   args <- getArgs
   case args of
     [] -> do
-      env <- initialEnvWith (osPrimitives [] ++ llvmJitPrimitives ++ ffiPrimitives)
-      putStrLn "Welcome to Opus!"
+      env <- initialEnvWith (osPrimitives [] ++ ffiPrimitives)
+      putStrLn "Welcome to Opus (Stage 0)!"
       repl env
     ("build" : buildArgs) ->
       runBuild buildArgs
     (filename : scriptArgs) -> do
-      env <- initialEnvWith (osPrimitives scriptArgs ++ llvmJitPrimitives ++ ffiPrimitives)
+      env <- initialEnvWith (osPrimitives scriptArgs ++ ffiPrimitives)
       content <- TIO.readFile filename
       output <- runLine env filename content
       case output of

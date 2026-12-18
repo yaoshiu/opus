@@ -19,12 +19,11 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Eval (apply, countLen, eval, evalFast, getFunctionTier, inspectFunctionIR, runEval)
+import Eval (apply, countLen, eval, evalFast, runEval)
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Exts (Int (..), newArray#, readArray#, writeArray#)
 import GHC.IO (IO (..))
 import Parser (maybeIndent, single)
-import PartialEval (partialEval)
 import SExpr
   ( BinOp (..),
     Env (..),
@@ -404,25 +403,6 @@ intToCharPrim (SInt n) = pure $ SChar (chr n)
 intToCharPrim (SNum n) = pure $ SChar (chr (fromInteger n))
 intToCharPrim x = throwError $ TypeError $ "int->char expects an int, got " <> renderVal True x
 
-llvmIrPrim :: SExpr -> Eval SExpr
-llvmIrPrim fn = do
-  res <- liftIO $ inspectFunctionIR fn
-  case res of
-    Left err -> throwError err
-    Right (_, _, _, _, ir) -> pure $ strToSExpr (T.unpack ir)
-
-jitTierPrim :: SExpr -> Eval SExpr
-jitTierPrim fn = do
-  res <- liftIO $ getFunctionTier fn
-  case res of
-    Left err -> throwError err
-    Right sym -> pure sym
-
-pevalPrim :: SExpr -> Eval SExpr
-pevalPrim ast = do
-  env <- ask
-  liftIO $ partialEval env ast
-
 pairQPrim :: SExpr -> Eval SExpr
 pairQPrim (SPair _ _) = pure (SBool True)
 pairQPrim _ = pure (SBool False)
@@ -760,11 +740,7 @@ primitives =
     ("char?", unaryApp charQPrim),
     ("bool?", unaryApp boolQPrim),
     ("sym->string", unaryApp symToStrPrim),
-    ("string->sym", unaryApp strToSymPrim),
-    -- LLVM, JIT & Partial Evaluation
-    ("llvm-ir!", unaryIO llvmIrPrim),
-    ("jit-tier!", unaryIO jitTierPrim),
-    ("peval!", unaryIO pevalPrim)
+    ("string->sym", unaryApp strToSymPrim)
   ]
 
 primEnv :: IO Env

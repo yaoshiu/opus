@@ -12,8 +12,6 @@ module SExpr
     intern,
     mkSym,
     underscoreId,
-    bumpDefVersion,
-    getSymVersion,
     Env (..),
     envFrame,
     Frame,
@@ -28,10 +26,6 @@ module SExpr
     Eval (..),
     Op (..),
     BinOp (..),
-    CExpr (..),
-    CExprIO (..),
-    CompiledOp (..),
-    CacheEntry (..),
     AppCache,
     PTree (..),
     ParamSpec (..),
@@ -111,19 +105,6 @@ mkSym = SSym . intern
 underscoreId :: Int
 underscoreId = symId (intern "_")
 {-# NOINLINE underscoreId #-}
-
-symVersionsRef :: IORef (IntMap.IntMap Int)
-symVersionsRef = unsafePerformIO $ newIORef IntMap.empty
-{-# NOINLINE symVersionsRef #-}
-
-{-# INLINE bumpDefVersion #-}
-bumpDefVersion :: Int -> IO ()
-bumpDefVersion !sid =
-  atomicModifyIORef' symVersionsRef $ \m -> (IntMap.insertWith (+) sid 1 m, ())
-
-{-# INLINE getSymVersion #-}
-getSymVersion :: Int -> IO Int
-getSymVersion !sid = IntMap.findWithDefault 0 sid <$> readIORef symVersionsRef
 
 data OpusVec = OpusVec !Int (MutableArray# RealWorld SExpr)
 
@@ -230,65 +211,7 @@ data BinOp
   | BEq
   | BLt
 
-data CExpr
-  = CLit !SExpr
-  | CLocal0
-  | CLocal1
-  | CLocal2
-  | CLocal !Int
-  | CLet !Int !CExpr !CExpr
-  | CIf !CExpr !CExpr !CExpr
-  | CIfEq !CExpr !CExpr !CExpr !CExpr
-  | CIfLt !CExpr !CExpr !CExpr !CExpr
-  | CIfNull !CExpr !CExpr !CExpr
-  | CBin !BinOp !CExpr !CExpr
-  | CAddInt !CExpr !Int
-  | CSubInt !CExpr !Int
-  | CCar !CExpr
-  | CCdr !CExpr
-  | CCallLocal0_1 !CExpr
-  | CCallLocal0_2 !CExpr !CExpr
-  | CSelfCall0
-  | CSelfCall1 !CExpr
-  | CSelfCall2 !CExpr !CExpr
-  | CSelfCall3 !CExpr !CExpr !CExpr
-  | CSelfCallN ![CExpr]
-  | CSelfTail0
-  | CSelfTail1 !CExpr
-  | CSelfTail2 !CExpr !CExpr
-  | CSelfTail3 !CExpr !CExpr !CExpr
-  | CSelfTailN ![CExpr]
-
-data CExprIO
-  = CIOLit !SExpr
-  | CIOLocal0
-  | CIOLexGet !Frame !Int
-  | CIOBegin !CExprIO !CExprIO
-  | CIOIfEq !CExprIO !CExprIO !CExprIO !CExprIO
-  | CIOAddInt !CExprIO !Int
-  | CIOSubInt !CExprIO !Int
-  | CIOCall0 !(IO EvalResult)
-  | CIOSelfTail1 !CExprIO
-
-data CompiledOp
-  = COp0 !(() -> (# SExpr | EvalError #))
-  | COp1 !(SExpr -> (# SExpr | EvalError #))
-  | COp2 !(SExpr -> SExpr -> (# SExpr | EvalError #))
-  | COp3 !(SExpr -> SExpr -> SExpr -> (# SExpr | EvalError #))
-  | COpN !([SExpr] -> (# SExpr | EvalError #))
-  | COp2HO !(CExpr)
-  | COp3HO !(CExpr)
-  | CIOOp0 !(IO EvalResult)
-  | CIOOp1 !(SExpr -> IO EvalResult)
-
-data CacheEntry = CacheEntry
-  { ceSymDeps :: ![(Int, Int)],
-    ceCompiled :: !(Maybe CompiledOp),
-    ceTier :: !Int,
-    ceTier2Pending :: !(Maybe (Int, CExpr, Text, IORef Int, IORef Bool))
-  }
-
-type AppCache = IORef (Maybe CacheEntry)
+type AppCache = IORef (Maybe SExpr)
 
 data Op
   = Op !(SExpr -> Eval SExpr)
