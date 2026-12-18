@@ -5,8 +5,8 @@
 
 ($begin
   ($import bootstrap/opusc/parser (lookup-assoc simple-params?))
-  ($define! ll-counter (ref! 0))
-  ($define! ll-lifted  (ref! ()))
+  ($define! ll-counter (ref 0))
+  ($define! ll-lifted  (ref ()))
 
   ($define! (ll-fresh-sym hint)
     (string->sym (string-append (sym->string hint) "$" (show (atomic-add! ll-counter 1)))))
@@ -297,7 +297,7 @@
                  (body2 (ll-transform body1 new-ps)))
            (ref-set! ll-lifted
              (cons (@ '$define! new-sym (@ '$lambda new-ps body2))
-                   (deref! ll-lifted)))
+                   (deref ll-lifted)))
            (ll-emit-lifted-group! (cdr group) env-map fvs))))
 
   ($define! (ll-lift-begin stmts scope)
@@ -379,7 +379,7 @@
                         (@ '$define! lhs
                               (@ '$lambda ps (ll-transform body (ll-param-syms ps)))))
                        (_ (ll-transform st ()))))
-                   (lifted (reverse (deref! ll-lifted))))
+                   (lifted (reverse (deref ll-lifted))))
              (ll-lift-top-stmts rest (cons st1 (append (reverse lifted) acc)))))))
 
   ($define! (lambda-lift-program ast)
@@ -388,7 +388,7 @@
     ($match ast
       (('$begin . stmts) (cons '$begin (ll-lift-top-stmts stmts ())))
       (_ ($let ((ast1 (ll-transform ast ()))
-                (lifted (reverse (deref! ll-lifted))))
+                (lifted (reverse (deref ll-lifted))))
            ($if (null? lifted)
                 ast1
                 (cons '$begin (append lifted (@ ast1))))))))

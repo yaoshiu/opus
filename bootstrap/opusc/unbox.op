@@ -4,7 +4,7 @@
   ($import bootstrap/opusc/parser (lookup-assoc))
   ($import bootstrap/opusc/peval (redefined-syms))
 
-  ($define! direct-fns (ref! ()))
+  ($define! direct-fns (ref ()))
 
   ($define! (lookup-direct-fn s xs)
     ($if (null? xs)
@@ -14,15 +14,15 @@
               (lookup-direct-fn s (cdr xs)))))
 
   ;; Unboxed int64_t specialization with overflow deopt to Val/GMP!
-  ($define! unboxed-fns (ref! ()))
+  ($define! unboxed-fns (ref ()))
 
   ($define! (int-bin-op? s)
-    ($if (dict-has?! (deref! redefined-syms) s)
+    ($if (dict-has? (deref redefined-syms) s)
          false
          ($or (= s '+) (= s '-) (= s '*) (= s '/))))
 
   ($define! (int-cmp-op? s)
-    ($if (dict-has?! (deref! redefined-syms) s)
+    ($if (dict-has? (deref redefined-syms) s)
          false
          ($or (= s '=) (= s '<) (= s '<=) (= s '>) (= s '>=))))
 
@@ -80,8 +80,8 @@
                   (int-expr? self-name arity params (cadr args))))
            (($and (sym? hd) ($and (= hd self-name) (= (length args) arity)))
             (int-list? self-name arity params args))
-           (($and (sym? hd) (lookup-direct-fn hd (deref! unboxed-fns)))
-            ($let ((uf (lookup-direct-fn hd (deref! unboxed-fns))))
+           (($and (sym? hd) (lookup-direct-fn hd (deref unboxed-fns)))
+            ($let ((uf (lookup-direct-fn hd (deref unboxed-fns))))
               ($and (= (length args) (cadr uf))
                     (int-list? self-name arity params args))))
            (true false))))
@@ -138,7 +138,7 @@
            ((= hd self-name)
             (string-append uname "(" (gen-u-args self-name uname umap args) ")"))
            (true
-            ($let ((uf (lookup-direct-fn hd (deref! unboxed-fns))))
+            ($let ((uf (lookup-direct-fn hd (deref unboxed-fns))))
               (string-append (car uf) "(" (gen-u-args self-name uname umap args) ")"))))))
       (true "0LL")))
 
@@ -177,10 +177,10 @@
 
 
   ;; Unboxed double floating-point specialization (pure native SSE/AVX registers, zero boxing!)
-  ($define! unboxed-flt-fns (ref! ()))
+  ($define! unboxed-flt-fns (ref ()))
 
   ($define! (flt-un-op? s)
-    ($and (not (dict-has?! (deref! redefined-syms) s))
+    ($and (not (dict-has? (deref redefined-syms) s))
           (member? s '(neg abs sqrt sin cos tan exp log floor ceil round))))
 
   ($define! (flt-un-c s)
@@ -253,7 +253,7 @@
            (($and (sym? self-name) ($and (= hd self-name) (= (length args) arity)))
             (flt-args-ok? self-name arity params args))
            ((sym? hd)
-            ($let ((ff (lookup-direct-fn hd (deref! unboxed-flt-fns))))
+            ($let ((ff (lookup-direct-fn hd (deref unboxed-flt-fns))))
               ($and ff ($and (= (length args) (cadr ff)) (flt-args-ok? self-name arity params args)))))
            (true false))))
       (true false)))
@@ -320,7 +320,7 @@
            ((= hd self-name)
             (string-append fname "(" (gen-f-args self-name fname fmap args true) ")"))
            (true
-            ($let ((ff (lookup-direct-fn hd (deref! unboxed-flt-fns))))
+            ($let ((ff (lookup-direct-fn hd (deref unboxed-flt-fns))))
               (string-append (car ff) "(" (gen-f-args self-name fname fmap args true) ")"))))))
       (true "0.0")))
 

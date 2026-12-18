@@ -8,23 +8,23 @@ $module
   $import std/effects (reset! shift!)
 
   ;; Scheduler state (single-threaded cooperative M:1 runtime — zero locks!)
-  $define! *loop*    (ref! 0)
-  $define! *q-head*  (ref! ())
-  $define! *q-tail*  (ref! ())
-  $define! *timers*  (ref! ())
-  $define! *pending* (ref! (dict!))
+  $define! *loop*    (ref 0)
+  $define! *q-head*  (ref ())
+  $define! *q-tail*  (ref ())
+  $define! *timers*  (ref ())
+  $define! *pending* (ref (dict))
 
   ;; Amortized O(1) FIFO ready queue
   $define! (enqueue! thunk)
-    ref-set! *q-tail* (cons thunk (deref! *q-tail*))
+    ref-set! *q-tail* (cons thunk (deref *q-tail*))
 
   $define! (dequeue!)
-    $let ((h (deref! *q-head*)))
+    $let ((h (deref *q-head*)))
       $if (pair? h)
         $begin
           ref-set! *q-head* (cdr h)
           car h
-        $let ((t (deref! *q-tail*)))
+        $let ((t (deref *q-tail*)))
           $if (null? t)
             id false
             $let ((rev (reverse t)))
@@ -34,8 +34,8 @@ $module
 
   ;; Timer queue helpers
   $define! (wake-timers!)
-    $let ((now (now-ms!)))
-      $loop go ((ts (deref! *timers*)) (keep ()))
+    $let ((now (os/now-ms)))
+      $loop go ((ts (deref *timers*)) (keep ()))
         $match ts
           () (ref-set! *timers* keep)
           ((dl . k) . rest)
@@ -46,10 +46,10 @@ $module
               go rest (cons (cons dl k) keep)
 
   $define! (next-timeout-ms)
-    $let ((ts (deref! *timers*)))
+    $let ((ts (deref *timers*)))
       $if (null? ts)
         id -1
-        $let ((now (now-ms!)))
+        $let ((now (os/now-ms)))
           $loop go ((xs ts) (best -1))
             $match xs
               () ($if (< best 0) 0 best)
@@ -59,23 +59,23 @@ $module
                     go rest ($if ($or (< best 0) (< r best)) r best)
 
   $define! (has-waiters?)
-    $or (pair? (deref! *timers*)) (> (dict-len! (deref! *pending*)) 0)
+    $or (pair? (deref *timers*)) (> (dict-len (deref *pending*)) 0)
 
   $define! (dispatch-io-events! evs)
-    $let ((p (deref! *pending*)))
+    $let ((p (deref *pending*)))
       $loop go ((xs evs))
         $match xs
           () ()
           ((req-id . val) . rest)
-            $when (dict-has?! p req-id)
-              $let ((k (dict-get! p req-id)))
+            $when (dict-has? p req-id)
+              $let ((k (dict-get p req-id)))
                 dict-del! p req-id
                 enqueue! ($lambda () (k val))
             go rest
 
   $define! (poll-io!)
     $let ((to (next-timeout-ms)))
-      $let ((evs (io-loop-step! (deref! *loop*) to)))
+      $let ((evs (io/loop-step! (deref *loop*) to)))
         dispatch-io-events! evs
         wake-timers!
 
@@ -83,7 +83,7 @@ $module
   $define! (await-io! req-id)
     shift!
       $lambda (k)
-        dict-set! (deref! *pending*) req-id k
+        dict-set! (deref *pending*) req-id k
 
   ;; ============================================================
   ;; Public Colorless Async API
@@ -99,38 +99,38 @@ $module
           enqueue! ($lambda () (k ()))
 
     $define! (sleep-ms! ms)
-      $let ((dl (+ (now-ms!) ms)))
+      $let ((dl (+ (os/now-ms) ms)))
         shift!
           $lambda (k)
-            ref-set! *timers* (cons (cons dl k) (deref! *timers*))
+            ref-set! *timers* (cons (cons dl k) (deref *timers*))
 
     ;; Lock-free coroutine channel (FIFO)
-    $define! (chan!)
-      @ (ref! ()) (ref! ()) (ref! ())
+    $define! (chan)
+      @ (ref ()) (ref ()) (ref ())
 
     $define! (send! ch val)
       $let*
         (bh (car ch))
           bt (cadr ch)
           ws (caddr ch)
-          wlist (deref! ws)
+          wlist (deref ws)
         $if (pair? wlist)
           $let ((k (car wlist)))
             ref-set! ws (cdr wlist)
             enqueue! ($lambda () (k val))
-          ref-set! bt (cons val (deref! bt))
+          ref-set! bt (cons val (deref bt))
 
     $define! (recv! ch)
       $let*
         (bh (car ch))
           bt (cadr ch)
           ws (caddr ch)
-          h (deref! bh)
+          h (deref bh)
         $if (pair? h)
           $begin
             ref-set! bh (cdr h)
             car h
-          $let ((t (deref! bt)))
+          $let ((t (deref bt)))
             $if (pair? t)
               $let ((rev (reverse t)))
                 ref-set! bt ()
@@ -138,43 +138,43 @@ $module
                 car rev
               shift!
                 $lambda (k)
-                  ref-set! ws (append (deref! ws) (@ k))
+                  ref-set! ws (append (deref ws) (@ k))
 
     ;; Structured concurrency: run f concurrently across xs, preserve order
     $define! (async-map f xs)
-      $let ((chs (map ($lambda (x) ($let ((ch (chan!))) ($begin (go! ($lambda () (send! ch (f x)))) ch))) xs)))
+      $let ((chs (map ($lambda (x) ($let ((ch (chan))) ($begin (go! ($lambda () (send! ch (f x)))) ch))) xs)))
         map recv! chs
 
     ;; Platform-neutral completion-based colorless TCP
     $define! (listen! host port)
-      io-tcp-listen! (deref! *loop*) host port
+      io/tcp-listen! (deref *loop*) host port
 
     $define! (accept! srv)
-      $let ((r (io-tcp-accept! (deref! *loop*) srv)))
+      $let ((r (io/tcp-accept! (deref *loop*) srv)))
         $if (pair? r)
           cdr r
           await-io! r
 
     $define! (connect! host port)
-      await-io! (io-tcp-connect! (deref! *loop*) host port)
+      await-io! (io/tcp-connect! (deref *loop*) host port)
 
     $define! (recv-str! h maxn)
-      await-io! (io-tcp-read! (deref! *loop*) h maxn)
+      await-io! (io/tcp-read! (deref *loop*) h maxn)
 
     $define! (send-str! h data)
-      await-io! (io-tcp-write! (deref! *loop*) h data)
+      await-io! (io/tcp-write! (deref *loop*) h data)
 
     $define! (close! h)
-      io-tcp-close! h
+      io/tcp-close! h
 
     ;; Run main thunk inside the completion event loop until all fibers complete
     $define! (run! main-thunk)
-      $let ((lp (io-loop-new!)) (res (ref! ())))
+      $let ((lp (io/loop-new)) (res (ref ())))
         ref-set! *loop* lp
         ref-set! *q-head* ()
         ref-set! *q-tail* ()
         ref-set! *timers* ()
-        ref-set! *pending* (dict!)
+        ref-set! *pending* (dict)
         enqueue! ($lambda () (ref-set! res (main-thunk)))
         $loop loop ()
           wake-timers!
@@ -188,5 +188,5 @@ $module
                   poll-io!
                   loop
                 $begin
-                  io-loop-close! lp
-                  deref! res
+                  io/loop-close! lp
+                  deref res

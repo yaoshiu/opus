@@ -7,16 +7,16 @@
 
 ($begin
   ($import bootstrap/opusc/parser (*prelude-src* is-char-list? maybe-indent parse-expr parse-file resolve-module-path))
-  ($define! redefined-syms (ref! (dict!)))
-  ($define! mc-loader-hook (ref! ($lambda (_) false)))
-  ($define! pe-lift-counter (ref! 0))
-  ($define! pe-tmp-counter (ref! 0))
-  ($define! pe-hoisted-defs (ref! ()))
-  ($define! pe-root-env (ref! ()))
-  ($define! pe-def-counts (ref! false))
-  ($define! pe-preexpanding (ref! false))
-  ($define! pe-lam-depth (ref! 0))
-  ($define! pe-static-stack (ref! ()))
+  ($define! redefined-syms (ref (dict)))
+  ($define! mc-loader-hook (ref ($lambda (_) false)))
+  ($define! pe-lift-counter (ref 0))
+  ($define! pe-tmp-counter (ref 0))
+  ($define! pe-hoisted-defs (ref ()))
+  ($define! pe-root-env (ref ()))
+  ($define! pe-def-counts (ref false))
+  ($define! pe-preexpanding (ref false))
+  ($define! pe-lam-depth (ref 0))
+  ($define! pe-static-stack (ref ()))
 
   ($define! (pe-reentered-in-lambda? box cur-d stk)
     ($if (null? stk)
@@ -26,25 +26,25 @@
               (pe-reentered-in-lambda? box cur-d (cdr stk)))))
 
   ($define! (pe-fresh-lift hint)
-    ($let ((n (+ (deref! pe-lift-counter) 1)))
+    ($let ((n (+ (deref pe-lift-counter) 1)))
       (ref-set! pe-lift-counter n)
       (string->sym
         (string-append ($if (sym? hint) (string-append (sym->string hint) "$p") "__pe_lift_")
                        (show n)))))
 
   ($define! (pe-fresh-tmp)
-    ($let ((n (+ (deref! pe-tmp-counter) 1)))
+    ($let ((n (+ (deref pe-tmp-counter) 1)))
       (ref-set! pe-tmp-counter n)
       (string->sym (string-append "__pe_" (show n)))))
 
   ($define! (pe-mk-env parent)
-    (@ 'senv (dict!) parent ($if (null? parent) false (pe-env-isolated? parent))))
+    (@ 'senv (dict) parent ($if (null? parent) false (pe-env-isolated? parent))))
 
   ($define! (pe-mk-nonisolated-env parent)
-    (@ 'senv (dict!) parent false))
+    (@ 'senv (dict) parent false))
 
   ($define! (pe-mk-isolated-env parent)
-    (@ 'senv (dict!) parent true))
+    (@ 'senv (dict) parent true))
 
   ($define! (pe-env-isolated? senv)
     ($if (null? senv) false (cadr (cdr (cdr senv)))))
@@ -56,8 +56,8 @@
     ($if (null? senv)
          false
          ($let ((tbl (cadr senv)))
-           ($if (dict-has?! tbl sym)
-                (dict-get! tbl sym)
+           ($if (dict-has? tbl sym)
+                (dict-get tbl sym)
                 (pe-env-get (caddr senv) sym)))))
 
   ;; First-class compile-time objects live directly inside '(static . val)
@@ -101,8 +101,8 @@
             (body (caddr info))
             (tail3 (cdr (cdr (cdr info))))
             (box (car tail3))
-            (hint ($if (pair? (cdr tail3)) (deref! (cadr tail3)) false))
-            (cached (deref! box)))
+            (hint ($if (pair? (cdr tail3)) (deref (cadr tail3)) false))
+            (cached (deref box)))
       ($if cached
            cached
            ($let ((nm (pe-fresh-lift hint))
@@ -112,7 +112,7 @@
              ($let ((br (pe-eval cenv body (+ depth 1))))
                (ref-set! pe-hoisted-defs
                          (cons (@ '$define! nm (@ '$lambda params (pe-res->ast br)))
-                               (deref! pe-hoisted-defs)))
+                               (deref pe-hoisted-defs)))
                nm)))))
 
   ($define! (pe-has-nested-obj? v)
@@ -128,7 +128,7 @@
         ((= otag '%ext-ref) (cons '$ext-ref (cdr v)))
         ((= otag '%ext-val) (cons '$ext-val (cdr v)))
         ((= otag '%clos)
-         ($if (deref! pe-preexpanding)
+         ($if (deref pe-preexpanding)
               v
               ($let* ((info (cdr v))
                       (def-senv (car info)))
@@ -137,18 +137,18 @@
                      ($let ((cenv (pe-mk-env def-senv))
                             (params (cadr info))
                             (body (caddr info))
-                            (prev-lam (deref! pe-lam-depth)))
+                            (prev-lam (deref pe-lam-depth)))
                        (pe-bind-dyn-ptree! cenv params)
                        (ref-set! pe-lam-depth (+ prev-lam 1))
                        ($let ((br (pe-eval cenv body 0)))
                          (ref-set! pe-lam-depth prev-lam)
                          (@ '$lambda params (pe-res->ast br))))))))
         ((= otag '%env)
-         ($if ($and (deref! pe-preexpanding) (pe-env-isolated? (cdr v)))
+         ($if ($and (deref pe-preexpanding) (pe-env-isolated? (cdr v)))
               v
               '(env)))
         ((= otag '%vau)
-         ($if (deref! pe-preexpanding)
+         ($if (deref pe-preexpanding)
               v
               ($let ((info (cdr v)))
                 (@ '$vau (cadr info) (caddr info) (cadr (cdr (cdr info)))))))
@@ -158,7 +158,7 @@
         ((bool? v) v)
         ((char? v) v)
         ((string? v) v)
-        (($and (pair? v) ($and (not (deref! pe-preexpanding)) (pe-has-nested-obj? v)))
+        (($and (pair? v) ($and (not (deref pe-preexpanding)) (pe-has-nested-obj? v)))
          (@ 'cons (pe-val->ast (car v)) (pe-val->ast (cdr v))))
         (true (@ '$quote v)))))
 
@@ -192,10 +192,10 @@
               true
               (pe-has-obj? (cdr rs)))))
 
-  ($define! pe-in-comptime (ref! 0))
+  ($define! pe-in-comptime (ref 0))
 
   ($define! (pe-apply-pure s vals)
-    ($if (> (deref! pe-in-comptime) 0)
+    ($if (> (deref pe-in-comptime) 0)
          (try-apply-prim s vals)
          (try-apply-pure s vals)))
 
@@ -211,15 +211,15 @@
              ($when ($and (= hd '$define!) (pair? args))
                ($let ((s (pe-def-head (car args))))
                  ($when (sym? s)
-                   ($let ((cur ($if (dict-has?! tbl s) (dict-get! tbl s) 0)))
+                   ($let ((cur ($if (dict-has? tbl s) (dict-get tbl s) 0)))
                      (dict-set! tbl s (+ cur 1))))))
              (pe-count-defs-go hd tbl)
              (pe-count-defs-go args tbl)))))
 
   ($define! (pe-immutable-sym? s)
-    ($let ((tbl (deref! pe-def-counts)))
+    ($let ((tbl (deref pe-def-counts)))
       ($if tbl
-           (<= ($if (dict-has?! tbl s) (dict-get! tbl s) 0) 1)
+           (<= ($if (dict-has? tbl s) (dict-get tbl s) 0) 1)
            false)))
 
   ($define! (pe-flatten-begin es acc)
@@ -339,8 +339,8 @@
             (params (cadr info))
             (body (caddr info))
             (tail3 (cdr (cdr (cdr info))))
-            (box-nm (deref! (car tail3)))
-            (hint-nm ($if (pair? (cdr tail3)) (deref! (cadr tail3)) false)))
+            (box-nm (deref (car tail3)))
+            (hint-nm ($if (pair? (cdr tail3)) (deref (cadr tail3)) false)))
       ($if ($and (< depth 256)
                  (<= (pe-ast-size body) 16)
                  ($or (not (sym? box-nm)) (= (pe-count-occ box-nm body) 0))
@@ -380,7 +380,7 @@
                            hit
                            (cons 'dyn e)))
                      (true (cons 'dyn e))))
-                 ($if ($and (pure-prim? e) (not (dict-has?! (deref! redefined-syms) e)))
+                 ($if ($and (pure-prim? e) (not (dict-has? (deref redefined-syms) e)))
                       (cons 'static (cons '%prim e))
                       (cons 'dyn e)))))))
       ((pair? e)
@@ -389,12 +389,12 @@
                (args (cdr e)))
          ($cond
            ((= hd '$comptime!)
-            ($if (deref! pe-preexpanding)
+            ($if (deref pe-preexpanding)
                  (cons 'dyn e)
                  ($begin
-                   (ref-set! pe-in-comptime (+ (deref! pe-in-comptime) 1))
+                   (ref-set! pe-in-comptime (+ (deref pe-in-comptime) 1))
                    ($let ((ir (pe-eval senv (car args) (+ depth 1))))
-                     (ref-set! pe-in-comptime (- (deref! pe-in-comptime) 1))
+                     (ref-set! pe-in-comptime (- (deref pe-in-comptime) 1))
                      ($if (= (car ir) 'static)
                           ir
                           (cons 'static ((child (env)) (pe-res->ast ir))))))))
@@ -402,12 +402,12 @@
            (($and (= (pe-obj-tag hd0) '%prim) (= (cdr hd0) '$raw-import!))
             ($let ((path (pe-resolve-path (car args))))
               ($if path
-                   ($let ((saved-ct (deref! pe-in-comptime)))
+                   ($let ((saved-ct (deref pe-in-comptime)))
                      (ref-set! pe-in-comptime 0)
-                     ($let* ((cached ((deref! mc-loader-hook) path))
+                     ($let* ((cached ((deref mc-loader-hook) path))
                              (res ($if cached
                                        cached
-                                       ($let* ((raw (read-file! path))
+                                       ($let* ((raw (fs/read path))
                                                (src (maybe-indent path raw))
                                                (mod-ast (parse-file path src)))
                                          (pe-eval senv mod-ast 0)))))
@@ -421,7 +421,7 @@
                    ($if (pe-truthy? (cdr cr))
                         (pe-eval senv (cadr args) (+ depth 1))
                         (pe-eval senv (caddr args) (+ depth 1)))
-                   ($let ((saved-ct (deref! pe-in-comptime)))
+                   ($let ((saved-ct (deref pe-in-comptime)))
                      (ref-set! pe-in-comptime 0)
                      ($let ((tr (pe-eval senv (cadr args) (+ depth 1)))
                             (fr (pe-eval senv (caddr args) (+ depth 1))))
@@ -449,17 +449,17 @@
                  ($let ((rr (pe-eval senv rhs (+ depth 1))))
                    ($when ($and (= (car rr) 'static) (= (pe-obj-tag (cdr rr)) '%clos))
                      ($let ((t4 (cdr (cdr (cdr (cdr (cdr (cdr rr))))))))
-                       ($when ($and (pair? t4) (not (deref! (car t4))))
+                       ($when ($and (pair? t4) (not (deref (car t4))))
                          (ref-set! (car t4) lhs))))
                    ($if (pe-env-isolated? senv)
                         ($if (= (car rr) 'dyn)
                              ($let ((nm (pe-fresh-lift lhs)))
                                (ref-set! pe-hoisted-defs
-                                         (cons (@ '$define! nm (cdr rr)) (deref! pe-hoisted-defs)))
+                                         (cons (@ '$define! nm (cdr rr)) (deref pe-hoisted-defs)))
                                (pe-env-def! senv lhs (cons 'dyn nm))
                                (cons 'static ()))
                              ($let ((val
-                                      ($if ($and (not (deref! pe-preexpanding))
+                                      ($if ($and (not (deref pe-preexpanding))
                                                  ($and (= (pe-obj-tag (cdr rr)) '%clos)
                                                        (pe-env-isolated? (car (cdr (cdr rr))))))
                                            ($let* ((info (cdr (cdr rr)))
@@ -497,7 +497,7 @@
                 (true (cons 'dyn e)))))
 
            ((= hd '$vau)
-            ($if ($and (deref! pe-preexpanding) (!= (cadr args) '_))
+            ($if ($and (deref pe-preexpanding) (!= (cadr args) '_))
                  (cons 'dyn e)
                  (cons 'static (@ '%vau senv (car args) (cadr args) (caddr args)))))
 
@@ -510,15 +510,15 @@
                            (vsenv (car vinfo))
                            (params (cadr vinfo))
                            (body (cadr (cdr (cdr vinfo)))))
-                     ($if ($and (deref! pe-preexpanding) (not (pe-env-isolated? vsenv)))
+                     ($if ($and (deref pe-preexpanding) (not (pe-env-isolated? vsenv)))
                           ($let ((cenv (pe-mk-env vsenv))
-                                 (prev-lam (deref! pe-lam-depth)))
+                                 (prev-lam (deref pe-lam-depth)))
                             (pe-bind-dyn-ptree! cenv params)
                             (ref-set! pe-lam-depth (+ prev-lam 1))
                             ($let ((br (pe-eval cenv body (+ depth 1))))
                               (ref-set! pe-lam-depth prev-lam)
                               (cons 'dyn (@ '$lambda params (pe-res->ast br)))))
-                          (cons 'static (@ '%clos vsenv params body (ref! false) (ref! false)))))
+                          (cons 'static (@ '%clos vsenv params body (ref false) (ref false)))))
                    (cons 'dyn (@ 'wrap (pe-res->ast ar))))))
 
            (true
@@ -549,24 +549,24 @@
                          (box (car (cdr (cdr (cdr info)))))
                          (ars (pe-eval-list senv args (+ depth 1))))
                    ($if ($and (pe-all-static? ars)
-                              (not (pe-reentered-in-lambda? box (deref! pe-lam-depth) (deref! pe-static-stack))))
+                              (not (pe-reentered-in-lambda? box (deref pe-lam-depth) (deref pe-static-stack))))
                         ($let ((cenv (pe-mk-env def-senv)))
                           ($if (pe-bind-ptree! cenv params (map cdr ars))
-                               ($let ((prev-stk (deref! pe-static-stack)))
-                                 (ref-set! pe-static-stack (cons (cons box (deref! pe-lam-depth)) prev-stk))
+                               ($let ((prev-stk (deref pe-static-stack)))
+                                 (ref-set! pe-static-stack (cons (cons box (deref pe-lam-depth)) prev-stk))
                                  ($let ((br (pe-eval cenv body (+ depth 1))))
                                    (ref-set! pe-static-stack prev-stk)
                                    ($if ($or (= (car br) 'static) (not (sym? hd)))
                                         br
-                                        ($if (deref! pe-preexpanding)
+                                        ($if (deref pe-preexpanding)
                                              (cons 'dyn (cons hd (map pe-res->ast ars)))
                                              ($let ((nm (pe-lift-clos info depth)))
                                                (cons 'dyn (cons nm (map pe-res->ast ars))))))))
-                               ($if (deref! pe-preexpanding)
+                               ($if (deref pe-preexpanding)
                                     (cons 'dyn (cons hd (map pe-res->ast ars)))
                                     ($let ((nm (pe-lift-clos info depth)))
                                       (cons 'dyn (cons nm (map pe-res->ast ars)))))))
-                        ($if (deref! pe-preexpanding)
+                        ($if (deref pe-preexpanding)
                              (cons 'dyn (cons hd (map pe-res->ast ars)))
                              ($let ((inlined (pe-try-inline-clos info ars depth)))
                                ($if inlined
@@ -585,7 +585,7 @@
                  ($let ((ar (pe-eval senv (car args) (+ depth 1))))
                    ($if (= (car ar) 'static)
                         (pe-eval (cdr (cdr hr)) (cdr ar) (+ depth 1))
-                        (cons 'dyn (@ ($if (deref! pe-preexpanding) hd (pe-res->ast hr)) (pe-res->ast ar))))))
+                        (cons 'dyn (@ ($if (deref pe-preexpanding) hd (pe-res->ast hr)) (pe-res->ast ar))))))
 
                 ;; External precompiled module function call
                 ((= hotag '%ext-ref)
@@ -596,7 +596,7 @@
                 ((= hotag '%prim)
                  ($let ((psym (cdr (cdr hr)))
                         (ars (pe-eval-list senv args (+ depth 1))))
-                   ($if ($and (not (dict-has?! (deref! redefined-syms) psym))
+                   ($if ($and (not (dict-has? (deref redefined-syms) psym))
                               (pe-all-static? ars))
                         ($let ((folded (pe-apply-pure psym (map cdr ars))))
                           ($if folded
@@ -608,7 +608,7 @@
                 (true
                  ($let ((ars (pe-eval-list senv args (+ depth 1))))
                    ($if ($and (sym? hd)
-                              (not (dict-has?! (deref! redefined-syms) hd))
+                              (not (dict-has? (deref redefined-syms) hd))
                               (pe-all-static? ars))
                         ($let ((folded (pe-apply-pure hd (map cdr ars))))
                           ($if folded
@@ -625,10 +625,10 @@
       (pe-env-def! senv (car syms) (cons 'static (cons '%prim (car syms))))
       (pe-seed-prims! senv (cdr syms))))
 
-  ($define! *prelude-ast-cache* (ref! false))
+  ($define! *prelude-ast-cache* (ref false))
 
   ($define! (get-prelude-ast)
-    ($let ((cached (deref! *prelude-ast-cache*)))
+    ($let ((cached (deref *prelude-ast-cache*)))
       ($if cached
            cached
            ($let ((ast (car (parse-expr *prelude-src*))))
@@ -645,7 +645,7 @@
         root)))
 
   ($define! (peval-program ast)
-    ($let ((tbl (dict!)))
+    ($let ((tbl (dict)))
       ($begin
         (ref-set! pe-lift-counter 0)
         (ref-set! pe-tmp-counter 0)
@@ -653,7 +653,7 @@
         (pe-count-defs-go ast tbl)
         (ref-set! pe-def-counts tbl)
         ($let* ((res (pe-res->ast (pe-eval (pe-init-root-env) ast 0)))
-                (hoisted (reverse (deref! pe-hoisted-defs))))
+                (hoisted (reverse (deref pe-hoisted-defs))))
           ($if (null? hoisted)
                res
                ($if ($and (pair? res) (= (car res) '$begin))

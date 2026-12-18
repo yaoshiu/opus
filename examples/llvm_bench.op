@@ -3,11 +3,11 @@
 
 ($begin
   ($define! (bench label thunk)
-    ($let* ((t0 (now-ms!))
+    ($let* ((t0 (os/now-ms))
             (res (thunk))
-            (dt (- (now-ms!) t0)))
+            (dt (- (os/now-ms) t0)))
       ($begin
-        (displayln! (string-append label ": " (show dt) "ms  (result = " (show res) ")"))
+        (io/displayln! (string-append label ": " (show dt) "ms  (result = " (show res) ")"))
         dt)))
 
   ;; 1. fib-rec(38)
@@ -54,7 +54,7 @@
     ($if (= n 0) acc (sum-llvm (- n 1) (+ acc n))))
   (llvm-compile! sum-llvm)
 
-  (displayln! "=== Opus Haskell-JIT vs Opus LLVM -O3 x86_64 JIT ===")
+  (io/displayln! "=== Opus Haskell-JIT vs Opus LLVM -O3 x86_64 JIT ===")
   (bench "fib(38)       [Haskell-JIT]" ($lambda () (fib-hs 38)))
   (bench "fib(38)       [LLVM x86_64]" ($lambda () (fib-llvm 38)))
   (bench "tak(24,16,8)  [Haskell-JIT]" ($lambda () (tak-hs 24 16 8)))

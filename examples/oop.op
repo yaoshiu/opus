@@ -13,7 +13,7 @@
             ($let* ((sup ($if (null? parent) false (env parent)))
                     (cls (child ($if sup sup env))))
               (cls (@ $define! 'super sup))
-              (cls (@ $define! '__id__ (ref! ())))
+              (cls (@ $define! '__id__ (ref ())))
               ($if sup
                    (cls (@ $define! '$super
                            ($vau (self method . args) cenv

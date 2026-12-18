@@ -43,16 +43,16 @@
   ($define! d (new! Dog "Rex" "Corgi"))
   ($define! g (new! GuideDog "Buddy" "Labrador"))
 
-  (displayln! ($-> a intro))
-  (displayln! ($-> d intro))
-  (displayln! ($-> g intro))
+  (io/displayln! ($-> a intro))
+  (io/displayln! ($-> d intro))
+  (io/displayln! ($-> g intro))
 
   ;; Mutable instance state
   ($-> d eat! 25)
-  (displayln! (string-append "After eating: " ($-> d intro)))
+  (io/displayln! (string-append "After eating: " ($-> d intro)))
 
   ;; Runtime type hierarchy checks
-  (displayln! (list 'is-a?
+  (io/displayln! (list 'is-a?
                     (is-a? g GuideDog)
                     (is-a? g Dog)
                     (is-a? g Animal)
@@ -62,4 +62,4 @@
   ;; Existing Dog and GuideDog instances inherit it immediately via prototype chain!
   (Animal '($define! (shout self)
              (string-append ">>> " ($-> self speak) " <<<")))
-  (displayln! ($-> g shout)))
+  (io/displayln! ($-> g shout)))

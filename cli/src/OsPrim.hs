@@ -262,34 +262,34 @@ expectFd fnName v = throwError $ TypeError $ fnName <> " expects a tcp socket, g
 
 readFilePrim :: SExpr -> Eval SExpr
 readFilePrim pathExpr = do
-  path <- expectStr "read-file!" pathExpr
+  path <- expectStr "fs/read" pathExpr
   liftIOCatch $ strToSExpr . T.unpack <$> TIO.readFile path
 
 writeFilePrim :: SExpr -> SExpr -> Eval SExpr
 writeFilePrim pathExpr contentExpr = do
-  path <- expectStr "write-file!" pathExpr
-  content <- expectStr "write-file!" contentExpr
+  path <- expectStr "fs/write!" pathExpr
+  content <- expectStr "fs/write!" contentExpr
   liftIOCatch $ TIO.writeFile path (T.pack content) >> pure SNil
 
 appendFilePrim :: SExpr -> SExpr -> Eval SExpr
 appendFilePrim pathExpr contentExpr = do
-  path <- expectStr "append-file!" pathExpr
-  content <- expectStr "append-file!" contentExpr
+  path <- expectStr "fs/append!" pathExpr
+  content <- expectStr "fs/append!" contentExpr
   liftIOCatch $ TIO.appendFile path (T.pack content) >> pure SNil
 
 fileExistsPrim :: SExpr -> Eval SExpr
 fileExistsPrim pathExpr = do
-  path <- expectStr "file-exists?!" pathExpr
+  path <- expectStr "fs/exists?" pathExpr
   liftIOCatch $ SBool <$> doesFileExist path
 
 listDirPrim :: SExpr -> Eval SExpr
 listDirPrim pathExpr = do
-  path <- expectStr "list-dir!" pathExpr
+  path <- expectStr "fs/list-dir" pathExpr
   liftIOCatch $ foldr (SPair . strToSExpr) SNil <$> listDirectory path
 
 getenvPrim :: SExpr -> Eval SExpr
 getenvPrim nameExpr = do
-  name <- expectStr "getenv!" nameExpr
+  name <- expectStr "os/env" nameExpr
   mVal <- liftIO $ lookupEnv name
   pure $ case mVal of
     Just v -> strToSExpr v
@@ -297,7 +297,7 @@ getenvPrim nameExpr = do
 
 execPrim :: SExpr -> Eval SExpr
 execPrim cmdExpr = do
-  cmd <- expectStr "exec!" cmdExpr
+  cmd <- expectStr "os/exec!" cmdExpr
   liftIOCatch $ do
     (ec, out, err) <- readCreateProcessWithExitCode (shell cmd) ""
     let code = case ec of
@@ -307,7 +307,7 @@ execPrim cmdExpr = do
 
 exitPrim :: SExpr -> Eval SExpr
 exitPrim codeExpr = do
-  code <- expectInt "exit!" codeExpr
+  code <- expectInt "os/exit!" codeExpr
   liftIO $ exitWith (if code == 0 then ExitSuccess else ExitFailure code)
 
 tcpListenPrim :: SExpr -> SExpr -> Eval SExpr
@@ -358,28 +358,28 @@ strHashPrim expr = do
 
 mkdirPPrim :: SExpr -> Eval SExpr
 mkdirPPrim pathExpr = do
-  path <- expectStr "mkdir-p!" pathExpr
+  path <- expectStr "fs/mkdir-p!" pathExpr
   liftIOCatch $ createDirectoryIfMissing True path >> pure SNil
 
 removeFilePrim :: SExpr -> Eval SExpr
 removeFilePrim pathExpr = do
-  path <- expectStr "remove-file!" pathExpr
+  path <- expectStr "fs/remove!" pathExpr
   liftIOCatch $ (removeFile path `catch` (\(_ :: SomeException) -> pure ())) >> pure SNil
 
 osPrimitives :: [String] -> [(Text, SExpr)]
 osPrimitives scriptArgs =
-  [ ("read-file!", unaryApp readFilePrim),
-    ("write-file!", binaryApp writeFilePrim),
-    ("append-file!", binaryApp appendFilePrim),
-    ("file-exists?!", unaryApp fileExistsPrim),
-    ("list-dir!", unaryApp listDirPrim),
-    ("mkdir-p!", unaryApp mkdirPPrim),
-    ("remove-file!", unaryApp removeFilePrim),
+  [ ("fs/read", unaryApp readFilePrim),
+    ("fs/write!", binaryApp writeFilePrim),
+    ("fs/append!", binaryApp appendFilePrim),
+    ("fs/exists?", unaryApp fileExistsPrim),
+    ("fs/list-dir", unaryApp listDirPrim),
+    ("fs/mkdir-p!", unaryApp mkdirPPrim),
+    ("fs/remove!", unaryApp removeFilePrim),
     ("str-hash", unaryApp strHashPrim),
-    ("getenv!", unaryApp getenvPrim),
-    ("cli-args!", nullaryApp $ pure $ foldr (SPair . strToSExpr) SNil scriptArgs),
-    ("exec!", unaryApp execPrim),
-    ("exit!", unaryApp exitPrim),
+    ("os/env", unaryApp getenvPrim),
+    ("os/args", nullaryApp $ pure $ foldr (SPair . strToSExpr) SNil scriptArgs),
+    ("os/exec!", unaryApp execPrim),
+    ("os/exit!", unaryApp exitPrim),
     ("tcp-listen!", binaryApp tcpListenPrim),
     ("tcp-accept!", unaryApp tcpAcceptPrim),
     ("tcp-connect!", binaryApp tcpConnectPrim),

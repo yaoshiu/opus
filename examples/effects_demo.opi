@@ -7,7 +7,7 @@ $begin
   $define! r1
     $handle (+ 10 (perform! 'fail "division by zero"))
       (fail msg k) (string-append "caught: " msg)
-  displayln! (string-append "1. Exception:     " r1)
+  io/displayln! (string-append "1. Exception:     " r1)
 
   ;; 2. Nested Dependency Injection / Reader (auto-delegates unhandled effects!)
   $define! (greet)
@@ -17,7 +17,7 @@ $begin
       $handle (greet)
         (ask-lang k) (k "Opus AOT")
       (ask-user k) (k "Alice")
-  displayln! (string-append "2. Nested DI:     " r2)
+  io/displayln! (string-append "2. Nested DI:     " r2)
 
   ;; 3. Generator / yield (with return clause!)
   $define! (gen-squares n)
@@ -29,7 +29,7 @@ $begin
     $handle (gen-squares 5)
       (return _)  ()
       (yield x k) (cons x (k ()))
-  displayln! (string-append "3. Generator:     " (show r3))
+  io/displayln! (string-append "3. Generator:     " (show r3))
 
   ;; 4. Multi-Shot Non-Determinism (parallel universes + Pythagorean triples!)
   $define! r4a
@@ -37,7 +37,7 @@ $begin
       $let* ((a (perform! 'flip)) (b (perform! 'flip)))
         @ (@ a b)
       (flip k) (append (k true) (k false))
-  displayln! (string-append "4a. Flip branch:  " (show r4a))
+  io/displayln! (string-append "4a. Flip branch:  " (show r4a))
 
   $define! (choose xs)
     $match xs
@@ -51,15 +51,15 @@ $begin
           perform! 'empty
       (empty k) ()
       (flip k)  (append (k true) (k false))
-  displayln! (string-append "4b. Pythagoreans: " (show r4b))
+  io/displayln! (string-append "4b. Pythagoreans: " (show r4b))
 
   ;; 5. Cooperative Coroutine Scheduler as a Pure Effect Handler!
-  $define! coro-log (ref! ())
-  $define! (clog! x) (ref-set! coro-log (append (deref! coro-log) (@ x)))
-  $define! ready-q (ref! ())
-  $define! (q-push! f) (ref-set! ready-q (append (deref! ready-q) (@ f)))
+  $define! coro-log (ref ())
+  $define! (clog! x) (ref-set! coro-log (append (deref coro-log) (@ x)))
+  $define! ready-q (ref ())
+  $define! (q-push! f) (ref-set! ready-q (append (deref ready-q) (@ f)))
   $define! (q-run-next!)
-    $let ((q (deref! ready-q)))
+    $let ((q (deref ready-q)))
       $when (pair? q)
         ref-set! ready-q (cdr q)
         (car q)
@@ -75,4 +75,4 @@ $begin
         run-scheduler thunk
 
   run-scheduler ($lambda () ($begin (perform! 'fork ($lambda () ($begin (clog! 'A1) (perform! 'yield) (clog! 'A2) (perform! 'yield) (clog! 'A3)))) (perform! 'fork ($lambda () ($begin (clog! 'B1) (perform! 'yield) (clog! 'B2) (perform! 'yield) (clog! 'B3)))) (clog! 'Main)))
-  displayln! (string-append "5. Coroutines:    " (show (deref! coro-log)))
+  io/displayln! (string-append "5. Coroutines:    " (show (deref coro-log)))

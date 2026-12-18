@@ -10,23 +10,23 @@
   ;; User-defined pure $vau macro that wraps an IO action
   ($define! $log-tag
     ($vau (tag msg) env
-      (env (@ 'displayln! (@ 'string-append '"[" tag '"] " msg)))))
+      (env (@ 'io/displayln! (@ 'string-append '"[" tag '"] " msg)))))
 
-  ;; Demo 1: Mixed $let*, $cond, $and, pure fib(30), dead branch, and real IO (getenv! + displayln!)
+  ;; Demo 1: Mixed $let*, $cond, $and, pure fib(30), dead branch, and real IO (os/env + io/displayln!)
   ($define! prog1
     '($let* ((a (+ 10 20))
              (f30 (fib 30))
-             (user (getenv! "USER")))
+             (user (os/env "USER")))
        ($cond
          (($and (= a 30) (< 1000 f30))
           ($log-tag "PEVAL" (string-append "user=" user ", fib(30)=" (show f30))))
          (true
-          (displayln! "UNREACHABLE DEAD BRANCH")))))
+          (io/displayln! "UNREACHABLE DEAD BRANCH")))))
 
   ($define! res1 (peval! prog1))
-  (displayln! "=== Demo 1: Residual AST after peval! ===")
-  (displayln! (show res1))
-  (displayln! "=== Executing residual AST ===")
+  (io/displayln! "=== Demo 1: Residual AST after peval! ===")
+  (io/displayln! (show res1))
+  (io/displayln! "=== Executing residual AST ===")
   ((env) res1)
 
   ;; Demo 2: $begin dead pure statements eliminated, IO statements preserved in order
@@ -34,13 +34,13 @@
     '($begin
        (+ 1 2)
        (fib 20)
-       (displayln! (string-append "precomputed 2^10 = " (show (* 32 32))))
+       (io/displayln! (string-append "precomputed 2^10 = " (show (* 32 32))))
        (* 6 7)))
 
   ($define! res2 (peval! prog2))
-  (displayln! "=== Demo 2: $begin dead pure code elimination ===")
-  (displayln! (show res2))
-  (displayln! (string-append "Running res2 => " (show ((env) res2))))
+  (io/displayln! "=== Demo 2: $begin dead pure code elimination ===")
+  (io/displayln! (show res2))
+  (io/displayln! (string-append "Running res2 => " (show ((env) res2))))
 
   ;; Demo 3: Multi-env $vau ($choose & $when) — both static and IO-dependent conditions!
   ($define! $choose
@@ -49,21 +49,21 @@
 
   ($define! prog3a
     '($choose (= (+ 1 2) 3)
-              (displayln! (string-append "static branch: " (show (* 7 8))))
-              (displayln! "DEAD")))
+              (io/displayln! (string-append "static branch: " (show (* 7 8))))
+              (io/displayln! "DEAD")))
   ($define! prog3b
-    '($choose (= (getenv! "USER") "root")
-              (displayln! (+ 1 2))
+    '($choose (= (os/env "USER") "root")
+              (io/displayln! (+ 1 2))
               ($when (= 2 2)
-                (displayln! (string-append "non-root: " (show (fib 10)))))))
+                (io/displayln! (string-append "non-root: " (show (fib 10)))))))
 
   ($define! res3a (peval! prog3a))
   ($define! res3b (peval! prog3b))
-  (displayln! "=== Demo 3a: Multi-env $choose (static cond) ===")
-  (displayln! (show res3a))
+  (io/displayln! "=== Demo 3a: Multi-env $choose (static cond) ===")
+  (io/displayln! (show res3a))
   ((env) res3a)
-  (displayln! "=== Demo 3b: Multi-env $choose + $when (IO cond) ===")
-  (displayln! (show res3b))
+  (io/displayln! "=== Demo 3b: Multi-env $choose + $when (IO cond) ===")
+  (io/displayln! (show res3b))
   ((env) res3b)
 
   ;; Demo 4: Recursive $vau compile-time unrolling ($repeat)!
@@ -76,10 +76,10 @@
              (env (@ '$repeat (- (env n) 1) body))))))
 
   ($define! prog4
-    '($repeat 3 (displayln! (string-append "unrolled: " (show (+ 10 20))))))
+    '($repeat 3 (io/displayln! (string-append "unrolled: " (show (+ 10 20))))))
   ($define! res4 (peval! prog4))
-  (displayln! "=== Demo 4: Recursive $vau unrolling ($repeat 3) ===")
-  (displayln! (show res4))
+  (io/displayln! "=== Demo 4: Recursive $vau unrolling ($repeat 3) ===")
+  (io/displayln! (show res4))
   ((env) res4)
 
   ;; Demo 5: $vau with PTree destructuring + partial $lambda body optimization
@@ -91,24 +91,24 @@
     '($lambda (x)
        (+ x ($swap-sub ((+ 1 2) (* 4 5))))))
   ($define! res5 (peval! prog5))
-  (displayln! "=== Demo 5: PTree $vau + $lambda body PE ===")
-  (displayln! (show res5))
-  (displayln! (string-append "((res5) 100) => " (show (((env) res5) 100))))
+  (io/displayln! "=== Demo 5: PTree $vau + $lambda body PE ===")
+  (io/displayln! (show res5))
+  (io/displayln! (string-append "((res5) 100) => " (show (((env) res5) 100))))
 
   ;; Demo 6: Safety boundary — $vau whose env-target depends on IO stops cleanly!
   ($define! $dyn-eval
     ($vau (expr) env
-      (env (string->sym (getenv! expr)))))
+      (env (string->sym (os/env expr)))))
 
   ($define! prog6 '($dyn-eval "USER"))
   ($define! res6 (peval! prog6))
-  (displayln! "=== Demo 6: IO-dependent env-target stops cleanly ===")
-  (displayln! (show res6))
+  (io/displayln! "=== Demo 6: IO-dependent env-target stops cleanly ===")
+  (io/displayln! (show res6))
 
   ;; Demo 7: Pure tag-based taint tracking (zero naming heuristics!)
-  ;; Even an unbanged wrapper calling display! nested 2 levels deep is never executed early!
-  ($define! (sneaky-io x) (displayln! x))
+  ;; Even an unbanged wrapper calling io/display! nested 2 levels deep is never executed early!
+  ($define! (sneaky-io x) (io/displayln! x))
   ($define! (sneaky-nested x) (sneaky-io (+ x 10)))
   ($define! res7 (peval! '(sneaky-nested (+ 1 2))))
-  (displayln! "=== Demo 7: Unbanged nested IO wrapper stays tainted ===")
-  (displayln! (show res7)))
+  (io/displayln! "=== Demo 7: Unbanged nested IO wrapper stays tainted ===")
+  (io/displayln! (show res7)))

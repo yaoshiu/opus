@@ -305,7 +305,7 @@ sleepPrim (SInt ms) = do
 sleepPrim (SNum ms) = do
   liftIO $ threadDelay (fromIntegral (max 0 ms) * 1000)
   pure SNil
-sleepPrim x = throwError $ TypeError $ "sleep! expects milliseconds, got " <> renderVal True x
+sleepPrim x = throwError $ TypeError $ "os/sleep! expects milliseconds, got " <> renderVal True x
 
 numCpusPrim :: Eval SExpr
 numCpusPrim = SInt <$> liftIO getNumCapabilities
@@ -352,7 +352,7 @@ refPrim val = SRef <$> liftIO (newIORef val)
 
 derefPrim :: SExpr -> Eval SExpr
 derefPrim (SRef r) = liftIO $ readIORef r
-derefPrim x = throwError $ TypeError $ "deref! expects a ref, got " <> renderVal True x
+derefPrim x = throwError $ TypeError $ "deref expects a ref, got " <> renderVal True x
 
 refSetPrim :: SExpr -> SExpr -> Eval SExpr
 refSetPrim (SRef r) val = liftIO $ atomicModifyIORef' r (\_ -> (val, val))
@@ -501,11 +501,11 @@ writeVecIO (OpusVec _ marr#) (I# i#) val = IO $ \s ->
 vecNewPrim :: SExpr -> SExpr -> Eval SExpr
 vecNewPrim (SInt n) initVal
   | n >= 0 = SVec <$> liftIO (newVecIO n initVal)
-  | otherwise = throwError $ RuntimeError "vec! length must be non-negative"
+  | otherwise = throwError $ RuntimeError "vec length must be non-negative"
 vecNewPrim (SNum n) initVal
   | n >= 0 = SVec <$> liftIO (newVecIO (fromInteger n) initVal)
-  | otherwise = throwError $ RuntimeError "vec! length must be non-negative"
-vecNewPrim x _ = throwError $ TypeError $ "vec! expects an int length, got " <> renderVal True x
+  | otherwise = throwError $ RuntimeError "vec length must be non-negative"
+vecNewPrim x _ = throwError $ TypeError $ "vec expects an int length, got " <> renderVal True x
 
 listToVecPrim :: SExpr -> Eval SExpr
 listToVecPrim lst = do
@@ -518,18 +518,18 @@ listToVecPrim lst = do
     toList :: SExpr -> Eval [SExpr]
     toList SNil = pure []
     toList (SPair h t) = (h :) <$> toList t
-    toList _ = throwError $ TypeError "list->vec! expects a proper list"
+    toList _ = throwError $ TypeError "list->vec expects a proper list"
     fill _ _ [] = pure ()
     fill v !i (x : xs) = writeVecIO v i x >> fill v (i + 1) xs
 
 vecGetPrim :: SExpr -> SExpr -> Eval SExpr
 vecGetPrim (SVec v@(OpusVec n _)) (SInt i)
   | i >= 0 && i < n = liftIO $ readVecIO v i
-  | otherwise = throwError $ RuntimeError $ "vec-get! index out of bounds: " <> T.pack (show i)
+  | otherwise = throwError $ RuntimeError $ "vec-get index out of bounds: " <> T.pack (show i)
 vecGetPrim (SVec v@(OpusVec n _)) (SNum i)
   | i >= 0 && i < toInteger n = liftIO $ readVecIO v (fromInteger i)
-  | otherwise = throwError $ RuntimeError $ "vec-get! index out of bounds: " <> T.pack (show i)
-vecGetPrim x _ = throwError $ TypeError $ "vec-get! expects (vec, int), got " <> renderVal True x
+  | otherwise = throwError $ RuntimeError $ "vec-get index out of bounds: " <> T.pack (show i)
+vecGetPrim x _ = throwError $ TypeError $ "vec-get expects (vec, int), got " <> renderVal True x
 
 vecSetPrim :: SExpr -> SExpr -> SExpr -> Eval SExpr
 vecSetPrim (SVec v@(OpusVec n _)) (SInt i) val
@@ -552,7 +552,7 @@ vecToListPrim (SVec v@(OpusVec n _)) = liftIO $ go (n - 1) SNil
       | otherwise = do
           x <- readVecIO v i
           go (i - 1) (SPair x acc)
-vecToListPrim x = throwError $ TypeError $ "vec->list! expects a vec, got " <> renderVal True x
+vecToListPrim x = throwError $ TypeError $ "vec->list expects a vec, got " <> renderVal True x
 
 -- Thread-safe native dictionary primitives (IORef + Data.Map.Strict)
 
@@ -565,13 +565,13 @@ dictGetPrim (SDict ref) key = do
   pure $ case Map.lookup key m of
     Just v -> v
     Nothing -> SBool False
-dictGetPrim x _ = throwError $ TypeError $ "dict-get! expects a dict, got " <> renderVal True x
+dictGetPrim x _ = throwError $ TypeError $ "dict-get expects a dict, got " <> renderVal True x
 
 dictHasPrim :: SExpr -> SExpr -> Eval SExpr
 dictHasPrim (SDict ref) key = do
   m <- liftIO $ readIORef ref
   pure $ SBool (Map.member key m)
-dictHasPrim x _ = throwError $ TypeError $ "dict-has?! expects a dict, got " <> renderVal True x
+dictHasPrim x _ = throwError $ TypeError $ "dict-has? expects a dict, got " <> renderVal True x
 
 dictSetPrim :: SExpr -> SExpr -> SExpr -> Eval SExpr
 dictSetPrim (SDict ref) key val =
@@ -587,13 +587,13 @@ dictLenPrim :: SExpr -> Eval SExpr
 dictLenPrim (SDict ref) = do
   m <- liftIO $ readIORef ref
   pure $ SInt (Map.size m)
-dictLenPrim x = throwError $ TypeError $ "dict-len! expects a dict, got " <> renderVal True x
+dictLenPrim x = throwError $ TypeError $ "dict-len expects a dict, got " <> renderVal True x
 
 dictKeysPrim :: SExpr -> Eval SExpr
 dictKeysPrim (SDict ref) = do
   m <- liftIO $ readIORef ref
   pure $ foldr SPair SNil (Map.keys m)
-dictKeysPrim x = throwError $ TypeError $ "dict-keys! expects a dict, got " <> renderVal True x
+dictKeysPrim x = throwError $ TypeError $ "dict-keys expects a dict, got " <> renderVal True x
 
 -- Floating-point & math primitives
 
@@ -712,7 +712,7 @@ primitives =
     ("cons", SOp $ OpBin BCons),
     ("car", unaryApp carPrim),
     ("cdr", unaryApp cdrPrim),
-    ("display!", unaryIO display),
+    ("io/display!", unaryIO display),
     ("show", unaryApp show'),
     ("=", SOp $ OpBin BEq),
     ("!=", binaryApp neqPrim),
@@ -726,22 +726,22 @@ primitives =
     ("$begin", SOp OpBegin),
     -- Concurrency
     ("spawn!", unaryIO spawnPrim),
-    ("sleep!", unaryIO sleepPrim),
-    ("num-cpus!", nullaryIO numCpusPrim),
-    ("chan!", nullaryIO chanPrim),
+    ("os/sleep!", unaryIO sleepPrim),
+    ("os/num-cpus", nullaryIO numCpusPrim),
+    ("chan", nullaryIO chanPrim),
     ("send!", binaryIO sendPrim),
     ("recv!", unaryIO recvPrim),
-    ("mvar!", unaryIO mvarPrim),
-    ("mvar-empty!", nullaryIO mvarEmptyPrim),
+    ("mvar", unaryIO mvarPrim),
+    ("mvar-empty", nullaryIO mvarEmptyPrim),
     ("take!", unaryIO takePrim),
     ("try-take!", unaryIO tryTakePrim),
     ("put!", binaryIO putPrim),
-    ("ref!", unaryIO refPrim),
-    ("deref!", unaryIO derefPrim),
+    ("ref", unaryIO refPrim),
+    ("deref", unaryIO derefPrim),
     ("ref-set!", binaryIO refSetPrim),
     ("atomic-add!", binaryIO atomicAddPrim),
     -- Time & Strings
-    ("now-ms!", nullaryIO nowMsPrim),
+    ("os/now-ms", nullaryIO nowMsPrim),
     ("string?", unaryApp stringQPrim),
     ("string->chars", unaryApp stringToCharsPrim),
     ("chars->string", unaryApp charsToStringPrim),
@@ -769,20 +769,20 @@ primitives =
     ("ceil", unaryApp ceilPrim),
     ("round", unaryApp roundPrim),
     -- Native O(1) Vectors
-    ("vec!", binaryIO vecNewPrim),
-    ("list->vec!", unaryIO listToVecPrim),
-    ("vec-get!", binaryIO vecGetPrim),
+    ("vec", binaryIO vecNewPrim),
+    ("list->vec", unaryIO listToVecPrim),
+    ("vec-get", binaryIO vecGetPrim),
     ("vec-set!", ternaryIO vecSetPrim),
     ("vec-len", unaryApp vecLenPrim),
-    ("vec->list!", unaryIO vecToListPrim),
+    ("vec->list", unaryIO vecToListPrim),
     -- Native Thread-Safe Dictionaries
-    ("dict!", nullaryIO dictNewPrim),
-    ("dict-get!", binaryIO dictGetPrim),
-    ("dict-has?!", binaryIO dictHasPrim),
+    ("dict", nullaryIO dictNewPrim),
+    ("dict-get", binaryIO dictGetPrim),
+    ("dict-has?", binaryIO dictHasPrim),
     ("dict-set!", ternaryIO dictSetPrim),
     ("dict-del!", binaryIO dictDelPrim),
-    ("dict-len!", unaryIO dictLenPrim),
-    ("dict-keys!", unaryIO dictKeysPrim),
+    ("dict-len", unaryIO dictLenPrim),
+    ("dict-keys", unaryIO dictKeysPrim),
     -- Type predicates & Symbol conversion
     ("pair?", unaryApp pairQPrim),
     ("sym?", unaryApp symQPrim),

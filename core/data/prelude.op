@@ -83,16 +83,16 @@
        (@ raw-def! '$raw-import!
           ($vau _ _
             ($begin
-              (display! "RuntimeError: $raw-import! is internal; use $import\n")
-              (exit! 1)))))
+              (io/display! "RuntimeError: $raw-import! is internal; use $import\n")
+              (os/exit! 1)))))
 
-     ($let ((*module-cache* ($comptime! (dict!))))
+     ($let ((*module-cache* ($comptime! (dict))))
        (raw-root!
          (@ raw-def! '$import
             ($vau (sym . rest) env
               ($let ((mod ($comptime!
-                            ($if (dict-has?! *module-cache* sym)
-                                 (dict-get! *module-cache* sym)
+                            ($if (dict-has? *module-cache* sym)
+                                 (dict-get *module-cache* sym)
                                  ($let ((m ($let ((module (child raw-root!)))
                                              (module (@ raw-import! sym)))))
                                    (dict-set! *module-cache* sym m)
@@ -164,13 +164,13 @@
 
   ($define! not ($lambda (x) ($if x false true)))
 
-  ($define! (newline!) (display! "\n"))
+  ($define! (io/newline!) (io/display! "\n"))
 
-  ($define! displayln!
+  ($define! io/displayln!
     ($lambda (expr)
       ($begin
-        (display! expr)
-        (newline!))))
+        (io/display! expr)
+        (io/newline!))))
 
   ($define! pmap
     ($lambda (func lst)

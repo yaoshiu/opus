@@ -9,15 +9,15 @@
 ;;     (tag a b ... k) ...    ;; effect clause; k is the multi-shot resume fn
 
 $module
-  $define! *meta-k* (ref! ($lambda (v) ($begin (displayln! "Uncaught effect abort") (exit! 1))))
-  $define! *handlers* (ref! ())
+  $define! *meta-k* (ref ($lambda (v) ($begin (io/displayln! "Uncaught effect abort") (os/exit! 1))))
+  $define! *handlers* (ref ())
 
   $define! (abort-reset! v)
-    (deref! *meta-k*) v
+    (deref *meta-k*) v
 
   $pub
     $define! (reset! thunk)
-      $let ((old-mk (deref! *meta-k*)))
+      $let ((old-mk (deref *meta-k*)))
         $let ((action (call/cc ($lambda (k) ($begin (ref-set! *meta-k* ($lambda (f) ($begin (ref-set! *meta-k* old-mk) (k f)))) ($let ((v (thunk))) (abort-reset! ($lambda () v))))))))
           action
 
@@ -29,18 +29,18 @@ $module
               f ($lambda (v) (reset! ($lambda () (k v))))
 
     $define! (run-with-handler h ret thunk)
-      $let ((saved (deref! *handlers*)))
+      $let ((saved (deref *handlers*)))
         ref-set! *handlers* (cons (@ h ret saved) saved)
         $let ((res (reset! ($lambda () ($let ((v (thunk))) (ref-set! *handlers* saved) (ret v))))))
           ref-set! *handlers* saved
           id res
 
   $define! (perform-eff! tag args)
-    $let ((hs (deref! *handlers*)))
+    $let ((hs (deref *handlers*)))
       $if (null? hs)
         $begin
-          displayln! (string-append "Unhandled effect: " (sym->string tag))
-          exit! 1
+          io/displayln! (string-append "Unhandled effect: " (sym->string tag))
+          os/exit! 1
         $let*
           (top (car hs))
             h (car top)

@@ -11,7 +11,7 @@ $begin
   ; 2. Compile-time IO via $comptime!: evaluated at build time and baked as constants
   $define! build-mode
     $comptime!
-      $let ((m (getenv! "OPUS_BUILD_MODE")))
+      $let ((m (os/env "OPUS_BUILD_MODE")))
         $if m m "release"
 
   $define! mode-banner
@@ -19,12 +19,12 @@ $begin
       id "[DEBUG BUILD]"
       id "[RELEASE BUILD]"
 
-  displayln! "=== $comptime! + Static $import/$export Demo ==="
-  display! "mode          = "
-  displayln! mode-banner
-  display! "Math.cube(4)  = "
-  displayln! ((Math cube) 4)
-  display! "Math.shifted  = "
-  displayln! (Math (shifted-cube 4))
-  display! "local helper  = "
-  displayln! (helper 4)
+  io/displayln! "=== $comptime! + Static $import/$export Demo ==="
+  io/display! "mode          = "
+  io/displayln! mode-banner
+  io/display! "Math.cube(4)  = "
+  io/displayln! ((Math cube) 4)
+  io/display! "Math.shifted  = "
+  io/displayln! (Math (shifted-cube 4))
+  io/display! "local helper  = "
+  io/displayln! (helper 4)

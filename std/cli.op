@@ -225,7 +225,7 @@
                                    (parse-opts-go opts tbl stop-at-pos? rest rev-pos)))
                                 ((= kind 'multi)
                                  ($begin
-                                   (dict-set! tbl k (cons (cdr eq-pair) (dict-get! tbl k)))
+                                   (dict-set! tbl k (cons (cdr eq-pair) (dict-get tbl k)))
                                    (parse-opts-go opts tbl stop-at-pos? rest rev-pos)))
                                 (true
                                  (cons 'err (string-append "flag '" (car eq-pair) "' does not take a value")))))))
@@ -244,7 +244,7 @@
                                       ($begin
                                         ($if (= kind 'opt)
                                              (dict-set! tbl k (car rest))
-                                             (dict-set! tbl k (cons (car rest) (dict-get! tbl k))))
+                                             (dict-set! tbl k (cons (car rest) (dict-get tbl k))))
                                         (parse-opts-go opts tbl stop-at-pos? (cdr rest) rev-pos))))
                                 (true
                                  (cons 'err (string-append "invalid option spec for '" a "'"))))))))))
@@ -257,12 +257,12 @@
     ($when (pair? opts)
       ($let ((o (car opts)))
         ($when (= (opt-kind o) 'multi)
-          (dict-set! tbl (opt-key o) (reverse (dict-get! tbl (opt-key o)))))
+          (dict-set! tbl (opt-key o) (reverse (dict-get tbl (opt-key o)))))
         (finalize-multi! tbl (cdr opts)))))
 
   ($pub
     ($define! (cli-parse-opts opts stop-at-pos? args)
-      ($let ((tbl (dict!)))
+      ($let ((tbl (dict)))
         (seed-defaults! tbl opts)
         ($let ((res (parse-opts-go opts tbl stop-at-pos? args ())))
           ($if (= (car res) 'ok)
@@ -272,8 +272,8 @@
                res))))
 
     ($define! (cli-get tbl key)
-      ($if (dict-has?! tbl key)
-           (dict-get! tbl key)
+      ($if (dict-has? tbl key)
+           (dict-get tbl key)
            false))
 
     ($define! (cli-dispatch app args)
@@ -282,17 +282,17 @@
          (list 'default ()))
         (($or (= (car args) "-h") (= (car args) "--help"))
          ($begin
-           (displayln! (cli-format-help app))
+           (io/displayln! (cli-format-help app))
            (list 'handled 0)))
         (($or (= (car args) "-V") (= (car args) "--version"))
          ($begin
-           (displayln! (string-append (app-name app) " " (app-version app)))
+           (io/displayln! (string-append (app-name app) " " (app-version app)))
            (list 'handled 0)))
         ((= (car args) "help")
          ($begin
            ($if (null? (cdr args))
-                (displayln! (cli-format-help app))
-                (displayln! (cli-format-cmd-help app (cadr args))))
+                (io/displayln! (cli-format-help app))
+                (io/displayln! (cli-format-cmd-help app (cadr args))))
            (list 'handled 0)))
         (true
          ($let ((c (find-cmd (app-cmds app) (car args))))
@@ -304,7 +304,7 @@
                   ($match res
                     (('help)
                      ($begin
-                       (displayln! (cli-format-cmd-help app (cmd-name c)))
+                       (io/displayln! (cli-format-cmd-help app (cmd-name c)))
                        (list 'handled 0)))
                     (('err . msg)
                      (cons 'err (string-append msg " (try '" (app-name app) " " (cmd-name c) " --help')")))

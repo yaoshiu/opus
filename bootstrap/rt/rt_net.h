@@ -274,7 +274,7 @@ static Val p_tcp_port(Env *e, Val a) {
 static Val p_io_loop_new(Env *e, Val a) {
     (void)e; (void)a;
     RtIoLoop *lp = (RtIoLoop *)calloc(1, sizeof(RtIoLoop));
-    if (uv_loop_init(&lp->loop) != 0) { free(lp); rt_die("io-loop-new!: uv_loop_init failed"); }
+    if (uv_loop_init(&lp->loop) != 0) { free(lp); rt_die("io/loop-new: uv_loop_init failed"); }
     uv_timer_init(&lp->loop, &lp->timer);
     lp->next_id = 1;
     return v_int((int64_t)(uintptr_t)lp);
@@ -349,16 +349,16 @@ static Val p_io_tcp_listen(Env *e, Val a) {
     if (uv_ip4_addr(host, port, &addr) != 0) {
         free(host);
         uv_close((uv_handle_t *)&srv->handle, rt_io_tcp_close_cb);
-        rt_die("io-tcp-listen!: bad host");
+        rt_die("io/tcp-listen!: bad host");
     }
     free(host);
     if (uv_tcp_bind(&srv->handle, (const struct sockaddr *)&addr, 0) != 0) {
         uv_close((uv_handle_t *)&srv->handle, rt_io_tcp_close_cb);
-        rt_die("io-tcp-listen!: bind failed");
+        rt_die("io/tcp-listen!: bind failed");
     }
     if (uv_listen((uv_stream_t *)&srv->handle, 1024, rt_io_on_conn) != 0) {
         uv_close((uv_handle_t *)&srv->handle, rt_io_tcp_close_cb);
-        rt_die("io-tcp-listen!: listen failed");
+        rt_die("io/tcp-listen!: listen failed");
     }
     return v_io_tcp(srv);
 }
@@ -391,7 +391,7 @@ static Val p_io_tcp_connect(Env *e, Val a) {
     char *host = v_to_cstr(v_car(r1));
     int port = (int)v_car(v_cdr(r1)).as.i;
     struct sockaddr_in addr;
-    if (uv_ip4_addr(host, port, &addr) != 0) { free(host); rt_die("io-tcp-connect!: bad host"); }
+    if (uv_ip4_addr(host, port, &addr) != 0) { free(host); rt_die("io/tcp-connect!: bad host"); }
     free(host);
     RtIoTcp *cli = (RtIoTcp *)calloc(1, sizeof(RtIoTcp));
     cli->loop = lp;
@@ -405,7 +405,7 @@ static Val p_io_tcp_connect(Env *e, Val a) {
     if (uv_tcp_connect(&cr->req, &cli->handle, (const struct sockaddr *)&addr, rt_io_on_connect) != 0) {
         free(cr);
         uv_close((uv_handle_t *)&cli->handle, rt_io_tcp_close_cb);
-        rt_die("io-tcp-connect!: connect failed");
+        rt_die("io/tcp-connect!: connect failed");
     }
     return v_int(cr->req_id);
 }

@@ -11,23 +11,23 @@
 
   ($define! tasks (list 8 8 8 8 8 8 8 8))
 
-  (displayln! (string-append "CPUs available: " (show (num-cpus!))))
-  (displayln! "Workload: 8 x ack(3, 8)")
+  (io/displayln! (string-append "CPUs available: " (show (os/num-cpus))))
+  (io/displayln! "Workload: 8 x ack(3, 8)")
 
   ;; Sequential map
-  ($define! t0 (now-ms!))
+  ($define! t0 (os/now-ms))
   ($define! seq-res (map ($lambda (n) (ack 3 n)) tasks))
-  ($define! t1 (now-ms!))
+  ($define! t1 (os/now-ms))
   ($define! seq-ms (- t1 t0))
-  (displayln! (string-append "Sequential map : " (show seq-ms) "ms"))
+  (io/displayln! (string-append "Sequential map : " (show seq-ms) "ms"))
 
   ;; Multi-core parallel pmap
-  ($define! t2 (now-ms!))
+  ($define! t2 (os/now-ms))
   ($define! par-res (pmap ($lambda (n) (ack 3 n)) tasks))
-  ($define! t3 (now-ms!))
+  ($define! t3 (os/now-ms))
   ($define! par-ms (- t3 t2))
-  (displayln! (string-append "Parallel pmap  : " (show par-ms) "ms"))
+  (io/displayln! (string-append "Parallel pmap  : " (show par-ms) "ms"))
 
   ;; Verify identical results
-  (displayln! (string-append "Results match? : " (show (= seq-res par-res))))
-  (displayln! (string-append "Result sample  : " (show (car par-res)))))
+  (io/displayln! (string-append "Results match? : " (show (= seq-res par-res))))
+  (io/displayln! (string-append "Result sample  : " (show (car par-res)))))

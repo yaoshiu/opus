@@ -115,7 +115,7 @@ $begin
           $cond
             (= c #") (j-parse-str-go rest ())
             (= c #[) (j-parse-arr rest ())
-            (= c #{) (j-parse-obj rest (dict!))
+            (= c #{) (j-parse-obj rest (dict))
             (= c #t) (cons true (j-drop-n cs 4))
             (= c #f) (cons false (j-drop-n cs 5))
             (= c #n) (cons 'null (j-drop-n cs 4))
@@ -211,7 +211,7 @@ $begin
     $match fields
       () ()
       ((f-sym fty) . rest)
-        cons (schema-dec-expr fty (list 'dict-get! '__d (list '$quote (sym->string f-sym)))) (schema-de-args rest)
+        cons (schema-dec-expr fty (list 'dict-get '__d (list '$quote (sym->string f-sym)))) (schema-de-args rest)
 
   $define! (schema-field-names fields)
     $match fields

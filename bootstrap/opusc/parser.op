@@ -9,7 +9,7 @@
     (string-join "" (reverse rev-chunks)))
 
   ($define! (emit! buf s)
-    (ref-set! buf (cons s (deref! buf))))
+    (ref-set! buf (cons s (deref buf))))
 
   ;; ============================================================
   ;; 2. S-Expression Lexer & Parser (pure Opus)
@@ -45,9 +45,9 @@
       ((= c #w) (int->char 32))
       (true c)))
 
-  ($define! parse-cur-file   (ref! "<input>"))
-  ($define! parse-orig-chars (ref! ()))
-  ($define! parse-orig-len   (ref! 0))
+  ($define! parse-cur-file   (ref "<input>"))
+  ($define! parse-orig-chars (ref ()))
+  ($define! parse-orig-len   (ref 0))
 
   ($define! (parse-scan-loc cs left line col line-acc)
     ($if ($or (<= left 0) (null? cs))
@@ -63,19 +63,19 @@
          (parse-take-line (cdr cs) (cons (car cs) acc))))
 
   ($define! (parse-err! msg rem-cs)
-    ($let* ((offset (- (deref! parse-orig-len) (length rem-cs)))
-            (loc (parse-scan-loc (deref! parse-orig-chars) offset 1 1 ()))
+    ($let* ((offset (- (deref parse-orig-len) (length rem-cs)))
+            (loc (parse-scan-loc (deref parse-orig-chars) offset 1 1 ()))
             (line (car loc))
             (col (cadr loc))
             (pre (caddr loc))
             (tail (car (cdr (cdr (cdr loc)))))
             (full-line (chars->string (append pre (parse-take-line tail ()))))
             (caret (chars->string (append (repeat-char (- col 1) #\w ()) (@ #^)))))
-      (displayln! (string-append "SyntaxError: " (deref! parse-cur-file) ":" (show line) ":" (show col) ": " msg))
+      (io/displayln! (string-append "SyntaxError: " (deref parse-cur-file) ":" (show line) ":" (show col) ": " msg))
       ($when (> (string-length full-line) 0)
-        (displayln! (string-append "  " full-line))
-        (displayln! (string-append "  " caret)))
-      (exit! 1)))
+        (io/displayln! (string-append "  " full-line))
+        (io/displayln! (string-append "  " caret)))
+      (os/exit! 1)))
 
   ($define! (parse-string-chars cs acc open-cs)
     ($if (null? cs)
@@ -165,9 +165,9 @@
                                    (cons (string->sym tok) rem))))))))))))))
 
   ($define! (parse-file path src)
-    ($let* ((prev-file (deref! parse-cur-file))
-            (prev-cs   (deref! parse-orig-chars))
-            (prev-len  (deref! parse-orig-len))
+    ($let* ((prev-file (deref parse-cur-file))
+            (prev-cs   (deref parse-orig-chars))
+            (prev-len  (deref parse-orig-len))
             (cs        ($if (string? src) (string->chars src) src)))
       (ref-set! parse-cur-file path)
       (ref-set! parse-orig-chars cs)
@@ -313,7 +313,7 @@
   ($define! (str-ends-with? suf s)
     (list-prefix? (reverse (string->chars suf)) (reverse (string->chars s))))
 
-  ($define! *def-locs* (dict!))
+  ($define! *def-locs* (dict))
 
   ($define! (read-def-sym-go cs acc)
     ($if ($or (null? cs) (is-ws? (car cs)) (= (car cs) #() (= (car cs) #)) (= (car cs) #;))
@@ -357,7 +357,7 @@
   ($define! (str-starts-with? prefix s)
     (list-prefix? (string->chars prefix) (string->chars s)))
 
-  ($define! opus-include-dirs (ref! ()))
+  ($define! opus-include-dirs (ref ()))
 
   ($define! (split-colon-go cs cur acc)
     ($cond
@@ -375,11 +375,11 @@
 
   ($define! (try-file-candidates base)
     ($cond
-      ((file-exists?! base) base)
-      ((file-exists?! (string-append base ".op")) (string-append base ".op"))
-      ((file-exists?! (string-append base ".opi")) (string-append base ".opi"))
-      ((file-exists?! (string-append base "/mod.op")) (string-append base "/mod.op"))
-      ((file-exists?! (string-append base "/mod.opi")) (string-append base "/mod.opi"))
+      ((fs/exists? base) base)
+      ((fs/exists? (string-append base ".op")) (string-append base ".op"))
+      ((fs/exists? (string-append base ".opi")) (string-append base ".opi"))
+      ((fs/exists? (string-append base "/mod.op")) (string-append base "/mod.op"))
+      ((fs/exists? (string-append base "/mod.opi")) (string-append base "/mod.opi"))
       (true false)))
 
   ($define! (try-search-bases bases)
@@ -392,10 +392,10 @@
     ($let ((direct (try-file-candidates raw)))
       ($if direct
            direct
-           ($let* ((env-path (getenv! "OPUS_PATH"))
-                   (env-std (getenv! "OPUS_STD_DIR"))
+           ($let* ((env-path (os/env "OPUS_PATH"))
+                   (env-std (os/env "OPUS_STD_DIR"))
                    (std-dir ($if ($and env-std (> (string-length env-std) 0)) env-std "std"))
-                   (extra-dirs (append (reverse (deref! opus-include-dirs)) (split-colon env-path)))
+                   (extra-dirs (append (reverse (deref opus-include-dirs)) (split-colon env-path)))
                    (extra-bases (map ($lambda (d) (string-append d "/" raw)) extra-dirs))
                    (std-bases ($if (str-starts-with? "std/" raw)
                                    (@ (string-append std-dir "/" (chars->string (drop 4 (string->chars raw))))
@@ -423,7 +423,7 @@
 
   ;; Single Source of Truth: embed core/data/prelude.op source into opusc at compile time!
   ($define! *prelude-src*
-    ($comptime! (read-file! "core/data/prelude.op")))
+    ($comptime! (fs/read "core/data/prelude.op")))
 
   (unwrap (env))
 )

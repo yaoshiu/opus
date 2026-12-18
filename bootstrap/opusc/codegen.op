@@ -30,16 +30,16 @@
   ($define! (c-str-lit s)
     (string-append "\"" (chars->string (escape-c-chars (string->chars s) ())) "\""))
 
-  ($define! const-counter (ref! 0))
-  ($define! const-map     (ref! (dict!)))
-  ($define! const-decls   (ref! ()))
-  ($define! const-inits   (ref! ()))
+  ($define! const-counter (ref 0))
+  ($define! const-map     (ref (dict)))
+  ($define! const-decls   (ref ()))
+  ($define! const-inits   (ref ()))
 
   ($define! (hoist-const! init-c)
-    ($let ((tbl (deref! const-map)))
-      ($if (dict-has?! tbl init-c)
-           (dict-get! tbl init-c)
-           ($let* ((n (+ (deref! const-counter) 1))
+    ($let ((tbl (deref const-map)))
+      ($if (dict-has? tbl init-c)
+           (dict-get tbl init-c)
+           ($let* ((n (+ (deref const-counter) 1))
                    (nm (string-append "_k_" (show n))))
              (ref-set! const-counter n)
              (dict-set! tbl init-c nm)
@@ -71,19 +71,19 @@
   ;; 4. Macro Desugaring, Zero-Env Fast Path, TCO & C Codegen
   ;; ============================================================
 
-  ($define! fn-counter     (ref! 0))
-  ($define! fn-protos      (ref! ()))
-  ($define! fn-defs        (ref! ()))
-  ($define! dyn-vaus       (ref! ()))
-  ($define! cur-locals     (ref! ()))
-  ($define! mod-sym-prefix (ref! ""))
-  ($define! mod-fn-exports (ref! ()))
-  ($define! ext-decls-map  (ref! (dict!)))
-  ($define! ext-decls      (ref! ()))
+  ($define! fn-counter     (ref 0))
+  ($define! fn-protos      (ref ()))
+  ($define! fn-defs        (ref ()))
+  ($define! dyn-vaus       (ref ()))
+  ($define! cur-locals     (ref ()))
+  ($define! mod-sym-prefix (ref ""))
+  ($define! mod-fn-exports (ref ()))
+  ($define! ext-decls-map  (ref (dict)))
+  ($define! ext-decls      (ref ()))
 
   ($define! (emit-ext-decl! decl)
-    ($let ((tbl (deref! ext-decls-map)))
-      ($unless (dict-has?! tbl decl)
+    ($let ((tbl (deref ext-decls-map)))
+      ($unless (dict-has? tbl decl)
         (dict-set! tbl decl true)
         (emit! ext-decls decl))))
 
@@ -109,16 +109,16 @@
              ($when ($and (= hd '$define!) (pair? args))
                ($let ((s (def-head-sym (car args))))
                  ($when (sym? s)
-                   (dict-set! (deref! redefined-syms) s true))))
+                   (dict-set! (deref redefined-syms) s true))))
              (collect-redefined! hd)
              (collect-redefined! args)))))
 
   ($define! (fresh-fn-name)
     ($let ((n (atomic-add! fn-counter 1)))
-      (string-append (deref! mod-sym-prefix) "opus_fn_" (show n))))
+      (string-append (deref mod-sym-prefix) "opus_fn_" (show n))))
 
-  ($define! loc-counter (ref! 0))
-  ($define! in-fast-fn? (ref! false))
+  ($define! loc-counter (ref 0))
+  ($define! in-fast-fn? (ref false))
 
   ($define! (fresh-loc-name)
     ($let ((n (atomic-add! loc-counter 1)))
@@ -151,7 +151,7 @@
                           ($and ($or (= (car args) '_) (sym? (car args)))
                                 (fast-body? (cadr args))))))
              ((= hd 'env) false)
-             (($and (sym? hd) (member? hd (deref! dyn-vaus))) false)
+             (($and (sym? hd) (member? hd (deref dyn-vaus))) false)
              ((iife-fast? hd args) true)
              (true ($and (fast-body? hd) (fast-list? args)))))))
 
@@ -270,14 +270,14 @@
                      ($let* ((vname (fresh-loc-name))
                              (rhs-c (gen-expr (caddr st))))
                        ($begin
-                         (ref-set! cur-locals (cons (cons (cadr st) vname) (deref! cur-locals)))
+                         (ref-set! cur-locals (cons (cons (cadr st) vname) (deref cur-locals)))
                          (string-append "  Val " vname " = " rhs-c ";\n"
                                         (gen-tail-begin-go self-name rest fast? arity))))
                      (string-append "  (void)(" (gen-expr st) ");\n"
                                     (gen-tail-begin-go self-name rest fast? arity)))))))
 
   ($define! (gen-tail-begin self-name stmts fast? arity)
-    ($let ((saved (deref! cur-locals)))
+    ($let ((saved (deref cur-locals)))
       ($let ((code (gen-tail-begin-go self-name stmts fast? arity)))
         ($begin
           (ref-set! cur-locals saved)
@@ -298,10 +298,10 @@
                    (string-append "  _args = " (gen-args args) ";\n  continue;\n")))
              (($and fast?
                     ($and (sym? hd)
-                          ($and (not (lookup-assoc hd (deref! cur-locals)))
-                                ($let ((df (lookup-direct-entry hd arity (deref! direct-fns))))
+                          ($and (not (lookup-assoc hd (deref cur-locals)))
+                                ($let ((df (lookup-direct-entry hd arity (deref direct-fns))))
                                   ($and df ($and (= (length args) arity) (caddr df)))))))
-              ($let ((df (lookup-direct-entry hd arity (deref! direct-fns))))
+              ($let ((df (lookup-direct-entry hd arity (deref direct-fns))))
                 (string-append "  __attribute__((musttail)) return " (car df) "(_env" (gen-direct-arg-list args) ");\n")))
              ((= hd '$if)
               (string-append "  if (v_truthy(" (gen-expr (car args)) ")) {\n"
@@ -312,7 +312,7 @@
              ((= hd '$begin)
               (gen-tail-begin self-name args fast? arity))
              (($and fast? (iife-fast? hd args))
-              ($let* ((saved (deref! cur-locals))
+              ($let* ((saved (deref cur-locals))
                       (decls-pair (gen-iife-decls (cadr hd) args saved)))
                 ($begin
                   (ref-set! cur-locals (cdr decls-pair))
@@ -323,17 +323,17 @@
              (true
               (string-append "  return " (gen-expr e) ";\n"))))))
 
-  ($define! pre-fn-names (ref! ()))
+  ($define! pre-fn-names (ref ()))
 
   ($define! (register-builtins-go! entries)
     ($if (null? entries)
          ()
          ($let ((e (car entries)))
            ($begin
-             ($unless (dict-has?! (deref! redefined-syms) (car e))
+             ($unless (dict-has? (deref redefined-syms) (car e))
                (ref-set! direct-fns
                  (cons (@ (car e) (sym->string (cadr e)) (caddr e) false)
-                       (deref! direct-fns))))
+                       (deref direct-fns))))
              (register-builtins-go! (cdr entries))))))
 
   ($define! (pre-register-stmts! stmts)
@@ -344,14 +344,14 @@
            ($match st
              (('$define! lhs ('$lambda params body))
               ($when ($and (sym? lhs)
-                           (not (lookup-assoc lhs (deref! pre-fn-names)))
+                           (not (lookup-assoc lhs (deref pre-fn-names)))
                            (simple-params? params ())
                            (fast-body? body))
                 ($let* ((fname (fresh-fn-name))
                         (dname (string-append fname "_d"))
                         (arity (length params)))
-                  (ref-set! pre-fn-names (cons (cons lhs fname) (deref! pre-fn-names)))
-                  (ref-set! direct-fns (cons (@ lhs dname arity true) (deref! direct-fns))))))
+                  (ref-set! pre-fn-names (cons (cons lhs fname) (deref pre-fn-names)))
+                  (ref-set! direct-fns (cons (@ lhs dname arity true) (deref direct-fns))))))
              (_ ()))
            (pre-register-stmts! rest))))
 
@@ -361,12 +361,12 @@
       (ref-set! direct-fns ())
       ;; Register all built-in primitives in the exact same direct-fns table as user functions!
       (register-builtins-go!
-        '((now-ms! rt_now_ms 0)
-          (newline! rt_newline 0)
-          (dict! rt_dict_new 0)
-          (cli-args! rt_cli_args 0)
-          (num-cpus! rt_num_cpus 0)
-          (read-line! rt_read_line 0)
+        '((os/now-ms rt_now_ms 0)
+          (io/newline! rt_newline 0)
+          (dict rt_dict_new 0)
+          (os/args rt_cli_args 0)
+          (os/num-cpus rt_num_cpus 0)
+          (io/read-line rt_read_line 0)
           (car v_car 1)
           (cdr v_cdr 1)
           (cadr rt_cadr 1)
@@ -406,15 +406,15 @@
           (string->int rt_str2int 1)
           (string->float rt_str2float 1)
           (vec-len rt_vec_len 1)
-          (dict-len! rt_dict_len 1)
-          (display! rt_display 1)
+          (dict-len rt_dict_len 1)
+          (io/display! rt_display 1)
           (show rt_show 1)
-          (ref! rt_ref 1)
-          (deref! rt_deref 1)
-          (getenv! rt_getenv 1)
-          (read-file! rt_read_file 1)
-          (file-exists?! rt_file_exists 1)
-          (exit! rt_exit 1)
+          (ref rt_ref 1)
+          (deref rt_deref 1)
+          (os/env rt_getenv 1)
+          (fs/read rt_read_file 1)
+          (fs/exists? rt_file_exists 1)
+          (os/exit! rt_exit 1)
           (+ rt_add 2)
           (- rt_sub 2)
           (* rt_mul 2)
@@ -435,14 +435,14 @@
           (string-drop rt_str_drop 2)
           (call/cc rt_callcc 1)
           (string-append rt_str_append2 2)
-          (vec! rt_vec_new 2)
-          (vec-get! rt_vec_get 2)
-          (dict-get! rt_dict_get 2)
-          (dict-has?! rt_dict_has 2)
+          (vec rt_vec_new 2)
+          (vec-get rt_vec_get 2)
+          (dict-get rt_dict_get 2)
+          (dict-has? rt_dict_has 2)
           (dict-del! rt_dict_del 2)
           (ref-set! rt_ref_set 2)
           (atomic-add! rt_atomic_add 2)
-          (write-file! rt_write_file 2)
+          (fs/write! rt_write_file 2)
           (vec-set! rt_vec_set 3)
           (dict-set! rt_dict_set 3)
           (string-append rt_str_append3 3)))
@@ -474,16 +474,16 @@
             (clean (bt-strip-suffix (string->chars raw) ())))
       ($if ($or (string-starts-with? "__pe_lift_" clean) (string-starts-with? "opus_fn_" clean))
            "<lambda>"
-           ($if (dict-has?! *def-locs* clean)
-                (string-append clean " (" (dict-get! *def-locs* clean) ")")
+           ($if (dict-has? *def-locs* clean)
+                (string-append clean " (" (dict-get *def-locs* clean) ")")
                 clean))))
 
   ($define! (gen-lambda-named self-name params body top-level?)
     ($let* ((pre-fn ($if ($and top-level? (sym? self-name))
-                         (lookup-assoc self-name (deref! pre-fn-names))
+                         (lookup-assoc self-name (deref pre-fn-names))
                          false))
             (fname ($if pre-fn pre-fn (fresh-fn-name)))
-            (fast? ($and (null? (deref! cur-locals))
+            (fast? ($and (null? (deref cur-locals))
                          ($and (simple-params? params ()) (fast-body? body))))
             (arity ($if fast? (length params) 0))
             (use-tco ($and (sym? self-name) (has-self-tail? self-name body))))
@@ -498,7 +498,7 @@
                                              ($and (has-float-hint? body)
                                                    (flt-expr? self-name arity params body)))))
                    (cparams (gen-c-params arity 0))
-                   (fn-vis ($if ($and top-level? (!= (deref! mod-sym-prefix) "")) "" "static "))
+                   (fn-vis ($if ($and top-level? (!= (deref mod-sym-prefix) "")) "" "static "))
                    (proto (string-append
                             ($if unboxed?
                                  (string-append "static int64_t " uname "(" (gen-u-params arity 0) ");\n")
@@ -513,13 +513,13 @@
                ($when ($and top-level? (sym? self-name))
                  ($begin
                    ($unless pre-fn
-                     (ref-set! direct-fns (cons (@ self-name dname arity true) (deref! direct-fns))))
-                   ($when (!= (deref! mod-sym-prefix) "")
-                     (ref-set! mod-fn-exports (cons (@ self-name fname dname arity) (deref! mod-fn-exports))))
+                     (ref-set! direct-fns (cons (@ self-name dname arity true) (deref direct-fns))))
+                   ($when (!= (deref mod-sym-prefix) "")
+                     (ref-set! mod-fn-exports (cons (@ self-name fname dname arity) (deref mod-fn-exports))))
                    ($when unboxed?
-                     (ref-set! unboxed-fns (cons (@ self-name uname arity) (deref! unboxed-fns))))
+                     (ref-set! unboxed-fns (cons (@ self-name uname arity) (deref unboxed-fns))))
                    ($when unboxed-flt?
-                     (ref-set! unboxed-flt-fns (cons (@ self-name flname arity) (deref! unboxed-flt-fns))))))
+                     (ref-set! unboxed-flt-fns (cons (@ self-name flname arity) (deref unboxed-flt-fns))))))
                (ref-set! cur-locals (make-local-map params 0))
                ($let* ((u-def
                          ($if unboxed?
@@ -586,7 +586,7 @@
                        (emit! fn-defs def)
                        (string-append "v_clos(" fname ", _env)")))))))
            ($let* ((binds (gen-param-binds params "_args"))
-                   (fn-vis ($if ($and top-level? (!= (deref! mod-sym-prefix) "")) "" "static "))
+                   (fn-vis ($if ($and top-level? (!= (deref mod-sym-prefix) "")) "" "static "))
                    (bt-line ($if (sym? self-name)
                                  (string-append "  rt_bt_record(" (c-str-lit (bt-format-label self-name)) ");\n")
                                  ""))
@@ -612,8 +612,8 @@
                             "  return " (gen-expr body) ";\n"
                             "}\n\n"))))
              ($begin
-               ($when ($and top-level? ($and (sym? self-name) (!= (deref! mod-sym-prefix) "")))
-                 (ref-set! mod-fn-exports (cons (@ self-name fname "" -1) (deref! mod-fn-exports))))
+               ($when ($and top-level? ($and (sym? self-name) (!= (deref mod-sym-prefix) "")))
+                 (ref-set! mod-fn-exports (cons (@ self-name fname "" -1) (deref mod-fn-exports))))
                (emit! fn-protos proto)
                (emit! fn-defs def)
                (string-append "v_clos(" fname ", _env)"))))))
@@ -633,24 +633,24 @@
                 (rest (cdr stmts)))
            ($if (null? rest)
                 ($if ($and (not top-level?)
-                           ($and (deref! in-fast-fn?)
+                           ($and (deref in-fast-fn?)
                                  ($and (pair? st) ($and (= (car st) '$define!) ($and (sym? (cadr st)) (!= (cadr st) '_))))))
                      (string-append "(void)(" (gen-expr (caddr st)) ");\n  v_nil();")
                      (string-append (gen-expr-ctx st top-level?) ";"))
                 ($if ($and (not top-level?)
-                           ($and (deref! in-fast-fn?)
+                           ($and (deref in-fast-fn?)
                                  ($and (pair? st) ($and (= (car st) '$define!) ($and (sym? (cadr st)) (!= (cadr st) '_))))))
                      ($let* ((vname (fresh-loc-name))
                              (rhs-c (gen-expr (caddr st))))
                        ($begin
-                         (ref-set! cur-locals (cons (cons (cadr st) vname) (deref! cur-locals)))
+                         (ref-set! cur-locals (cons (cons (cadr st) vname) (deref cur-locals)))
                          (string-append "Val " vname " = " rhs-c ";\n  "
                                         (gen-begin-stmts-go rest top-level?))))
                      (string-append "(void)(" (gen-expr-ctx st top-level?) ");\n  "
                                     (gen-begin-stmts-go rest top-level?)))))))
 
   ($define! (gen-begin-stmts stmts top-level?)
-    ($let ((saved (deref! cur-locals)))
+    ($let ((saved (deref cur-locals)))
       ($let ((code (gen-begin-stmts-go stmts top-level?)))
         ($begin
           (ref-set! cur-locals saved)
@@ -683,7 +683,7 @@
       ((char? e) (string-append "v_char(" (show (char->int e)) ")"))
       ((string? e) (gen-datum e))
       ((sym? e)
-       ($let ((loc (lookup-assoc e (deref! cur-locals))))
+       ($let ((loc (lookup-assoc e (deref cur-locals))))
          ($if loc loc (string-append "rt_env_get(_env, " (c-str-lit (sym->string e)) ")"))))
       ((pair? e)
        ($let ((hd (car e))
@@ -709,7 +709,7 @@
                 ((sym? lhs)
                  ($match rhs
                    (('$vau _ _ _)
-                    (ref-set! dyn-vaus (cons lhs (deref! dyn-vaus)))
+                    (ref-set! dyn-vaus (cons lhs (deref dyn-vaus)))
                     (string-append "rt_env_define(_env, " (c-str-lit (sym->string lhs)) ", " (gen-expr rhs) ")"))
                    (('$lambda ps body)
                     (string-append "rt_env_define(_env, " (c-str-lit (sym->string lhs)) ", "
@@ -752,14 +752,14 @@
            (($and (= hd 'env) (null? args))
             "v_env(_env)")
 
-           (($and (sym? hd) (member? hd (deref! dyn-vaus)))
+           (($and (sym? hd) (member? hd (deref dyn-vaus)))
             (string-append "rt_apply_dyn(_env, rt_env_get(_env, " (c-str-lit (sym->string hd)) "), " (gen-datum args) ")"))
 
            ;; Unified static direct call path (handles BOTH user functions and all built-in primitives!)
            ((sym? hd)
-            ($if (lookup-assoc hd (deref! cur-locals))
+            ($if (lookup-assoc hd (deref cur-locals))
                  (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")")
-                 ($let ((df (lookup-direct-entry hd (length args) (deref! direct-fns))))
+                 ($let ((df (lookup-direct-entry hd (length args) (deref direct-fns))))
                    ($if df
                         ($if (caddr df)
                              (string-append (car df) "(_env" (gen-direct-arg-list args) ")")
@@ -767,7 +767,7 @@
                         (string-append "rt_call(" (gen-expr hd) ", " (gen-args args) ")")))))
 
            ((iife-fast? hd args)
-            ($let* ((saved (deref! cur-locals))
+            ($let* ((saved (deref cur-locals))
                     (decls-pair (gen-iife-decls (cadr hd) args saved)))
               ($begin
                 (ref-set! cur-locals (cdr decls-pair))

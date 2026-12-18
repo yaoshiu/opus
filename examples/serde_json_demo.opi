@@ -33,21 +33,21 @@ $begin
   ;; 1. Construct & serialize nested struct
   $define! alice (make-User 42 "Alice \"Opus\"" 98.5 true (list "lisp" "aot" "vau") (make-Address "Tokyo" 1000001))
   $define! js (User->json alice)
-  displayln! (string-append "Serialized JSON:\n  " js)
+  io/displayln! (string-append "Serialized JSON:\n  " js)
 
   ;; 2. Deserialize back into strongly-structured User & verify fields
   $define! alice2 (json->User js)
-  displayln! (string-append "Round-trip User: id=" (show (User-id alice2)) " name=" (User-name alice2) " score=" (show (User-score alice2)) " active=" (show (User-active alice2)) " city=" (Address-city (User-address alice2)) " zip=" (show (Address-zip (User-address alice2))) " tags=" (string-join "," (User-tags alice2)))
+  io/displayln! (string-append "Round-trip User: id=" (show (User-id alice2)) " name=" (User-name alice2) " score=" (show (User-score alice2)) " active=" (show (User-active alice2)) " city=" (Address-city (User-address alice2)) " zip=" (show (Address-zip (User-address alice2))) " tags=" (string-join "," (User-tags alice2)))
 
   ;; 3. Benchmark: 10,000 round-trips (serialize + parse + deserialize)
-  $define! raw-n (getenv! "SERDE_N")
+  $define! raw-n (os/env "SERDE_N")
   $define! n ($if raw-n (string->int raw-n) 10000)
-  $define! t0 (now-ms!)
+  $define! t0 (os/now-ms)
   $define! total-id
     $loop go ((i 0) (acc 0))
       $if (= i n)
         id acc
         $let* ((s (User->json alice)) (u (json->User s)))
           go (+ i 1) (+ acc (User-id u))
-  $define! t1 (now-ms!)
-  displayln! (string-append "Benchmark (" (show n) " round-trips): " (show (- t1 t0)) "ms (check=" (show total-id) ")")
+  $define! t1 (os/now-ms)
+  io/displayln! (string-append "Benchmark (" (show n) " round-trips): " (show (- t1 t0)) "ms (check=" (show total-id) ")")
