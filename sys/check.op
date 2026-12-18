@@ -35,7 +35,7 @@
      st-type-origins st-gen-types st-gen-fns st-gen-fn-cache st-gen-impls
      st-clos-id st-clos-sigs st-fn-sig-info st-fn-irs st-glob-irs st-fn-cnames st-fn-defs
      st-extern-fns st-extern-map
-     hook-eval-gen-type hook-peval-ct-int hook-scope-eval! st-mod-hint
+     hook-eval-gen-type hook-peval-ct-int hook-scope-eval! hook-extern-decl! st-mod-hint
      make-ct-scope ct-scope-prefix ct-scope-ct ct-scope-tenv ct-scope-cnames ct-scope-pub
      closure-struct? check-reset!
      register-drop-type! register-type-def! assert-runtime-type! assert-independent!
@@ -1701,44 +1701,33 @@
             (chk-comp (cdr ms))))
         (dict-set! impls tkey method-map)))))
 
-  ;; Process ($extern "C" ($: sym fn-type) ...) or ($: sym "c_name" fn-type)
-  ($define! (process-extern! args tenv ct-env fn-cnames pub-set mark-pub?)
-    ($when (null? args)
-      (error! "FFIError: $extern requires an ABI string (e.g. \"C\")"))
-    ($let ((abi (car args))
-           (decls (cdr args)))
-      ($unless ($and (string? abi) (= abi "C"))
-        (error! (string-append "FFIError: unsupported $extern ABI " (show abi) " (expected \"C\")")))
-      ($loop go ((ds decls))
-        ($when (pair? ds)
-          ($let ((d (car ds)))
-            ($unless ($and (pair? d) ($and (= (car d) '$:) ($or (= (length d) 3) (= (length d) 4))))
-              (error! (string-append "FFIError: $extern entry must be ($: name fn-type) or ($: name \"c_name\" fn-type), got " (show d))))
-            ($let* ((nm (cadr d))
-                    (has-cname (= (length d) 4))
-                    (c-name ($if has-cname (caddr d) (sym->string nm)))
-                    (raw-ft ($if has-cname (car (cdr (cdr (cdr d)))) (caddr d)))
-                    (ft (eval-type-expr ct-env raw-ft false)))
-              ($unless (fn-type? ft)
-                (error! (string-append "FFIError: $extern '" (sym->string nm) "' must have a function type, got '" (type->string ft) "'")))
-              ($unless (null? (fn-effs ft))
-                (error! (string-append "FFIError: $extern '" (sym->string nm) "' cannot declare Opus-Sys effects")))
-              ($let ((ext-key (string-append "__ext_" c-name)))
-                (env-def! tenv nm ft)
-                (dict-set! (deref st-fn-cnames) nm ext-key)
-                ($when fn-cnames (dict-set! fn-cnames nm ext-key))
-                ($when ($and mark-pub? pub-set) (dict-set! pub-set nm true))
-                ($unless fn-cnames (dict-set! (deref st-def-syms) nm true))
-                ($unless (dict-has? (deref st-extern-map) ext-key)
-                  (dict-set! (deref st-extern-map) ext-key c-name)
-                  (ref-set! st-extern-fns
-                            (cons (list c-name (cadr ft) (caddr ft)) (deref st-extern-fns)))))))
-          (go (cdr ds))))))
+  ;; Register a single external C declaration inside a first-class $extern scope
+  ($define! (scope-extern-decl! scope abi nm c-name raw-ft)
+    ($unless ($and (string? abi) (= abi "C"))
+      (error! (string-append "FFIError: unsupported $extern ABI " (show abi) " (expected \"C\")")))
+    ($let* ((m-ct      (ct-scope-ct scope))
+            (m-tenv    (ct-scope-tenv scope))
+            (fn-cnames (ct-scope-cnames scope))
+            (pub-set   (ct-scope-pub scope))
+            (ft        (eval-type-expr m-ct raw-ft false)))
+      ($unless (fn-type? ft)
+        (error! (string-append "FFIError: $extern '" (sym->string nm) "' must have a function type, got '" (type->string ft) "'")))
+      ($unless (null? (fn-effs ft))
+        (error! (string-append "FFIError: $extern '" (sym->string nm) "' cannot declare Opus-Sys effects")))
+      ($let ((ext-key (string-append "__ext_" c-name)))
+        (env-def! m-tenv nm ft)
+        (dict-set! fn-cnames nm ext-key)
+        (dict-set! (deref st-fn-cnames) nm ext-key)
+        (dict-set! pub-set nm true)
+        ($unless (dict-has? (deref st-extern-map) ext-key)
+          (dict-set! (deref st-extern-map) ext-key c-name)
+          (ref-set! st-extern-fns
+                    (cons (list c-name (cadr ft) (caddr ft)) (deref st-extern-fns)))))))
 
   ;; Pending Pass-2 forms per active module scope (keyed by mod-name)
   ($define! st-scope-p2 (ref (dict)))
 
-  ;; Unified declaration evaluator for first-class ct-scopes (powers pure-$vau $module/$pub/$import!)
+  ;; Unified declaration evaluator for first-class ct-scopes (powers pure-$vau $module/$pub/$import/$extern!)
   ($define! (eval-scope-decls! scope raw-forms mark-pub?)
     ($let* ((mod-name  (ct-scope-prefix scope))
             (m-ct      (ct-scope-ct scope))
@@ -1748,7 +1737,7 @@
       ($unless (dict-has? (deref st-scope-p2) mod-name)
         (dict-set! (deref st-scope-p2) mod-name (ref ())))
       ($let ((p2-rev (dict-get (deref st-scope-p2) mod-name)))
-        ;; Pass 1: expand $vau (including $pub & $import!), register types, nested modules, and $:
+        ;; Pass 1: expand $vau (including $pub, $import & $extern's local $:!), register types, nested modules, and $:
         ($loop mp1 ((fs raw-forms))
           ($when (pair? fs)
             ($let ((f (car fs)))
@@ -1800,8 +1789,6 @@
                             (dict-set! fn-cnames nm cnm)
                             (dict-set! (deref st-fn-cnames) nm cnm)
                             ($when mark-pub? (dict-set! pub-set nm true))))
-                         ((= hd '$extern)
-                          (process-extern! args m-tenv m-ct fn-cnames pub-set mark-pub?))
                          (true ()))))
                    (mp1 (cdr fs))))))))
         ;; Pass 2 (runs once at end of outer $module body, after ALL private & $pub Pass 1 decls!)
@@ -1879,6 +1866,7 @@
       (ref-set! hook-eval-gen-type eval-gen-type!)
       (ref-set! hook-peval-ct-int peval-ct-int)
       (ref-set! hook-scope-eval! eval-scope-decls!)
+      (ref-set! hook-extern-decl! scope-extern-decl!)
       ($let* ((init-forms (flatten-top raw-forms ()))
               (ct-env (make-init-ct-env))
               (tenv (env-new ()))
@@ -1898,7 +1886,7 @@
                     (dict-set! (deref st-fn-defs) (car lhs) (list (cdr lhs) body))))))
             (p0 (cdr fs))))
 
-        ;; Pass 1: Comptime $vau expansion (including $import & $module!), value defs, and $:
+        ;; Pass 1: Comptime $vau expansion (including $import, $module & $extern!), value defs, and $:
         ($loop p1 ((fs init-forms))
           ($when (pair? fs)
             ($let ((f (car fs)))
@@ -1927,10 +1915,6 @@
                             (env-def! tenv nm ty)
                             (dict-set! (deref st-fn-cnames) nm (mangle-sym nm))
                             (ref-set! st-decl-syms (cons nm (deref st-decl-syms)))))
-
-                         ;; ($extern "C" ($: nm fn-type) ...)
-                         ((= hd '$extern)
-                          (process-extern! args tenv ct-env false false false))
 
                          ;; ($def! Name ($struct | $enum | $sig | $vau ...))
                          (($and (= hd '$def!) ($and (sym? (car args)) (is-type-def-rhs? (cadr args))))

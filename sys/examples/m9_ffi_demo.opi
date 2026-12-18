@@ -1,11 +1,16 @@
 ;; sys/examples/m9_ffi_demo.opi - Milestone 9 Demo:
 ;;   1. Bitwise hardware ops (bit-and, bit-or, bit-xor, shl, shr, bit-not) & explicit cast
-;;   2. Zero-overhead $extern "C" FFI (puts, strlen, and module-private labs)
+;;   2. First-class $extern "C" ABI scope -> produces a Module value (LibC/puts + $import LibC)
 ;;   3. File-as-expression $load + cached multi-file $import
 
-$extern "C"
-  $: puts (fn (str) i32)
-  $: strlen (fn (str) usize)
+;; $extern "C" is a pure-$vau ABI scope producing a first-class Module!
+$def! LibC
+  $extern "C"
+    $: puts (fn (str) i32)
+    $: strlen (fn (str) usize)
+
+;; Selective import from the $extern Module (while LibC/puts uses qualified path!)
+$import LibC (strlen)
 
 ;; Load a file-as-expression ($module) directly into a first-class Module value
 $def! Math ($load "sys/examples/m9_math_mod.opi")
@@ -15,7 +20,7 @@ $import "sys/examples/m9_math_mod.opi" (xor-mix pack-u32-pair)
 
 $: main (fn () i32)
 $def! (main)
-  puts "=== Opus-Sys Milestone 9: FFI, Bitwise, Cast & File-as-Expression ==="
+  LibC/puts "=== Opus-Sys Milestone 9: First-Class $extern Module, Bitwise, Cast & $load ==="
   $let ((len (strlen "Opus-Sys")))
     $let ((masked (bit-and (cast 255 u32) (bit-not (cast 15 u32)))))
       $let ((packed (pack-u32-pair (cast 18 u32) (cast 52 u32))))

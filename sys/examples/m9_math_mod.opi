@@ -2,9 +2,10 @@
 ;; Every file in Opus-Sys is an expression: this file evaluates directly to a first-class Module!
 
 $module
-  ;; Private C FFI binding (only visible inside this module)
-  $extern "C"
-    $: c-abs "labs" (fn (i64) i64)
+  ;; Private C FFI module (only visible inside this module)
+  $def! C
+    $extern "C"
+      $: abs "labs" (fn (i64) i64)
 
   ;; Private helper (not exported)
   $: hidden-bias (fn (i64) i64)
@@ -14,7 +15,7 @@ $module
   $pub
     $: abs-biased (fn (i64) i64)
     $def! (abs-biased x)
-      hidden-bias (c-abs x)
+      hidden-bias (C/abs x)
 
     $: xor-mix (fn (u64 u64) u64)
     $def! (xor-mix a b)

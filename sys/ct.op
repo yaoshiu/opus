@@ -9,7 +9,7 @@
     (env-new env-def! env-get-local resolve-ct-path st-fn-cnames st-type-id st-mod-hint
      st-load-cache hook-parse-file
      make-ct-scope ct-scope? ct-scope-prefix ct-scope-ct ct-scope-tenv ct-scope-cnames ct-scope-pub
-     hook-scope-eval!))
+     hook-scope-eval! hook-extern-decl!))
 
   ($define! (path->mod-sym path)
     ($let* ((segs (string-split "/" path))
@@ -158,6 +158,14 @@
               ($let ((sc (ct-eval (car args) env))
                      (fs (ct-eval (cadr args) env)))
                 ((deref hook-scope-eval!) sc fs true)
+                ()))
+             ((= hd 'scope-extern-decl!)
+              ($let ((sc     (ct-eval (car args) env))
+                     (abi    (ct-eval (cadr args) env))
+                     (nm     (ct-eval (caddr args) env))
+                     (cname  (ct-eval (car (cdr (cdr (cdr args)))) env))
+                     (raw-ft (ct-eval (car (cdr (cdr (cdr (cdr args))))) env)))
+                ((deref hook-extern-decl!) sc abi nm cname raw-ft)
                 ()))
              ((= hd 'scope-seal)
               ($let* ((sc (ct-eval (car args) env))

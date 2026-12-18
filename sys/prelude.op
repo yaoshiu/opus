@@ -119,6 +119,22 @@
       (scope-eval-decls! priv body)
       (scope-seal priv))))
 
+;; First-class $extern "C" ABI scope -> produces a first-class Module value (100% pure $vau!)
+;; Inside $extern, $: is locally rebound to declare external C symbols instead of os_fn_ functions.
+($def! $extern
+  ($vau (abi-expr . body) env
+    ($let ((abi (eval abi-expr env))
+           (sc (scope-new-module env)))
+      (ct-def! sc '$:
+        ($vau decl-args _
+          ($let ((nm (car decl-args)))
+            ($if (string? (cadr decl-args))
+                 (scope-extern-decl! sc abi nm (cadr decl-args) (caddr decl-args))
+                 (scope-extern-decl! sc abi nm (sym->string nm) (cadr decl-args)))
+            '($begin))))
+      (scope-eval-decls! sc body)
+      (scope-seal sc))))
+
 ;; Polymorphic identity function
 ($forall (T)
   ($: id (fn (T) T))
