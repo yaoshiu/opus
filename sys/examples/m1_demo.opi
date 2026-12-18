@@ -1,0 +1,99 @@
+;; sys/examples/m1_demo.opi — Opus-Sys Milestone 1 End-to-End Demo
+;; Zero GC, zero Val boxing, flat nested C-ABI structs, comptime generics,
+;; sum types ($enum) + exhaustive $match, bidirectional narrowing, & native $loop.
+
+;; 1. Flat C-ABI structs with inline nesting (ZERO pointer chasing!)
+$def! Vec3
+  $struct
+    x f64
+    y f64
+    z f64
+
+$def! Particle
+  $struct
+    pos  Vec3
+    vel  Vec3
+    mass f64
+
+;; 2. Comptime generic type generator (memoized!)
+$def! (Pair A B)
+  $struct
+    fst A
+    snd B
+
+;; 3. Sum type (Tagged Union / ADT)
+$def! Shape
+  $enum
+    Circle f64
+    Rect f64 f64
+    Point
+
+;; 4. Standalone $: signatures + pure prefix $def! + second-class (ref / mut) borrows
+$: vec3-len (fn ((ref Vec3)) f64)
+$def! (vec3-len v)
+  $let ((x (. v x)) (y (. v y)) (z (. v z)))
+    sqrt (+ (* x x) (+ (* y y) (* z z)))
+
+$: step-particle! (fn ((mut Particle) f64) void)
+$def! (step-particle! p dt)
+  set! (. p pos x) (+ (. p pos x) (* (. p vel x) dt))
+  set! (. p pos y) (+ (. p pos y) (* (. p vel y) dt))
+  set! (. p pos z) (+ (. p pos z) (* (. p vel z) dt))
+
+$: shape-area (fn ((ref Shape)) f64)
+$def! (shape-area s)
+  $match s
+    (Circle r) (* 3.141592653589793 (* r r))
+    (Rect w h) (* w h)
+    (Point)    0.0
+
+$: make-pair (fn (i64 f64) (Pair i64 f64))
+$def! (make-pair a b)
+  (Pair i64 f64) a b
+
+;; Bidirectional ComptimeInt narrowing to u8
+$: add-u8 (fn (u8 u8) u8)
+$def! (add-u8 a b)
+  + a b
+
+$: main (fn () i32)
+$def! (main)
+  print-str! "=== Opus-Sys Milestone 1 (Zero-GC Pure C11) ==="
+  print-str! "sizeof(Vec3) [expect 24]:"
+  print-usize! (sizeof Vec3)
+  print-str! "sizeof(Particle) [expect 56]:"
+  print-usize! (sizeof Particle)
+
+  $let ((p (Particle (Vec3 1.0 2.0 3.0) (Vec3 0.5 1.0 -0.5) 2.5)))
+    step-particle! (mut p) 2.0
+    print-str! "Particle.pos.x after step (expect 2.0):"
+    print-f64! (. p pos x)
+    print-str! "vec3-len(Particle.pos):"
+    print-f64! (vec3-len (ref (. p pos)))
+
+  $let ((pr (make-pair 42 99.5)))
+    print-str! "Pair(i64, f64).fst:"
+    print-i64! (. pr fst)
+    print-f64! (. pr snd)
+
+  $let ((c (Circle 3.0)) (r (Rect 4.0 5.0)) (pt (Point)))
+    print-str! "Shape areas (Circle 3, Rect 4x5, Point):"
+    print-f64! (shape-area (ref c))
+    print-f64! (shape-area (ref r))
+    print-f64! (shape-area (ref pt))
+
+  $let ((u (add-u8 100 55)))
+    print-str! "u8 narrowed ok (100 + 55 == 155):"
+    print-bool! (= u 155)
+
+  ;; 10M physics steps on a flat stack Particle
+  $let ((sim (Particle (Vec3 0.0 0.0 0.0) (Vec3 1.0 2.0 3.0) 1.0)))
+    $loop run ((i 0))
+      $if (= i 10000000)
+        $begin
+          print-str! "10M particle steps pos.x (expect 10000.0):"
+          print-f64! (. sim pos x)
+        $begin
+          step-particle! (mut sim) 0.001
+          run (+ i 1)
+  : 0 i32

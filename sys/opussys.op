@@ -1,0 +1,101 @@
+;; sys/opussys.op - Opus-Sys Compiler Driver (Milestone 1)
+;; Compiles Opus-Sys (.op / .opi) -> standalone zero-GC, zero-Val pure C11 -> native binary
+
+($begin
+  ($import bootstrap/opusc/parser (maybe-indent parse-file str-ends-with?))
+  ($import std/cli
+    (cli-app cli-cmd cli-flag cli-opt cli-dispatch cli-get
+     cli-format-help cli-format-cmd-help))
+  ($import std/effects
+    ($handle run-with-handler))
+  ($import sys/check (check-program))
+  ($import sys/codegen (emit-c11-program))
+
+  ($define! (default-out-path in-path)
+    ($cond
+      ((str-ends-with? in-path ".opi")
+       (chars->string (reverse (cdr (cdr (cdr (cdr (reverse (string->chars in-path)))))))))
+      ((str-ends-with? in-path ".op")
+       (chars->string (reverse (cdr (cdr (cdr (reverse (string->chars in-path))))))))
+      (true (string-append in-path ".out"))))
+
+  ($define! (parse-sys-forms in-path)
+    ($let* ((raw-src (fs/read in-path))
+            (src (maybe-indent in-path raw-src))
+            (wrapped (string-append "($begin\n" src "\n)"))
+            (ast (parse-file in-path wrapped)))
+      ($if ($and (pair? ast) (= (car ast) '$begin)) (cdr ast) (list ast))))
+
+  ($define! (compile-file! in-path out-bin emit-c? keep-c?)
+    ($handle
+      ($let* ((forms (parse-sys-forms in-path))
+              (checked (check-program forms))
+              (c-code (emit-c11-program checked)))
+        ($if emit-c?
+             (io/displayln! c-code)
+             ($let ((out-c (string-append out-bin ".c")))
+               (fs/write! out-c c-code)
+               ($let ((rc (car (os/exec! (string-append "cc -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter "
+                                                        out-c " -lm -o " out-bin)))))
+                 ($unless keep-c? (fs/remove! out-c))
+                 ($if (!= rc 0)
+                      ($begin
+                        (io/displayln! (string-append "cc failed with exit code " (show rc)))
+                        (os/exit! rc))
+                      (io/displayln! (string-append "Compiled (Opus-Sys zero-GC C11) " in-path " -> " out-bin)))))))
+      ((error msg _)
+       (io/displayln! (string-append "error: " msg))
+       (os/exit! 1))))
+
+  ($define! (check-only! in-path)
+    ($handle
+      ($let ((forms (parse-sys-forms in-path)))
+        (check-program forms)
+        (io/displayln! (string-append "OK: " in-path)))
+      ((error msg _)
+       (io/displayln! (string-append "error: " msg))
+       (os/exit! 1))))
+
+  ($define! app
+    (cli-app "opussys" "0.1.0-m1" "Opus-Sys Zero-GC Systems Compiler (Milestone 1)"
+      ()
+      (list
+        (cli-cmd "build" "build <input.op|.opi> [options]"
+          "Type-check and compile an Opus-Sys file to a zero-GC native binary"
+          (list
+            (cli-opt  "-o" "--output" "<file>" "Output binary path" false)
+            (cli-flag false "--emit-c"         "Print generated C11 to stdout instead of compiling")
+            (cli-flag false "--keep-c"         "Keep generated .c file")))
+        (cli-cmd "check" "check <input.op|.opi>"
+          "Type-check an Opus-Sys file without emitting a binary"
+          ())
+        (cli-cmd "help" "help [command]"
+          "Show help"
+          ()))))
+
+  ($match (cli-dispatch app (os/args))
+    (('handled code)
+     (os/exit! code))
+    (('err . msg)
+     (io/displayln! (string-append "error: " msg))
+     (os/exit! 1))
+    (('cmd "help" _ pos)
+     ($if (null? pos)
+          (io/displayln! (cli-format-help app))
+          (io/displayln! (cli-format-cmd-help app (car pos)))))
+    (('cmd "check" _ pos)
+     ($when (null? pos)
+       (io/displayln! "error: missing input file")
+       (os/exit! 1))
+     (check-only! (car pos)))
+    (('cmd "build" opts pos)
+     ($when (null? pos)
+       (io/displayln! "error: missing input file")
+       (os/exit! 1))
+     ($let* ((in-path (car pos))
+             (out-opt (cli-get opts "output"))
+             (out-bin ($if out-opt out-opt (default-out-path in-path))))
+       (compile-file! in-path out-bin (cli-get opts "emit-c") (cli-get opts "keep-c"))))
+    (_
+     (io/displayln! (cli-format-help app))
+     (os/exit! 1))))

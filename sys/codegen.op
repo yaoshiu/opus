@@ -1,0 +1,414 @@
+;; sys/codegen.op - Standalone Zero-GC, Zero-Val Pure C11 Code Generator for Opus-Sys
+
+($module
+  ($import sys/types
+    (prim-type? struct-type? enum-type? borrow-type? strip-borrow
+     struct-cname struct-fields enum-cname enum-variants
+     type->c mangle-sym))
+
+  ($define! cg-tmp-id (ref 0))
+  ($define! cg-cur-loop-vars (ref ()))
+
+  ($define! (fresh-tmp)
+    (string-append "_t" (show (atomic-add! cg-tmp-id 1))))
+
+  ($define! (void-type? t)
+    ($and (prim-type? t) ($or (= (cadr t) 'void) (= (cadr t) 'never))))
+
+  ($define! (escape-c-str s)
+    ($loop go ((cs (string->chars s)) (acc ()))
+      ($if (null? cs)
+           (string-append "\"" (chars->string (reverse acc)) "\"")
+           ($let* ((c (car cs))
+                   (code (char->int c)))
+             ($cond
+               ((= code 34) (go (cdr cs) (cons #" (cons #\\ acc))))
+               ((= code 92) (go (cdr cs) (cons #\\ (cons #\\ acc))))
+               ((= code 10) (go (cdr cs) (cons #n (cons #\\ acc))))
+               ((= code 9)  (go (cdr cs) (cons #t (cons #\\ acc))))
+               (true        (go (cdr cs) (cons c acc))))))))
+
+  ($define! (emit-struct-typedef st)
+    ($let ((cnm (struct-cname st))
+           (fs (struct-fields st)))
+      (string-append
+        "typedef struct " cnm " {\n"
+        (string-join ""
+          (map ($lambda (f)
+                 (string-append "  " (type->c (cadr f)) " " (mangle-sym (car f)) ";\n"))
+               fs))
+        "} " cnm ";\n\n")))
+
+  ($define! (emit-enum-typedef et)
+    ($let* ((cnm (enum-cname et))
+            (vs (enum-variants et))
+            (has-payload (any? ($lambda (v) (pair? (caddr v))) vs)))
+      ($if has-payload
+           (string-append
+             "typedef struct " cnm " {\n"
+             "  uint8_t tag;\n"
+             "  union {\n"
+             (string-join ""
+               (map ($lambda (v)
+                      ($let ((vn (mangle-sym (car v)))
+                             (fts (caddr v)))
+                        ($if (null? fts)
+                             ""
+                             (string-append
+                               "    struct { "
+                               (string-join " "
+                                 ($loop fs-go ((xs fts) (i 0) (acc ()))
+                                   ($if (null? xs)
+                                        (reverse acc)
+                                        (fs-go (cdr xs) (+ i 1)
+                                               (cons (string-append (type->c (car xs)) " _" (show i) ";") acc)))))
+                               " } " vn ";\n"))))
+                    vs))
+             "  } u;\n"
+             "} " cnm ";\n\n")
+           (string-append
+             "typedef struct " cnm " { uint8_t tag; } " cnm ";\n\n"))))
+
+  ($define! (emit-type-def t)
+    ($cond
+      ((struct-type? t) (emit-struct-typedef t))
+      ((enum-type? t)   (emit-enum-typedef t))
+      (true "")))
+
+  ($define! (c-binop op)
+    ($cond
+      ((= op '+)   "+")
+      ((= op '-)   "-")
+      ((= op '*)   "*")
+      ((= op '/)   "/")
+      ((= op 'mod) "%")
+      ((= op '=)   "==")
+      ((= op '!=)  "!=")
+      ((= op '<)   "<")
+      ((= op '<=)  "<=")
+      ((= op '>)   ">")
+      ((= op '>=)  ">=")
+      ((= op 'and) "&&")
+      ((= op 'or)  "||")
+      (true "+")))
+
+  ;; Emit a Typed IR expression as a C11 expression string
+  ($define! (emit-expr ir)
+    ($let ((tag (car ir))
+           (ty  (cadr ir)))
+      ($cond
+        ((= tag 'lit-int)
+         (string-append "((" (type->c ty) ")" (show (caddr ir)) ")"))
+
+        ((= tag 'lit-flt)
+         (string-append "((" (type->c ty) ")" (show (caddr ir)) ")"))
+
+        ((= tag 'lit-bool)
+         ($if (caddr ir) "true" "false"))
+
+        ((= tag 'lit-str)
+         (escape-c-str (caddr ir)))
+
+        ((= tag 'lit-void)
+         "((void)0)")
+
+        ((= tag 'var)
+         ($let ((nm (string-append "v_" (mangle-sym (caddr ir))))
+                (is-ptr (car (cdr (cdr (cdr ir))))))
+           ($if is-ptr nm nm)))
+
+        ((= tag 'addr-of)
+         ($let ((inner (caddr ir)))
+           ($if ($or (= (car inner) 'var) (= (car inner) 'field))
+                (string-append "(&" (emit-expr inner) ")")
+                (string-append "(&(" (type->c (strip-borrow ty)) "){ " (emit-expr inner) " })"))))
+
+        ((= tag 'addr-mut)
+         ($let ((inner (caddr ir)))
+           (string-append "(&" (emit-expr inner) ")")))
+
+        ((= tag 'field)
+         ($let* ((base-ir (caddr ir))
+                 (fnm (mangle-sym (car (cdr (cdr (cdr ir))))))
+                 (is-ptr (car (cdr (cdr (cdr (cdr ir)))))))
+           (string-append "(" (emit-expr base-ir) ($if is-ptr "->" ".") fnm ")")))
+
+        ((= tag 'unop)
+         ($let ((op (caddr ir))
+                (a  (emit-expr (car (cdr (cdr (cdr ir)))))))
+           ($cond
+             ((= op 'neg)  (string-append "(-" a ")"))
+             ((= op 'not)  (string-append "(!" a ")"))
+             ((= op 'sqrt) (string-append "sqrt(" a ")"))
+             (true a))))
+
+        ((= tag 'binop)
+         ($let ((op (caddr ir))
+                (a  (emit-expr (car (cdr (cdr (cdr ir))))))
+                (b  (emit-expr (car (cdr (cdr (cdr (cdr ir))))))))
+           (string-append "(" a " " (c-binop op) " " b ")")))
+
+        ((= tag 'call)
+         ($let ((cnm (caddr ir))
+                (args (car (cdr (cdr (cdr ir))))))
+           (string-append "os_fn_" cnm "(" (string-join ", " (map emit-expr args)) ")")))
+
+        ((= tag 'struct-init)
+         ($let ((f-irs (caddr ir)))
+           (string-append "((" (type->c ty) "){ "
+                          (string-join ", " (map emit-expr f-irs))
+                          " })")))
+
+        ((= tag 'enum-init)
+         ($let* ((vname (mangle-sym (caddr ir)))
+                 (tag-idx (car (cdr (cdr (cdr ir)))))
+                 (p-irs (car (cdr (cdr (cdr (cdr ir)))))))
+           ($if (null? p-irs)
+                (string-append "((" (type->c ty) "){ .tag = " (show tag-idx) " })")
+                (string-append "((" (type->c ty) "){ .tag = " (show tag-idx)
+                               ", .u." vname " = { "
+                               (string-join ", " (map emit-expr p-irs))
+                               " } })"))))
+
+        ((= tag 'set!)
+         ($let ((lhs (emit-expr (caddr ir)))
+                (rhs (emit-expr (car (cdr (cdr (cdr ir)))))))
+           (string-append "(" lhs " = " rhs ", (void)0)")))
+
+        ((= tag 'print!)
+         ($let ((kind (caddr ir))
+                (val  (emit-expr (car (cdr (cdr (cdr ir)))))))
+           ($cond
+             ((= kind 'i64)   (string-append "(printf(\"%lld\\n\", (long long)(" val ")), (void)0)"))
+             ((= kind 'usize) (string-append "(printf(\"%zu\\n\", (size_t)(" val ")), (void)0)"))
+             ((= kind 'f64)   (string-append "(printf(\"%.6f\\n\", (double)(" val ")), (void)0)"))
+             ((= kind 'bool)  (string-append "(printf(\"%s\\n\", (" val ") ? \"true\" : \"false\"), (void)0)"))
+             ((= kind 'str)   (string-append "(printf(\"%s\\n\", (" val ")), (void)0)"))
+             (true "((void)0)"))))
+
+        ((= tag 'if)
+         ($let ((c (emit-expr (caddr ir)))
+                (t (emit-expr (car (cdr (cdr (cdr ir))))))
+                (e (emit-expr (car (cdr (cdr (cdr (cdr ir))))))))
+           ($if (void-type? ty)
+                (string-append "({ if (" c ") { " t "; } else { " e "; } })")
+                (string-append "(" c " ? (" t ") : (" e "))"))))
+
+        ((= tag 'begin)
+         ($let ((es (caddr ir)))
+           ($cond
+             ((null? es) "((void)0)")
+             ((null? (cdr es)) (emit-expr (car es)))
+             (true
+              (string-append "({\n"
+                ($loop go ((xs es) (acc ""))
+                  ($if (null? (cdr xs))
+                       (string-append acc "  " (emit-expr (car xs)) ";\n")
+                       (go (cdr xs) (string-append acc "  " (emit-expr (car xs)) ";\n"))))
+                "})")))))
+
+        ((= tag 'let)
+         ($let ((bs (caddr ir))
+                (body (car (cdr (cdr (cdr ir))))))
+           (string-append "({\n"
+             (string-join ""
+               (map ($lambda (b)
+                      (string-append "  " (type->c (cadr b)) " v_" (mangle-sym (car b))
+                                     " = " (emit-expr (caddr b)) ";\n"))
+                    bs))
+             "  " (emit-expr body) ";\n})")))
+
+        ((= tag 'match)
+         ($let* ((s-ir (caddr ir))
+                 (is-ptr (car (cdr (cdr (cdr ir)))))
+                 (arms (car (cdr (cdr (cdr (cdr ir))))))
+                 (scrut-t (cadr s-ir))
+                 (tmp (fresh-tmp))
+                 (res-tmp (fresh-tmp))
+                 (is-v (void-type? ty))
+                 (op-acc ($if is-ptr "->" ".")))
+           (string-append "({\n"
+             "  " (type->c scrut-t) " " tmp " = " (emit-expr s-ir) ";\n"
+             ($if is-v "" (string-append "  " (type->c ty) " " res-tmp ";\n"))
+             "  switch (" tmp op-acc "tag) {\n"
+             (string-join ""
+               (map ($lambda (arm)
+                      ($let* ((vname (car arm))
+                              (tag-idx (cadr arm))
+                              (bnames (caddr arm))
+                              (b-ir (car (cdr (cdr (cdr arm)))))
+                              (et (strip-borrow scrut-t))
+                              (vinfo ($if (= vname '_) false
+                                          ($loop fv ((vs (enum-variants et)))
+                                            ($if (null? vs) false
+                                                 ($if (= (car (car vs)) vname) (car vs) (fv (cdr vs)))))))
+                              (ftypes ($if vinfo (caddr vinfo) ())))
+                        (string-append
+                          ($if (= vname '_) "  default: {\n"
+                               (string-append "  case " (show tag-idx) ": {\n"))
+                          ($loop bind-c ((bs bnames) (fs ftypes) (i 0) (acc ""))
+                            ($if (null? bs)
+                                 acc
+                                 (bind-c (cdr bs) (cdr fs) (+ i 1)
+                                         ($if (= (car bs) '_)
+                                              acc
+                                              (string-append acc "    " (type->c (car fs)) " v_" (mangle-sym (car bs))
+                                                             " = " tmp op-acc "u." (mangle-sym vname) "._" (show i) ";\n")))))
+                          ($if is-v
+                               (string-append "    " (emit-expr b-ir) ";\n")
+                               (string-append "    " res-tmp " = " (emit-expr b-ir) ";\n"))
+                          "    break;\n  }\n")))
+                    arms))
+             ($if (any? ($lambda (a) (= (car a) '_)) arms)
+                  ""
+                  "  default: __builtin_unreachable();\n")
+             "  }\n"
+             ($if is-v "" (string-append "  " res-tmp ";\n"))
+             "})")))
+
+        ((= tag 'loop)
+         ($let* ((bs (car (cdr (cdr (cdr ir)))))
+                 (body-ir (car (cdr (cdr (cdr (cdr ir))))))
+                 (pnames (map ($lambda (b) (string-append "v_" (mangle-sym (car b)))) bs))
+                 (ptypes (map cadr bs))
+                 (res-tmp (fresh-tmp))
+                 (is-v (void-type? ty))
+                 (prev-lv (deref cg-cur-loop-vars)))
+           (ref-set! cg-cur-loop-vars (list pnames ptypes))
+           ($let ((body-c (emit-loop-tail body-ir res-tmp is-v)))
+             (ref-set! cg-cur-loop-vars prev-lv)
+             (string-append "({\n"
+               (string-join ""
+                 (map ($lambda (b)
+                        (string-append "  " (type->c (cadr b)) " v_" (mangle-sym (car b))
+                                       " = " (emit-expr (caddr b)) ";\n"))
+                      bs))
+               ($if is-v "" (string-append "  " (type->c ty) " " res-tmp ";\n"))
+               "  for (;;) {\n"
+               body-c
+               "  }\n"
+               ($if is-v "" (string-append "  " res-tmp ";\n"))
+               "})"))))
+
+        ((= tag 'recur)
+         ;; Fallback if recur appears outside tail helper
+         (emit-recur-stmt (caddr ir)))
+
+        (true "((void)0)"))))
+
+  ($define! (emit-recur-stmt args-ir)
+    ($let* ((lv (deref cg-cur-loop-vars))
+            (pnames (car lv))
+            (ptypes (cadr lv))
+            (tmps (map ($lambda (_) (fresh-tmp)) pnames)))
+      (string-append
+        ($loop s1 ((ts tmps) (pts ptypes) (as args-ir) (acc ""))
+          ($if (null? ts) acc
+               (s1 (cdr ts) (cdr pts) (cdr as)
+                   (string-append acc "    " (type->c (car pts)) " " (car ts) " = " (emit-expr (car as)) ";\n"))))
+        ($loop s2 ((ps pnames) (ts tmps) (acc ""))
+          ($if (null? ps) acc
+               (s2 (cdr ps) (cdr ts)
+                   (string-append acc "    " (car ps) " = " (car ts) ";\n"))))
+        "    continue;\n")))
+
+  ;; Emit tail position of a $loop body so recur compiles to clean `continue;` and exits compile to `break;`
+  ($define! (emit-loop-tail ir res-tmp is-v)
+    ($let ((tag (car ir)))
+      ($cond
+        ((= tag 'recur)
+         (emit-recur-stmt (caddr ir)))
+        ((= tag 'if)
+         ($let ((c (emit-expr (caddr ir)))
+                (t (emit-loop-tail (car (cdr (cdr (cdr ir)))) res-tmp is-v))
+                (e (emit-loop-tail (car (cdr (cdr (cdr (cdr ir))))) res-tmp is-v)))
+           (string-append "    if (" c ") {\n" t "    } else {\n" e "    }\n")))
+        ((= tag 'begin)
+         ($let ((es (caddr ir)))
+           ($loop go ((xs es) (acc ""))
+             ($if (null? (cdr xs))
+                  (string-append acc (emit-loop-tail (car xs) res-tmp is-v))
+                  (go (cdr xs) (string-append acc "    " (emit-expr (car xs)) ";\n"))))))
+        ((= tag 'let)
+         ($let ((bs (caddr ir))
+                (body (car (cdr (cdr (cdr ir))))))
+           (string-append "    {\n"
+             (string-join ""
+               (map ($lambda (b)
+                      (string-append "      " (type->c (cadr b)) " v_" (mangle-sym (car b))
+                                     " = " (emit-expr (caddr b)) ";\n"))
+                    bs))
+             (emit-loop-tail body res-tmp is-v)
+             "    }\n")))
+        (true
+         ($if is-v
+              (string-append "    " (emit-expr ir) ";\n    break;\n")
+              (string-append "    " res-tmp " = " (emit-expr ir) ";\n    break;\n"))))))
+
+  ($define! (emit-fn-sig f)
+    ($let* ((cnm (cadr f))
+            (pnames (caddr f))
+            (ptypes (car (cdr (cdr (cdr f)))))
+            (ret-t (car (cdr (cdr (cdr (cdr f))))))
+            (params-c ($if (null? pnames)
+                           "void"
+                           (string-join ", "
+                             ($loop go ((ps pnames) (ts ptypes) (acc ()))
+                               ($if (null? ps) (reverse acc)
+                                    (go (cdr ps) (cdr ts)
+                                        (cons (string-append (type->c (car ts)) " v_" (mangle-sym (car ps))) acc))))))))
+      (string-append (type->c ret-t) " os_fn_" cnm "(" params-c ")")))
+
+  ($define! (emit-fn-def f)
+    ($let* ((ret-t (car (cdr (cdr (cdr (cdr f))))))
+            (body-ir (car (cdr (cdr (cdr (cdr (cdr f)))))))
+            (body-c (emit-expr body-ir)))
+      (string-append
+        (emit-fn-sig f) " {\n"
+        ($if (void-type? ret-t)
+             (string-append "  " body-c ";\n")
+             (string-append "  return " body-c ";\n"))
+        "}\n\n")))
+
+  ($pub
+    ($define! (emit-c11-program checked)
+      (ref-set! cg-tmp-id 0)
+      (ref-set! cg-cur-loop-vars ())
+      ($let* ((type-defs (car checked))
+              (fn-irs (cadr checked))
+              (glob-irs (caddr checked))
+              (main-fn ($loop find-m ((fs fn-irs))
+                         ($if (null? fs) false
+                              ($if (= (car (car fs)) 'main) (car fs) (find-m (cdr fs)))))))
+        (string-append
+          "/* Generated by Opus-Sys (Milestone 1) — Zero GC, Zero Val Boxing, Pure C11 */\n"
+          "#include <stdint.h>\n"
+          "#include <stddef.h>\n"
+          "#include <stdbool.h>\n"
+          "#include <stdio.h>\n"
+          "#include <math.h>\n\n"
+          "/* 1. Flat C-ABI Struct & Enum Definitions */\n"
+          (string-join "" (map emit-type-def type-defs))
+          "/* 2. Global Variables */\n"
+          (string-join ""
+            (map ($lambda (g)
+                   (string-append "static " (type->c (caddr g)) " v_" (cadr g) ";\n"))
+                 glob-irs))
+          "\n/* 3. Function Prototypes */\n"
+          (string-join ""
+            (map ($lambda (f) (string-append (emit-fn-sig f) ";\n")) fn-irs))
+          "\n/* 4. Function Definitions */\n"
+          (string-join "" (map emit-fn-def fn-irs))
+          "/* 5. Native Entry Point */\n"
+          "int main(void) {\n"
+          (string-join ""
+            (map ($lambda (g)
+                   (string-append "  v_" (cadr g) " = " (emit-expr (car (cdr (cdr (cdr g))))) ";\n"))
+                 glob-irs))
+          ($if main-fn
+               ($let ((mret (car (cdr (cdr (cdr (cdr main-fn)))))))
+                 ($if (void-type? mret)
+                      "  os_fn_main();\n  return 0;\n"
+                      "  return (int)os_fn_main();\n"))
+               "  return 0;\n")
+          "}\n")))))

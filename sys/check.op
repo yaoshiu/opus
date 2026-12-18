@@ -1,0 +1,786 @@
+;; sys/check.op - Opus-Sys Comptime Evaluator + Bidirectional Type Checker (Milestone 1)
+;;
+;; Supports:
+;;   - Two-universe type system (Runtime Sized Types vs Comptime-Only Types + Phase Isolation)
+;;   - Standalone type signatures ($: sym Type) + homomorphic ($def! ...)
+;;   - Flat C-ABI ($struct ...) with nested inline structs & ($enum ...) tagged unions
+;;   - Comptime type generators ($def! (Pair A B) ($struct (fst A) (snd B))) with memoized origin
+;;   - Bidirectional infer / check with ComptimeInt range checking
+;;   - Exhaustive $match on $enum
+;;   - Tail-recursive $loop, local $let / $let*, $mut + set!, ref/mut borrow parameters
+
+($module
+  ($import sys/types
+    (prim-type? ct-type? struct-type? enum-type? fn-type?
+     ref-type? mut-type? ptr-type? borrow-type? strip-borrow
+     comptime-only-type? int-prim? float-prim? numeric-prim?
+     comptime-int? comptime-float? int-fits?
+     type-size type-align make-struct-type make-enum-type
+     struct-name struct-cname struct-fields struct-field-type
+     enum-name enum-cname enum-variants enum-find-variant
+     type-eq? type-list-eq? type->string mangle-sym))
+
+  ;; Environment frame: (table . parent)
+  ($define! (env-new parent) (cons (dict) parent))
+
+  ($define! (env-def! e k v) (dict-set! (car e) k v))
+
+  ($define! (env-get-local e k)
+    ($if (dict-has? (car e) k) (dict-get (car e) k) false))
+
+  ($define! (env-get e k)
+    ($if (null? e)
+         false
+         ($if (dict-has? (car e) k)
+              (dict-get (car e) k)
+              (env-get (cdr e) k))))
+
+  ;; Global compiler state for current compilation unit
+  ($define! st-type-defs   (ref ()))      ;; list of struct/enum Type descriptors in emission order
+  ($define! st-type-cache  (ref (dict)))  ;; cache key string -> Type (for memoized generic structs/enums)
+  ($define! st-type-id     (ref 0))
+  ($define! st-ct-fns      (ref (dict)))  ;; sym -> (params body env) for comptime type generators
+  ($define! st-enum-ctors  (ref (dict)))  ;; variant-sym -> (enum-type . variant-info)
+  ($define! st-decl-syms   (ref ()))      ;; list of syms declared via $:
+  ($define! st-def-syms    (ref (dict)))  ;; sym -> true for defined runtime syms
+  ($define! st-cur-loop    (ref false))   ;; (loop-name param-types ret-type) when inside $loop
+
+  ($define! (check-reset!)
+    (ref-set! st-type-defs ())
+    (ref-set! st-type-cache (dict))
+    (ref-set! st-type-id 0)
+    (ref-set! st-ct-fns (dict))
+    (ref-set! st-enum-ctors (dict))
+    (ref-set! st-decl-syms ())
+    (ref-set! st-def-syms (dict))
+    (ref-set! st-cur-loop false))
+
+  ($define! (register-type-def! t)
+    (ref-set! st-type-defs (cons t (deref st-type-defs)))
+    ($when (enum-type? t)
+      ($loop reg-vs ((vs (enum-variants t)))
+        ($when (pair? vs)
+          ($let ((v (car vs)))
+            (dict-set! (deref st-enum-ctors) (car v) (cons t v)))
+          (reg-vs (cdr vs)))))
+    t)
+
+  ($define! (assert-runtime-type! ctx t)
+    ($when (comptime-only-type? t)
+      (error! (string-append "PhaseError: comptime-only type '" (type->string t)
+                             "' cannot escape into runtime (" ctx ")"))))
+
+  ;; Initial compile-time value environment (maps primitive type names -> Type descriptors)
+  ($define! (make-init-ct-env)
+    ($let ((e (env-new ())))
+      ($loop add-prims ((ps '(void never bool i8 u8 i16 u16 i32 u32 i64 u64 isize usize f32 f64 str)))
+        ($when (pair? ps)
+          (env-def! e (car ps) (list 'prim (car ps)))
+          (add-prims (cdr ps))))
+      ($loop add-cts ((cs '(Type Sym AST Env Operative ComptimeInt ComptimeFloat ComptimeStr)))
+        ($when (pair? cs)
+          (env-def! e (car cs) (list 'ct (car cs)))
+          (add-cts (cdr cs))))
+      e))
+
+  ;; Evaluate a compile-time Type expression
+  ($define! (eval-type-expr ct-env expr hint-name)
+    ($cond
+      ((sym? expr)
+       ($let ((v (env-get ct-env expr)))
+         ($if v
+              v
+              (error! (string-append "TypeError: unknown type '" (sym->string expr) "'")))))
+      ((pair? expr)
+       ($let ((hd (car expr))
+              (args (cdr expr)))
+         ($cond
+           ((= hd '*)
+            ($let ((inner (eval-type-expr ct-env (car args) false)))
+              (assert-runtime-type! "pointer target" inner)
+              (list 'ptr inner)))
+           ((= hd 'ref)
+            ($let ((inner (eval-type-expr ct-env (car args) false)))
+              (assert-runtime-type! "ref borrow" inner)
+              (list 'ref inner)))
+           ((= hd 'mut)
+            ($let ((inner (eval-type-expr ct-env (car args) false)))
+              (assert-runtime-type! "mut borrow" inner)
+              (list 'mut inner)))
+           ((= hd 'fn)
+            ($let* ((raw-ps (car args))
+                    (raw-ret (cadr args))
+                    (ps (map ($lambda (p) (eval-type-expr ct-env p false)) raw-ps))
+                    (rt (eval-type-expr ct-env raw-ret false)))
+              (list 'fn ps rt ())))
+           ((= hd '$struct)
+            ($let* ((nm ($if hint-name hint-name
+                             (string->sym (string-append "AnonStruct_" (show (atomic-add! st-type-id 1))))))
+                    (cnm (string-append "os_" (mangle-sym nm)))
+                    (fields (map ($lambda (f)
+                                   ($let* ((fnm (car f))
+                                           (fty (eval-type-expr ct-env (cadr f) false)))
+                                     (assert-runtime-type!
+                                       (string-append "struct field " (sym->string nm) "." (sym->string fnm))
+                                       fty)
+                                     (list fnm fty)))
+                                 args))
+                    (st (make-struct-type nm cnm fields)))
+              (register-type-def! st)))
+           ((= hd '$enum)
+            ($let* ((nm ($if hint-name hint-name
+                             (string->sym (string-append "AnonEnum_" (show (atomic-add! st-type-id 1))))))
+                    (cnm (string-append "os_" (mangle-sym nm)))
+                    (variants (map ($lambda (v)
+                                     ($if (sym? v)
+                                          (list v ())
+                                          ($let* ((vnm (car v))
+                                                  (fts (map ($lambda (ft)
+                                                              ($let ((t (eval-type-expr ct-env ft false)))
+                                                                (assert-runtime-type!
+                                                                  (string-append "enum variant " (sym->string vnm))
+                                                                  t)
+                                                                t))
+                                                            (cdr v))))
+                                            (list vnm fts))))
+                                   args))
+                    (et (make-enum-type nm cnm variants)))
+              (register-type-def! et)))
+           ;; Comptime type generator call: e.g. (Pair i64 f64)
+           (($and (sym? hd) (dict-has? (deref st-ct-fns) hd))
+            ($let* ((ginfo (dict-get (deref st-ct-fns) hd))
+                    (gparams (car ginfo))
+                    (gbody (cadr ginfo))
+                    (genv (caddr ginfo))
+                    (eval-args (map ($lambda (a) (eval-type-expr ct-env a false)) args))
+                    (ckey (string-append (sym->string hd) "_"
+                                         (string-join "_" (map ($lambda (t) (mangle-sym (string->sym (type->string t)))) eval-args)))))
+              ($if (dict-has? (deref st-type-cache) ckey)
+                   (dict-get (deref st-type-cache) ckey)
+                   ($let ((sub (env-new genv)))
+                     ($when (!= (length gparams) (length eval-args))
+                       (error! (string-append "TypeError: comptime generator '" (sym->string hd)
+                                              "' expects " (show (length gparams)) " args, got " (show (length eval-args)))))
+                     ($loop bind-g ((ps gparams) (as eval-args))
+                       ($when (pair? ps)
+                         (env-def! sub (car ps) (car as))
+                         (bind-g (cdr ps) (cdr as))))
+                     ($let ((res (eval-type-expr sub gbody (string->sym ckey))))
+                       (dict-set! (deref st-type-cache) ckey res)
+                       res)))))
+           (true (error! (string-append "TypeError: invalid type expression " (show expr)))))))
+      (true (error! (string-append "TypeError: invalid type expression " (show expr))))))
+
+  ;; Extract type of a Typed IR node
+  ($define! (ir-type node) (cadr node))
+
+  ;; Narrow ComptimeInt / ComptimeFloat to concrete runtime type
+  ($define! (default-runtime-type t)
+    ($cond
+      ((comptime-int? t)   '(prim i64))
+      ((comptime-float? t) '(prim f64))
+      (true t)))
+
+  ($define! (coerce-ir node target)
+    ($let ((nt (ir-type node)))
+      ($cond
+        ((type-eq? nt target) node)
+        (($and (= (car node) 'lit-int) (int-prim? target))
+         ($let ((n (caddr node)))
+           ($if (int-fits? n target)
+                (list 'lit-int target n)
+                (error! (string-append "TypeError: integer literal " (show n)
+                                       " overflows type '" (type->string target) "'")))))
+        (($and (= (car node) 'lit-flt) (float-prim? target))
+         (list 'lit-flt target (caddr node)))
+        ((= (cadr nt) 'never) node)
+        (true
+         (error! (string-append "TypeError: expected '" (type->string target)
+                                "', got '" (type->string nt) "'"))))))
+
+  ;; Unify two inferred branch/operand types (handling ComptimeInt/ComptimeFloat)
+  ($define! (unify-pair-types a b)
+    ($cond
+      ((type-eq? a b) a)
+      (($and (comptime-int? a) (int-prim? b)) b)
+      (($and (int-prim? a) (comptime-int? b)) a)
+      (($and (comptime-float? a) (float-prim? b)) b)
+      (($and (float-prim? a) (comptime-float? b)) a)
+      (($and (prim-type? a) (= (cadr a) 'never)) b)
+      (($and (prim-type? b) (= (cadr b) 'never)) a)
+      (true false)))
+
+  ($define! (bin-arith-op? s)
+    ($or (= s '+) ($or (= s '-) ($or (= s '*) ($or (= s '/) (= s 'mod))))))
+
+  ($define! (bin-cmp-op? s)
+    ($or (= s '=) ($or (= s '!=) ($or (= s '<) ($or (= s '<=) ($or (= s '>) (= s '>=)))))))
+
+  ;; Resolve field chain (. base f1 f2 ...)
+  ($define! (infer-field-chain tenv ct-env base-ir fields)
+    ($if (null? fields)
+         base-ir
+         ($let* ((bt (ir-type base-ir))
+                 (is-ptr (borrow-type? bt))
+                 (st (strip-borrow bt))
+                 (fnm (car fields)))
+           ($unless (struct-type? st)
+             (error! (string-append "TypeError: field access '." (sym->string fnm)
+                                    "' on non-struct type '" (type->string bt) "'")))
+           ($let ((ft (struct-field-type st fnm)))
+             ($unless ft
+               (error! (string-append "TypeError: struct '" (sym->string (struct-name st))
+                                      "' has no field '" (sym->string fnm) "'")))
+             (infer-field-chain tenv ct-env
+                                (list 'field ft base-ir fnm is-ptr)
+                                (cdr fields))))))
+
+  ;; Bidirectional CHECK: check(tenv, ct-env, expr, expected) -> Typed IR
+  ($define! (check-expr tenv ct-env expr expected)
+    ($cond
+      ;; Integer literal narrowing with range check!
+      ((int? expr)
+       ($if (int-prim? expected)
+            ($if (int-fits? expr expected)
+                 (list 'lit-int expected expr)
+                 (error! (string-append "TypeError: integer literal " (show expr)
+                                        " overflows type '" (type->string expected) "'")))
+            ($if (comptime-int? expected)
+                 (list 'lit-int '(ct ComptimeInt) expr)
+                 (error! (string-append "TypeError: expected '" (type->string expected)
+                                        "', got integer literal " (show expr))))))
+
+      ;; Float literal narrowing
+      ((float? expr)
+       ($if (float-prim? expected)
+            (list 'lit-flt expected expr)
+            ($if (comptime-float? expected)
+                 (list 'lit-flt '(ct ComptimeFloat) expr)
+                 (error! (string-append "TypeError: expected '" (type->string expected)
+                                        "', got float literal " (show expr))))))
+
+      ;; $if pushes expected type down to both branches
+      (($and (pair? expr) (= (car expr) '$if))
+       ($let* ((args (cdr expr))
+               (c-ir (check-expr tenv ct-env (car args) '(prim bool)))
+               (t-ir (check-expr tenv ct-env (cadr args) expected))
+               (e-ir ($if (pair? (cdr (cdr args)))
+                          (check-expr tenv ct-env (caddr args) expected)
+                          ($if (type-eq? expected '(prim void))
+                               '(lit-void (prim void))
+                               (error! "TypeError: $if without else branch requires void type")))))
+         (list 'if expected c-ir t-ir e-ir)))
+
+      ;; $begin checks last expr against expected
+      (($and (pair? expr) (= (car expr) '$begin))
+       (check-seq tenv ct-env (cdr expr) expected ()))
+
+      ;; $let / $let* pushes expected type down to body
+      (($and (pair? expr) ($or (= (car expr) '$let) (= (car expr) '$let*)))
+       (check-let tenv ct-env (cadr expr) (cdr (cdr expr)) expected))
+
+      ;; $match pushes expected type down to every arm
+      (($and (pair? expr) (= (car expr) '$match))
+       (check-match tenv ct-env (cadr expr) (cdr (cdr expr)) expected))
+
+      ;; $loop pushes expected type as loop return type
+      (($and (pair? expr) (= (car expr) '$loop))
+       (check-loop tenv ct-env (cadr expr) (caddr expr) (cdr (cdr (cdr expr))) expected))
+
+      ;; Default subsumption: infer then coerce/verify
+      (true
+       ($let ((ir (infer-expr tenv ct-env expr)))
+         (coerce-ir ir expected)))))
+
+  ($define! (check-seq tenv ct-env exprs expected acc)
+    ($cond
+      ((null? exprs)
+       ($if (type-eq? expected '(prim void))
+            (list 'begin '(prim void) (reverse acc))
+            (error! (string-append "TypeError: empty $begin cannot produce '" (type->string expected) "'"))))
+      ((null? (cdr exprs))
+       ($let ((last-ir (check-expr tenv ct-env (car exprs) expected)))
+         (list 'begin expected (reverse (cons last-ir acc)))))
+      (true
+       ($let ((e-ir (infer-expr tenv ct-env (car exprs))))
+         (check-seq tenv ct-env (cdr exprs) expected (cons e-ir acc))))))
+
+  ($define! (check-let tenv ct-env bindings body-exprs expected)
+    ($let ((sub (env-new tenv)))
+      ($let ((b-irs
+              ($loop go ((bs bindings) (acc ()))
+                ($if (null? bs)
+                     (reverse acc)
+                     ($let* ((b (car bs))
+                             (nm (car b))
+                             (rhs (cadr b))
+                             (decl-t (env-get-local sub nm))
+                             (rhs-ir ($if decl-t
+                                          (check-expr sub ct-env rhs decl-t)
+                                          ($let* ((raw (infer-expr sub ct-env rhs))
+                                                  (rt (default-runtime-type (ir-type raw))))
+                                            (coerce-ir raw rt))))
+                             (vt (ir-type rhs-ir)))
+                       (assert-runtime-type! (string-append "local variable '" (sym->string nm) "'") vt)
+                       (env-def! sub nm vt)
+                       (go (cdr bs) (cons (list nm vt rhs-ir) acc)))))))
+        ($let ((b-ir ($if expected
+                          (check-seq sub ct-env body-exprs expected ())
+                          (infer-seq sub ct-env body-exprs ()))))
+          (list 'let (ir-type b-ir) b-irs b-ir)))))
+
+  ($define! (infer-seq tenv ct-env exprs acc)
+    ($cond
+      ((null? exprs) (list 'begin '(prim void) (reverse acc)))
+      ((null? (cdr exprs))
+       ($let ((last-ir (infer-expr tenv ct-env (car exprs))))
+         (list 'begin (ir-type last-ir) (reverse (cons last-ir acc)))))
+      (true
+       ($let ((e-ir (infer-expr tenv ct-env (car exprs))))
+         (infer-seq tenv ct-env (cdr exprs) (cons e-ir acc))))))
+
+  ;; Exhaustive $match on $enum
+  ($define! (check-match tenv ct-env scrut-expr arms expected)
+    ($let* ((s-ir (infer-expr tenv ct-env scrut-expr))
+            (st-raw (ir-type s-ir))
+            (is-ptr (borrow-type? st-raw))
+            (et (strip-borrow st-raw)))
+      ($unless (enum-type? et)
+        (error! (string-append "TypeError: $match expects an $enum type, got '" (type->string st-raw) "'")))
+      ($let ((seen (dict))
+             (has-wild (ref false))
+             (res-ty (ref expected)))
+        ($let ((arm-irs
+                (map ($lambda (arm)
+                       ($let ((pat (car arm))
+                              (body-exprs (cdr arm)))
+                         ($cond
+                           ((= pat '_)
+                            (ref-set! has-wild true)
+                            ($let ((b-ir ($if (deref res-ty)
+                                              (check-seq tenv ct-env body-exprs (deref res-ty) ())
+                                              (infer-seq tenv ct-env body-exprs ()))))
+                              ($when (not (deref res-ty))
+                                (ref-set! res-ty (default-runtime-type (ir-type b-ir))))
+                              (list '_ -1 () (coerce-ir b-ir (deref res-ty)))))
+                           (true
+                            ($let* ((vname ($if (sym? pat) pat (car pat)))
+                                    (bnames ($if (sym? pat) () (cdr pat)))
+                                    (vinfo (enum-find-variant et vname)))
+                              ($unless vinfo
+                                (error! (string-append "TypeError: enum '" (sym->string (enum-name et))
+                                                       "' has no variant '" (sym->string vname) "'")))
+                              ($let ((tag-idx (cadr vinfo))
+                                     (ftypes (caddr vinfo)))
+                                ($when (!= (length bnames) (length ftypes))
+                                  (error! (string-append "TypeError: variant '" (sym->string vname)
+                                                         "' expects " (show (length ftypes))
+                                                         " fields, got " (show (length bnames)))))
+                                (dict-set! seen vname true)
+                                ($let ((sub (env-new tenv)))
+                                  ($loop bind-f ((bs bnames) (fs ftypes))
+                                    ($when (pair? bs)
+                                      ($when (!= (car bs) '_)
+                                        (env-def! sub (car bs) (car fs)))
+                                      (bind-f (cdr bs) (cdr fs))))
+                                  ($let ((b-ir ($if (deref res-ty)
+                                                    (check-seq sub ct-env body-exprs (deref res-ty) ())
+                                                    (infer-seq sub ct-env body-exprs ()))))
+                                    ($when (not (deref res-ty))
+                                      (ref-set! res-ty (default-runtime-type (ir-type b-ir))))
+                                    (list vname tag-idx bnames (coerce-ir b-ir (deref res-ty)))))))))))
+                     arms)))
+          ;; Exhaustiveness check!
+          ($unless (deref has-wild)
+            ($loop chk-all ((vs (enum-variants et)))
+              ($when (pair? vs)
+                ($let ((vn (car (car vs))))
+                  ($unless (dict-has? seen vn)
+                    (error! (string-append "TypeError: non-exhaustive $match on '"
+                                           (sym->string (enum-name et))
+                                           "': missing variant '" (sym->string vn) "'"))))
+                (chk-all (cdr vs)))))
+          (list 'match (deref res-ty) s-ir is-ptr arm-irs)))))
+
+  ;; Tail-recursive $loop -> native C for(;;)
+  ($define! (check-loop tenv ct-env loop-name bindings body-exprs expected)
+    ($let ((sub (env-new tenv)))
+      ($let ((b-irs
+              ($loop go ((bs bindings) (acc ()))
+                ($if (null? bs)
+                     (reverse acc)
+                     ($let* ((b (car bs))
+                             (nm (car b))
+                             (rhs (cadr b))
+                             (raw (infer-expr sub ct-env rhs))
+                             (vt (default-runtime-type (ir-type raw)))
+                             (rhs-ir (coerce-ir raw vt)))
+                       (assert-runtime-type! (string-append "$loop var '" (sym->string nm) "'") vt)
+                       (env-def! sub nm vt)
+                       (go (cdr bs) (cons (list nm vt rhs-ir) acc)))))))
+        ($let ((prev-loop (deref st-cur-loop))
+               (ptypes (map cadr b-irs)))
+          (ref-set! st-cur-loop (list loop-name ptypes expected))
+          ($let ((b-ir ($if expected
+                            (check-seq sub ct-env body-exprs expected ())
+                            (infer-seq sub ct-env body-exprs ()))))
+            (ref-set! st-cur-loop prev-loop)
+            (list 'loop (ir-type b-ir) loop-name b-irs b-ir))))))
+
+  ;; Bidirectional INFER: infer(tenv, ct-env, expr) -> Typed IR
+  ($define! (infer-expr tenv ct-env expr)
+    ($cond
+      ((null? expr) '(lit-void (prim void)))
+      ((int? expr)  (list 'lit-int '(ct ComptimeInt) expr))
+      ((float? expr) (list 'lit-flt '(ct ComptimeFloat) expr))
+      ((bool? expr) (list 'lit-bool '(prim bool) expr))
+      ((string? expr) (list 'lit-str '(prim str) expr))
+
+      ((sym? expr)
+       ($cond
+         ((= expr 'true)  '(lit-bool (prim bool) true))
+         ((= expr 'false) '(lit-bool (prim bool) false))
+         (true
+          ($let ((vt (env-get tenv expr)))
+            ($if vt
+                 (list 'var vt expr (borrow-type? vt))
+                 ($let ((ctv (env-get ct-env expr)))
+                   ($if ctv
+                        (error! (string-append "PhaseError: comptime type '" (sym->string expr)
+                                               "' cannot be used as a runtime value"))
+                        (error! (string-append "TypeError: unbound variable '" (sym->string expr) "'")))))))))
+
+      ((pair? expr)
+       ($let ((hd (car expr))
+              (args (cdr expr)))
+         ($cond
+           ;; Borrow creation: (ref x) / (mut x)
+           ((= hd 'ref)
+            ($let* ((target (car args))
+                    (t-ir (infer-expr tenv ct-env target))
+                    (tt (ir-type t-ir)))
+              ($if (borrow-type? tt)
+                   (list 'var (list 'ref (strip-borrow tt)) (caddr t-ir) true)
+                   (list 'addr-of (list 'ref tt) t-ir))))
+
+           ((= hd 'mut)
+            ($let* ((target (car args))
+                    (t-ir (infer-expr tenv ct-env target))
+                    (tt (ir-type t-ir)))
+              ($if (mut-type? tt)
+                   t-ir
+                   ($if (ref-type? tt)
+                        (error! "BorrowError: cannot take (mut ...) of an immutable (ref ...)")
+                        (list 'addr-mut (list 'mut tt) t-ir)))))
+
+           ;; Field access: (. p x) or (. p pos x)
+           ((= hd '.)
+            ($let ((base-ir (infer-expr tenv ct-env (car args))))
+              (infer-field-chain tenv ct-env base-ir (cdr args))))
+
+           ;; Compile-time sizeof: (sizeof TypeExpr)
+           ((= hd 'sizeof)
+            ($let ((t (eval-type-expr ct-env (car args) false)))
+              (list 'lit-int '(prim usize) (type-size t))))
+
+           ;; Explicit type ascription: (: expr Type)
+           ((= hd ':)
+            ($let ((t (eval-type-expr ct-env (cadr args) false)))
+              (check-expr tenv ct-env (car args) t)))
+
+           ;; Assignment: (set! lhs rhs)
+           ((= hd 'set!)
+            ($let* ((lhs-ir (infer-expr tenv ct-env (car args)))
+                    (lt (ir-type lhs-ir))
+                    (rhs-ir (check-expr tenv ct-env (cadr args) (strip-borrow lt))))
+              (list 'set! '(prim void) lhs-ir rhs-ir)))
+
+           ;; Control flow
+           ((= hd '$begin) (infer-seq tenv ct-env args ()))
+           ((= hd '$let)   (check-let tenv ct-env (car args) (cdr args) false))
+           ((= hd '$let*)  (check-let tenv ct-env (car args) (cdr args) false))
+           ((= hd '$match) (check-match tenv ct-env (car args) (cdr args) false))
+           ((= hd '$loop)  (check-loop tenv ct-env (car args) (cadr args) (cdr (cdr args)) false))
+
+           ((= hd '$if)
+            ($let* ((c-ir (check-expr tenv ct-env (car args) '(prim bool)))
+                    (t-ir (infer-expr tenv ct-env (cadr args)))
+                    (e-ir ($if (pair? (cdr (cdr args)))
+                               (infer-expr tenv ct-env (caddr args))
+                               '(lit-void (prim void))))
+                    (ut (unify-pair-types (ir-type t-ir) (ir-type e-ir))))
+              ($unless ut
+                (error! (string-append "TypeError: $if branch mismatch: '"
+                                       (type->string (ir-type t-ir)) "' vs '"
+                                       (type->string (ir-type e-ir)) "'")))
+              ($let ((rt (default-runtime-type ut)))
+                (list 'if rt c-ir (coerce-ir t-ir rt) (coerce-ir e-ir rt)))))
+
+           ;; Unary ops
+           ((= hd 'neg)
+            ($let* ((a-ir (infer-expr tenv ct-env (car args)))
+                    (at (ir-type a-ir)))
+              (list 'unop at 'neg a-ir)))
+
+           ((= hd 'not)
+            ($let ((a-ir (check-expr tenv ct-env (car args) '(prim bool))))
+              (list 'unop '(prim bool) 'not a-ir)))
+
+           ((= hd 'sqrt)
+            ($let ((a-ir (check-expr tenv ct-env (car args) '(prim f64))))
+              (list 'unop '(prim f64) 'sqrt a-ir)))
+
+           ;; Builtin print helpers (thin printf, zero runtime)
+           ((= hd 'print-i64!)
+            (list 'print! '(prim void) 'i64 (check-expr tenv ct-env (car args) '(prim i64))))
+           ((= hd 'print-usize!)
+            (list 'print! '(prim void) 'usize (check-expr tenv ct-env (car args) '(prim usize))))
+           ((= hd 'print-f64!)
+            (list 'print! '(prim void) 'f64 (check-expr tenv ct-env (car args) '(prim f64))))
+           ((= hd 'print-bool!)
+            (list 'print! '(prim void) 'bool (check-expr tenv ct-env (car args) '(prim bool))))
+           ((= hd 'print-str!)
+            (list 'print! '(prim void) 'str (check-expr tenv ct-env (car args) '(prim str))))
+
+           ;; Binary arithmetic
+           (($and (sym? hd) (bin-arith-op? hd))
+            ($let* ((a-ir (infer-expr tenv ct-env (car args)))
+                    (b-ir (infer-expr tenv ct-env (cadr args)))
+                    (ut (unify-pair-types (ir-type a-ir) (ir-type b-ir))))
+              ($unless ut
+                (error! (string-append "TypeError: operator '" (sym->string hd)
+                                       "' type mismatch: '" (type->string (ir-type a-ir))
+                                       "' vs '" (type->string (ir-type b-ir)) "'")))
+              ($let ((rt (default-runtime-type ut)))
+                ($unless (numeric-prim? rt)
+                  (error! (string-append "TypeError: operator '" (sym->string hd)
+                                         "' expects numeric type, got '" (type->string rt) "'")))
+                (list 'binop rt hd (coerce-ir a-ir rt) (coerce-ir b-ir rt)))))
+
+           ;; Binary comparisons
+           (($and (sym? hd) (bin-cmp-op? hd))
+            ($let* ((a-ir (infer-expr tenv ct-env (car args)))
+                    (b-ir (infer-expr tenv ct-env (cadr args)))
+                    (ut (unify-pair-types (ir-type a-ir) (ir-type b-ir))))
+              ($unless ut
+                (error! (string-append "TypeError: comparison '" (sym->string hd)
+                                       "' type mismatch: '" (type->string (ir-type a-ir))
+                                       "' vs '" (type->string (ir-type b-ir)) "'")))
+              ($let ((rt (default-runtime-type ut)))
+                (list 'binop '(prim bool) hd (coerce-ir a-ir rt) (coerce-ir b-ir rt)))))
+
+           ;; Logical binary
+           (($or (= hd 'and) (= hd 'or))
+            (list 'binop '(prim bool) hd
+                  (check-expr tenv ct-env (car args) '(prim bool))
+                  (check-expr tenv ct-env (cadr args) '(prim bool))))
+
+           ;; Tail-recursive $loop call
+           (($and (sym? hd) ($and (deref st-cur-loop) (= hd (car (deref st-cur-loop)))))
+            ($let* ((linfo (deref st-cur-loop))
+                    (ptypes (cadr linfo))
+                    (lret (caddr linfo)))
+              ($when (!= (length args) (length ptypes))
+                (error! (string-append "TypeError: $loop '" (sym->string hd)
+                                       "' expects " (show (length ptypes)) " args, got " (show (length args)))))
+              ($let ((arg-irs
+                      ($loop chk-a ((as args) (ps ptypes) (acc ()))
+                        ($if (null? as)
+                             (reverse acc)
+                             (chk-a (cdr as) (cdr ps)
+                                    (cons (check-expr tenv ct-env (car as) (car ps)) acc))))))
+                (list 'recur ($if lret lret '(prim never)) arg-irs))))
+
+           ;; Struct constructor call: (Point 1.0 2.0) or ((Pair i64 f64) 1 2.0)
+           (($and (sym? hd) ($and (env-get ct-env hd) (struct-type? (env-get ct-env hd))))
+            (check-struct-init tenv ct-env (env-get ct-env hd) args))
+
+           (($and (pair? hd) ($and (sym? (car hd)) (dict-has? (deref st-ct-fns) (car hd))))
+            ($let ((st (eval-type-expr ct-env hd false)))
+              ($unless (struct-type? st)
+                (error! (string-append "TypeError: expected struct type, got " (type->string st))))
+              (check-struct-init tenv ct-env st args)))
+
+           ;; Enum variant constructor call: (Circle 2.0) or (Point)
+           (($and (sym? hd) (dict-has? (deref st-enum-ctors) hd))
+            ($let* ((entry (dict-get (deref st-enum-ctors) hd))
+                    (et (car entry))
+                    (vinfo (cdr entry))
+                    (tag-idx (cadr vinfo))
+                    (ftypes (caddr vinfo)))
+              ($when (!= (length args) (length ftypes))
+                (error! (string-append "TypeError: variant '" (sym->string hd)
+                                       "' expects " (show (length ftypes)) " args, got " (show (length args)))))
+              ($let ((p-irs
+                      ($loop chk-p ((as args) (fs ftypes) (acc ()))
+                        ($if (null? as)
+                             (reverse acc)
+                             (chk-p (cdr as) (cdr fs)
+                                    (cons (check-expr tenv ct-env (car as) (car fs)) acc))))))
+                (list 'enum-init et hd tag-idx p-irs))))
+
+           ;; Function call: (f a b ...)
+           ((sym? hd)
+            ($let ((ft (env-get tenv hd)))
+              ($unless ft
+                (error! (string-append "TypeError: unbound function '" (sym->string hd) "'")))
+              ($unless (fn-type? ft)
+                (error! (string-append "TypeError: '" (sym->string hd)
+                                       "' is not a function (type '" (type->string ft) "')")))
+              ($let ((ptypes (cadr ft))
+                     (ret-t (caddr ft)))
+                ($when (!= (length args) (length ptypes))
+                  (error! (string-append "TypeError: function '" (sym->string hd)
+                                         "' expects " (show (length ptypes)) " args, got " (show (length args)))))
+                ($let ((arg-irs
+                        ($loop chk-as ((as args) (ps ptypes) (acc ()))
+                          ($if (null? as)
+                               (reverse acc)
+                               (chk-as (cdr as) (cdr ps)
+                                       (cons (check-expr tenv ct-env (car as) (car ps)) acc))))))
+                  (list 'call ret-t (mangle-sym hd) arg-irs)))))
+
+           (true (error! (string-append "TypeError: unsupported expression " (show expr)))))))
+      (true (error! (string-append "TypeError: unsupported expression " (show expr))))))
+
+  ($define! (check-struct-init tenv ct-env st args)
+    ($let ((fields (struct-fields st)))
+      ($when (!= (length args) (length fields))
+        (error! (string-append "TypeError: struct '" (sym->string (struct-name st))
+                               "' expects " (show (length fields)) " fields, got " (show (length args)))))
+      ($let ((f-irs
+              ($loop chk-fs ((as args) (fs fields) (acc ()))
+                ($if (null? as)
+                     (reverse acc)
+                     (chk-fs (cdr as) (cdr fs)
+                             (cons (check-expr tenv ct-env (car as) (cadr (car fs))) acc))))))
+        (list 'struct-init st f-irs))))
+
+  ;; Flatten top-level ($begin ...) into a flat list of forms
+  ($define! (flatten-top forms acc)
+    ($if (null? forms)
+         (reverse acc)
+         ($let ((f (car forms)))
+           ($if ($and (pair? f) (= (car f) '$begin))
+                (flatten-top (append (cdr f) (cdr forms)) acc)
+                (flatten-top (cdr forms) (cons f acc))))))
+
+  ($define! (is-type-def-rhs? rhs)
+    ($and (pair? rhs) ($or (= (car rhs) '$struct) (= (car rhs) '$enum))))
+
+  ($pub
+    ;; Check an entire program AST -> (type-defs fn-irs global-irs)
+    ($define! (check-program raw-forms)
+      (check-reset!)
+      ($let* ((forms (flatten-top raw-forms ()))
+              (ct-env (make-init-ct-env))
+              (tenv (env-new ())))
+
+        ;; Pass 1: Comptime type defs, comptime generators, and $: declarations
+        ($loop p1 ((fs forms))
+          ($when (pair? fs)
+            ($let ((f (car fs)))
+              ($when (pair? f)
+                ($let ((hd (car f))
+                       (args (cdr f)))
+                  ($cond
+                    ;; ($: sym TypeExpr)
+                    ((= hd '$:)
+                     ($let* ((nm (car args))
+                             (ty (eval-type-expr ct-env (cadr args) false))
+                             (existing (env-get-local tenv nm)))
+                       ($when ($and existing (not (type-eq? existing ty)))
+                         (error! (string-append "TypeError: conflicting $: declaration for '" (sym->string nm) "'")))
+                       (env-def! tenv nm ty)
+                       (ref-set! st-decl-syms (cons nm (deref st-decl-syms)))))
+
+                    ;; ($def! Name ($struct ...)) or ($def! Name ($enum ...))
+                    (($and (= hd '$def!) ($and (sym? (car args)) (is-type-def-rhs? (cadr args))))
+                     ($let* ((nm (car args))
+                             (ty (eval-type-expr ct-env (cadr args) nm)))
+                       (env-def! ct-env nm ty)))
+
+                    ;; Comptime type generator: ($def! (Pair A B) ($struct ...)) without $:
+                    (($and (= hd '$def!) ($and (pair? (car args)) (not (env-get-local tenv (car (car args))))))
+                     ($let* ((sig (car args))
+                             (gnm (car sig))
+                             (gps (cdr sig))
+                             (gbody (cadr args)))
+                       ($when (is-type-def-rhs? gbody)
+                         (dict-set! (deref st-ct-fns) gnm (list gps gbody ct-env)))))
+
+                    (true ())))))
+            (p1 (cdr fs))))
+
+        ;; Pass 2: Type-check runtime $def! functions and globals
+        ($let ((fn-irs (ref ()))
+               (glob-irs (ref ())))
+          ($loop p2 ((fs forms))
+            ($when (pair? fs)
+              ($let ((f (car fs)))
+                ($when ($and (pair? f) (= (car f) '$def!))
+                  ($let ((lhs (cadr f))
+                         (rest (cdr (cdr f))))
+                    ($cond
+                      ;; Skip type definitions & comptime generators already handled in Pass 1
+                      (($and (sym? lhs) (is-type-def-rhs? (car rest))) ())
+                      (($and (pair? lhs) (dict-has? (deref st-ct-fns) (car lhs))) ())
+
+                      ;; Runtime function definition: ($def! (fname p1 p2) body...)
+                      ((pair? lhs)
+                       ($let* ((fnm (car lhs))
+                               (pnames (cdr lhs))
+                               (ft (env-get-local tenv fnm)))
+                         ($unless ft
+                           (error! (string-append "TypeError: function '" (sym->string fnm)
+                                                  "' requires a $: type signature")))
+                         ($unless (fn-type? ft)
+                           (error! (string-append "TypeError: '" (sym->string fnm)
+                                                  "' declared as '" (type->string ft) "', not a function")))
+                         ($let ((ptypes (cadr ft))
+                                (ret-t (caddr ft)))
+                           ($when (!= (length pnames) (length ptypes))
+                             (error! (string-append "TypeError: function '" (sym->string fnm)
+                                                    "' signature expects " (show (length ptypes))
+                                                    " params, got " (show (length pnames)))))
+                           (assert-runtime-type! (string-append "return type of '" (sym->string fnm) "'") ret-t)
+                           ($let ((benv (env-new tenv)))
+                             ($loop bind-ps ((ps pnames) (ts ptypes))
+                               ($when (pair? ps)
+                                 (assert-runtime-type! (string-append "param '" (sym->string (car ps)) "'") (car ts))
+                                 (env-def! benv (car ps) (car ts))
+                                 (bind-ps (cdr ps) (cdr ts))))
+                             ($let ((body-ir (check-seq benv ct-env rest ret-t ())))
+                               (dict-set! (deref st-def-syms) fnm true)
+                               (ref-set! fn-irs
+                                         (cons (list fnm (mangle-sym fnm) pnames ptypes ret-t body-ir)
+                                               (deref fn-irs))))))))
+
+                      ;; Runtime global variable: ($def! x expr)
+                      ((sym? lhs)
+                       ($let* ((decl-t (env-get-local tenv lhs))
+                               (rhs-ir ($if decl-t
+                                            (check-expr tenv ct-env (car rest) decl-t)
+                                            ($let* ((raw (infer-expr tenv ct-env (car rest)))
+                                                    (rt (default-runtime-type (ir-type raw))))
+                                              (coerce-ir raw rt))))
+                               (vt (ir-type rhs-ir)))
+                         (assert-runtime-type! (string-append "global '" (sym->string lhs) "'") vt)
+                         (env-def! tenv lhs vt)
+                         (dict-set! (deref st-def-syms) lhs true)
+                         (ref-set! glob-irs (cons (list lhs (mangle-sym lhs) vt rhs-ir) (deref glob-irs)))))
+
+                      (true ())))))
+              (p2 (cdr fs))))
+
+          ;; Verify every $: declaration has a matching $def!
+          ($loop chk-decls ((ds (deref st-decl-syms)))
+            ($when (pair? ds)
+              ($let ((nm (car ds)))
+                ($unless (dict-has? (deref st-def-syms) nm)
+                  (error! (string-append "TypeError: declared symbol '" (sym->string nm) "' has no $def! definition"))))
+              (chk-decls (cdr ds))))
+
+          (list (reverse (deref st-type-defs))
+                (reverse (deref fn-irs))
+                (reverse (deref glob-irs))))))))

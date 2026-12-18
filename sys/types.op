@@ -1,0 +1,295 @@
+;; sys/types.op - Opus-Sys Type Universe & C-ABI Layout Engine
+;;
+;; Runtime Sized Types (enter C11):
+;;   '(prim void) | '(prim never) | '(prim bool)
+;;   '(prim i8|u8|i16|u16|i32|u32|i64|u64|isize|usize|f32|f64)
+;;   '(prim str)                             ;; const char * (C string literal / slice)
+;;   '(ptr T)                                ;; T*
+;;   '(ref T) | '(mut T)                     ;; second-class borrow param modes: const T* / T*
+;;   '(struct name cname fields size align)  ;; fields: ((fname ftype offset) ...)
+;;   '(enum name cname variants size align)  ;; variants: ((vname tag (ftype ...)) ...)
+;;   '(fn param-types ret-type effs)
+;;
+;; Comptime-Only Types (never escape to runtime):
+;;   '(ct Type) | '(ct Sym) | '(ct AST) | '(ct Env) | '(ct Operative)
+;;   '(ct ComptimeInt) | '(ct ComptimeFloat) | '(ct ComptimeStr)
+
+($module
+  ($pub
+    ($define! (align-up n a)
+      ($if (<= a 1)
+           n
+           ($let ((rem (mod n a)))
+             ($if (= rem 0) n (+ n (- a rem))))))
+
+    ($define! (prim-type? t)
+      ($and (pair? t) (= (car t) 'prim)))
+
+    ($define! (ct-type? t)
+      ($and (pair? t) (= (car t) 'ct)))
+
+    ($define! (struct-type? t)
+      ($and (pair? t) (= (car t) 'struct)))
+
+    ($define! (enum-type? t)
+      ($and (pair? t) (= (car t) 'enum)))
+
+    ($define! (fn-type? t)
+      ($and (pair? t) (= (car t) 'fn)))
+
+    ($define! (ref-type? t)
+      ($and (pair? t) (= (car t) 'ref)))
+
+    ($define! (mut-type? t)
+      ($and (pair? t) (= (car t) 'mut)))
+
+    ($define! (ptr-type? t)
+      ($and (pair? t) (= (car t) 'ptr)))
+
+    ($define! (borrow-type? t)
+      ($or (ref-type? t) (mut-type? t)))
+
+    ($define! (strip-borrow t)
+      ($if (borrow-type? t) (cadr t) t))
+
+    ($define! (comptime-only-type? t)
+      ($cond
+        ((ct-type? t) true)
+        (true false)))
+
+    ($define! (int-prim? t)
+      ($if (prim-type? t)
+           ($let ((p (cadr t)))
+             ($or (= p 'i8) ($or (= p 'u8)
+             ($or (= p 'i16) ($or (= p 'u16)
+             ($or (= p 'i32) ($or (= p 'u32)
+             ($or (= p 'i64) ($or (= p 'u64)
+             ($or (= p 'isize) (= p 'usize)))))))))))
+           false))
+
+    ($define! (float-prim? t)
+      ($if (prim-type? t)
+           ($let ((p (cadr t)))
+             ($or (= p 'f32) (= p 'f64)))
+           false))
+
+    ($define! (numeric-prim? t)
+      ($or (int-prim? t) (float-prim? t)))
+
+    ($define! (comptime-int? t)
+      ($and (ct-type? t) (= (cadr t) 'ComptimeInt)))
+
+    ($define! (comptime-float? t)
+      ($and (ct-type? t) (= (cadr t) 'ComptimeFloat)))
+
+    ($define! (int-fits? n t)
+      ($if (not (prim-type? t))
+           false
+           ($let ((p (cadr t)))
+             ($cond
+               ((= p 'i8)    ($and (>= n -128) (<= n 127)))
+               ((= p 'u8)    ($and (>= n 0) (<= n 255)))
+               ((= p 'i16)   ($and (>= n -32768) (<= n 32767)))
+               ((= p 'u16)   ($and (>= n 0) (<= n 65535)))
+               ((= p 'i32)   ($and (>= n -2147483648) (<= n 2147483647)))
+               ((= p 'u32)   ($and (>= n 0) (<= n 4294967295)))
+               ((= p 'i64)   true)
+               ((= p 'u64)   (>= n 0))
+               ((= p 'isize) true)
+               ((= p 'usize) (>= n 0))
+               (true false)))))
+
+    ($define! (type-size t)
+      ($cond
+        ((prim-type? t)
+         ($let ((p (cadr t)))
+           ($cond
+             ((= p 'void)  0)
+             ((= p 'never) 0)
+             ((= p 'bool)  1)
+             ((= p 'i8)    1)
+             ((= p 'u8)    1)
+             ((= p 'i16)   2)
+             ((= p 'u16)   2)
+             ((= p 'i32)   4)
+             ((= p 'u32)   4)
+             ((= p 'i64)   8)
+             ((= p 'u64)   8)
+             ((= p 'isize) 8)
+             ((= p 'usize) 8)
+             ((= p 'f32)   4)
+             ((= p 'f64)   8)
+             ((= p 'str)   8)
+             (true 0))))
+        (($or (ptr-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t)))) 8)
+        ((struct-type? t) (car (cdr (cdr (cdr (cdr t))))))
+        ((enum-type? t)   (car (cdr (cdr (cdr (cdr t))))))
+        (true 0)))
+
+    ($define! (type-align t)
+      ($cond
+        ((prim-type? t)
+         ($let ((sz (type-size t)))
+           ($if (= sz 0) 1 sz)))
+        (($or (ptr-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t)))) 8)
+        ((struct-type? t) (car (cdr (cdr (cdr (cdr (cdr t)))))))
+        ((enum-type? t)   (car (cdr (cdr (cdr (cdr (cdr t)))))))
+        (true 1)))
+
+    ;; Compute C-ABI struct layout: fields = ((fname ftype) ...) -> ((fields-with-off) size align)
+    ($define! (layout-struct-go fields off max-a acc)
+      ($if (null? fields)
+           (list (reverse acc) (align-up off max-a) max-a)
+           ($let* ((f (car fields))
+                   (fname (car f))
+                   (ftype (cadr f))
+                   (fa (type-align ftype))
+                   (fs (type-size ftype))
+                   (aligned (align-up off fa))
+                   (nmax ($if (> fa max-a) fa max-a)))
+             (layout-struct-go (cdr fields) (+ aligned fs) nmax
+                               (cons (list fname ftype aligned) acc)))))
+
+    ($define! (make-struct-type name cname fields)
+      ($let ((lay (layout-struct-go fields 0 1 ())))
+        (list 'struct name cname (car lay) (cadr lay) (caddr lay))))
+
+    ;; Compute C-ABI enum (tagged union) layout:
+    ;; variants = ((vname (ftype ...)) ...)
+    ;; Returns '(enum name cname ((vname tag (ftype ...)) ...) size align)
+    ($define! (variant-payload-layout ftypes off max-a)
+      ($if (null? ftypes)
+           (list (align-up off max-a) max-a)
+           ($let* ((ft (car ftypes))
+                   (fa (type-align ft))
+                   (fs (type-size ft))
+                   (aligned (align-up off fa))
+                   (nmax ($if (> fa max-a) fa max-a)))
+             (variant-payload-layout (cdr ftypes) (+ aligned fs) nmax))))
+
+    ($define! (layout-enum-go variants idx max-ps max-pa acc)
+      ($if (null? variants)
+           ($let* ((has-payload (> max-ps 0))
+                   (total-a ($if has-payload max-pa 1))
+                   (payload-off (align-up 1 max-pa))
+                   (total-sz ($if has-payload (align-up (+ payload-off max-ps) total-a) 1)))
+             (list (reverse acc) total-sz total-a))
+           ($let* ((v (car variants))
+                   (vname (car v))
+                   (ftypes (cadr v))
+                   (play (variant-payload-layout ftypes 0 1))
+                   (ps (car play))
+                   (pa (cadr play))
+                   (nps ($if (> ps max-ps) ps max-ps))
+                   (npa ($if (> pa max-pa) pa max-pa)))
+             (layout-enum-go (cdr variants) (+ idx 1) nps npa
+                             (cons (list vname idx ftypes) acc)))))
+
+    ($define! (make-enum-type name cname variants)
+      ($let ((lay (layout-enum-go variants 0 0 1 ())))
+        (list 'enum name cname (car lay) (cadr lay) (caddr lay))))
+
+    ($define! (struct-name t)   (cadr t))
+    ($define! (struct-cname t)  (caddr t))
+    ($define! (struct-fields t) (car (cdr (cdr (cdr t)))))
+
+    ($define! (enum-name t)     (cadr t))
+    ($define! (enum-cname t)    (caddr t))
+    ($define! (enum-variants t) (car (cdr (cdr (cdr t)))))
+
+    ($define! (struct-field-type t fname)
+      ($loop go ((fs (struct-fields t)))
+        ($if (null? fs)
+             false
+             ($if (= (car (car fs)) fname)
+                  (cadr (car fs))
+                  (go (cdr fs))))))
+
+    ($define! (enum-find-variant t vname)
+      ($loop go ((vs (enum-variants t)))
+        ($if (null? vs)
+             false
+             ($if (= (car (car vs)) vname)
+                  (car vs)
+                  (go (cdr vs))))))
+
+    ($define! (type-eq? a b)
+      ($cond
+        (($and (prim-type? a) (prim-type? b)) (= (cadr a) (cadr b)))
+        (($and (ct-type? a) (ct-type? b)) (= (cadr a) (cadr b)))
+        (($and (ptr-type? a) (ptr-type? b)) (type-eq? (cadr a) (cadr b)))
+        (($and (ref-type? a) (ref-type? b)) (type-eq? (cadr a) (cadr b)))
+        (($and (mut-type? a) (mut-type? b)) (type-eq? (cadr a) (cadr b)))
+        (($and (struct-type? a) (struct-type? b)) (= (struct-cname a) (struct-cname b)))
+        (($and (enum-type? a) (enum-type? b)) (= (enum-cname a) (enum-cname b)))
+        (($and (fn-type? a) (fn-type? b))
+         ($and (= (length (cadr a)) (length (cadr b)))
+               ($and (type-list-eq? (cadr a) (cadr b))
+                     (type-eq? (caddr a) (caddr b)))))
+        (true false)))
+
+    ($define! (type-list-eq? xs ys)
+      ($if (null? xs)
+           (null? ys)
+           ($and (type-eq? (car xs) (car ys))
+                 (type-list-eq? (cdr xs) (cdr ys)))))
+
+    ($define! (type->string t)
+      ($cond
+        ((prim-type? t)   (sym->string (cadr t)))
+        ((ct-type? t)     (sym->string (cadr t)))
+        ((ptr-type? t)    (string-append "(* " (type->string (cadr t)) ")"))
+        ((ref-type? t)    (string-append "(ref " (type->string (cadr t)) ")"))
+        ((mut-type? t)    (string-append "(mut " (type->string (cadr t)) ")"))
+        ((struct-type? t) (sym->string (struct-name t)))
+        ((enum-type? t)   (sym->string (enum-name t)))
+        ((fn-type? t)
+         (string-append "(fn (" (string-join " " (map type->string (cadr t))) ") " (type->string (caddr t)) ")"))
+        (true (show t))))
+
+    ($define! (type->c t)
+      ($cond
+        ((prim-type? t)
+         ($let ((p (cadr t)))
+           ($cond
+             ((= p 'void)  "void")
+             ((= p 'never) "void")
+             ((= p 'bool)  "bool")
+             ((= p 'i8)    "int8_t")
+             ((= p 'u8)    "uint8_t")
+             ((= p 'i16)   "int16_t")
+             ((= p 'u16)   "uint16_t")
+             ((= p 'i32)   "int32_t")
+             ((= p 'u32)   "uint32_t")
+             ((= p 'i64)   "int64_t")
+             ((= p 'u64)   "uint64_t")
+             ((= p 'isize) "intptr_t")
+             ((= p 'usize) "size_t")
+             ((= p 'f32)   "float")
+             ((= p 'f64)   "double")
+             ((= p 'str)   "const char *")
+             (true "void"))))
+        ((ptr-type? t)    (string-append (type->c (cadr t)) " *"))
+        ((ref-type? t)    (string-append "const " (type->c (cadr t)) " *"))
+        ((mut-type? t)    (string-append (type->c (cadr t)) " *"))
+        ((struct-type? t) (struct-cname t))
+        ((enum-type? t)   (enum-cname t))
+        (true "void")))
+
+    ;; C identifier mangler (safe for -, !, ?, /, etc.)
+    ($define! (mangle-c-char c)
+      ($let ((code (char->int c)))
+        ($cond
+          (($or ($and (>= code 97) (<= code 122))
+                ($or ($and (>= code 65) (<= code 90))
+                     ($or ($and (>= code 48) (<= code 57))
+                          (= code 95))))
+           (chars->string (list c)))
+          ((= code 45) "_")
+          ((= code 33) "_bang")
+          ((= code 63) "_q")
+          ((= code 47) "__")
+          (true (string-append "_x" (show code) "_")))))
+
+    ($define! (mangle-sym s)
+      (string-join "" (map mangle-c-char (string->chars (sym->string s)))))))
