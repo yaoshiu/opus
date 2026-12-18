@@ -99,13 +99,14 @@
                    (exit! rc))
                  (displayln! (string-append "Compiled " in-path " -> " out-bin))))))))
 
-  ($define! (run-file! in-path)
+  ($define! (run-file! in-path script-args)
     ($let* ((raw-src (read-file! in-path))
             (src (maybe-indent in-path raw-src))
             (ast0 (expand-imports (parse-file in-path src))))
       (collect-redefined! ast0)
       ($let ((ast (peval-program ast0))
              (renv (child (env))))
+        (renv (@ '$define! 'cli-args! ($lambda () script-args)))
         (renv ast))))
 
   ($define! (repl-loop renv senv)
@@ -148,10 +149,10 @@
          (compile-file! in-path out-bin keep))))
 
     (($and (= (car args) "run") (pair? (cdr args)))
-     (run-file! (cadr args)))
+     (run-file! (cadr args) (cdr (cdr args))))
 
     ((null? (cdr args))
-     (run-file! (car args)))
+     (run-file! (car args) ()))
 
     ((null? (cdr (cdr args)))
      (compile-file! (car args) (cadr args) true))
@@ -160,7 +161,7 @@
      ($begin
        (displayln! "Usage:")
        (displayln! "  opusc [repl]                                 Start native REPL")
-       (displayln! "  opusc [run] <input.op|.opi>                  Run file natively")
+       (displayln! "  opusc [run] <input.op|.opi> [args...]        Run file natively")
        (displayln! "  opusc build <input.op|.opi> [-o <out>] [--keep-temps] [--no-cache]")
        (displayln! "  opusc <input.op|.opi> <output-bin>           Compile directly")
        (exit! 1)))))

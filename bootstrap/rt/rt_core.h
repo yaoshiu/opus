@@ -624,75 +624,120 @@ static Val rt_apply_dyn(Env *caller_env, Val fn, Val raw_args) {
 
 /* Mini dynamic Kernel evaluator fallback for residual dynamic $vau / first-class env */
 static Val p_wrap(Env *e, Val a);
+static Val p_wrap_trampoline(Env *clos_env, Val args);
 static Val rt_eval(Env *env, Val expr) {
-    switch (expr.tag) {
-        case T_NIL: case T_INT: case T_BIGINT: case T_FLOAT: case T_BOOL: case T_CHAR: case T_TEXT:
-        case T_CLOSURE: case T_REF: case T_VEC: case T_DICT:
-        case T_THREAD: case T_CHAN: case T_MVAR: case T_ENV: case T_VAU: case T_CONT:
-            return expr;
-        case T_SYM:
-            return rt_env_get(env, expr.as.sym);
-        case T_PAIR: {
-            Val hd = expr.as.pair->head;
-            Val args = expr.as.pair->tail;
-            if (hd.tag == T_SYM) {
-                const char *s = hd.as.sym;
-                if (strcmp(s, "$quote") == 0) return v_car(args);
-                if (strcmp(s, "$if") == 0) {
-                    Val c = rt_eval(env, v_car(args));
-                    if (v_truthy(c)) return rt_eval(env, v_car(v_cdr(args)));
-                    return rt_eval(env, v_car(v_cdr(v_cdr(args))));
-                }
-                if (strcmp(s, "$begin") == 0) {
-                    Val res = v_nil();
-                    Val cur = args;
-                    while (cur.tag == T_PAIR) {
-                        res = rt_eval(env, cur.as.pair->head);
-                        cur = cur.as.pair->tail;
+    for (;;) {
+        switch (expr.tag) {
+            case T_NIL: case T_INT: case T_BIGINT: case T_FLOAT: case T_BOOL: case T_CHAR: case T_TEXT:
+            case T_CLOSURE: case T_REF: case T_VEC: case T_DICT:
+            case T_THREAD: case T_CHAN: case T_MVAR: case T_ENV: case T_VAU: case T_CONT:
+                return expr;
+            case T_SYM:
+                return rt_env_get(env, expr.as.sym);
+            case T_PAIR: {
+                Val hd = expr.as.pair->head;
+                Val args = expr.as.pair->tail;
+                if (hd.tag == T_SYM) {
+                    const char *s = hd.as.sym;
+                    if (strcmp(s, "$quote") == 0) return v_car(args);
+                    if (strcmp(s, "$if") == 0) {
+                        Val c = rt_eval(env, v_car(args));
+                        expr = v_truthy(c) ? v_car(v_cdr(args)) : v_car(v_cdr(v_cdr(args)));
+                        continue;
                     }
-                    return res;
-                }
-                if (strcmp(s, "$define!") == 0) {
-                    Val lhs = v_car(args);
-                    if (lhs.tag == T_PAIR) {
-                        Val body = v_cdr(args);
-                        Val bexpr = (v_cdr(body).tag == T_NIL) ? v_car(body) : v_cons(v_sym("$begin"), body);
-                        Val cur_lhs = lhs;
-                        Val cur_rhs = bexpr;
-                        while (cur_lhs.tag == T_PAIR) {
-                            cur_rhs = v_cons(v_sym("$lambda"), v_cons(v_cdr(cur_lhs), v_cons(cur_rhs, v_nil())));
-                            cur_lhs = v_car(cur_lhs);
+                    if (strcmp(s, "$begin") == 0) {
+                        Val cur = args;
+                        if (cur.tag != T_PAIR) return v_nil();
+                        while (cur.as.pair->tail.tag == T_PAIR) {
+                            (void)rt_eval(env, cur.as.pair->head);
+                            cur = cur.as.pair->tail;
                         }
-                        Val val = rt_eval(env, cur_rhs);
-                        return rt_bind_ptree(env, cur_lhs, val);
+                        expr = cur.as.pair->head;
+                        continue;
                     }
-                    Val rhs = rt_eval(env, v_car(v_cdr(args)));
-                    return rt_bind_ptree(env, lhs, rhs);
+                    if (strcmp(s, "$define!") == 0) {
+                        Val lhs = v_car(args);
+                        if (lhs.tag == T_PAIR) {
+                            Val body = v_cdr(args);
+                            Val bexpr = (v_cdr(body).tag == T_NIL) ? v_car(body) : v_cons(v_sym("$begin"), body);
+                            Val cur_lhs = lhs;
+                            Val cur_rhs = bexpr;
+                            while (cur_lhs.tag == T_PAIR) {
+                                cur_rhs = v_cons(v_sym("$lambda"), v_cons(v_cdr(cur_lhs), v_cons(cur_rhs, v_nil())));
+                                cur_lhs = v_car(cur_lhs);
+                            }
+                            Val val = rt_eval(env, cur_rhs);
+                            return rt_bind_ptree(env, cur_lhs, val);
+                        }
+                        Val rhs = rt_eval(env, v_car(v_cdr(args)));
+                        return rt_bind_ptree(env, lhs, rhs);
+                    }
+                    if (strcmp(s, "raw-def!") == 0) {
+                        Val lhs = v_car(args);
+                        Val rhs = rt_eval(env, v_car(v_cdr(args)));
+                        return rt_bind_ptree(env, lhs, rhs);
+                    }
+                    if (strcmp(s, "$vau") == 0) {
+                        return v_vau(env, v_car(args), v_car(v_cdr(args)), v_car(v_cdr(v_cdr(args))));
+                    }
+                    if (strcmp(s, "$lambda") == 0) {
+                        Val op = v_vau(env, v_car(args), v_sym("_"), v_car(v_cdr(args)));
+                        return p_wrap(env, v_cons(op, v_nil()));
+                    }
+                    if (strcmp(s, "$comptime!") == 0) {
+                        expr = v_car(args);
+                        continue;
+                    }
+                    if (strcmp(s, "env") == 0 && args.tag == T_NIL) {
+                        return v_env(env);
+                    }
                 }
-                if (strcmp(s, "raw-def!") == 0) {
-                    Val lhs = v_car(args);
-                    Val rhs = rt_eval(env, v_car(v_cdr(args)));
-                    return rt_bind_ptree(env, lhs, rhs);
+                Val fn = rt_eval(env, hd);
+                if (fn.tag == T_VAU) {
+                    VauBox *vb = fn.as.vau;
+                    Env *call_env = rt_env_new(vb->static_env);
+                    rt_bind_ptree(call_env, vb->params, args);
+                    if (vb->env_param.tag == T_SYM && strcmp(vb->env_param.as.sym, "_") != 0) {
+                        rt_env_define(call_env, vb->env_param.as.sym, v_env(env));
+                    }
+                    env = call_env;
+                    expr = vb->body;
+                    continue;
                 }
-                if (strcmp(s, "$vau") == 0) {
-                    return v_vau(env, v_car(args), v_car(v_cdr(args)), v_car(v_cdr(v_cdr(args))));
+                /* Applicative: evaluate args in caller env */
+                Val rev = v_nil();
+                Val cur = args;
+                while (cur.tag == T_PAIR) {
+                    rev = v_cons(rt_eval(env, cur.as.pair->head), rev);
+                    cur = cur.as.pair->tail;
                 }
-                if (strcmp(s, "$lambda") == 0) {
-                    Val op = v_vau(env, v_car(args), v_sym("_"), v_car(v_cdr(args)));
-                    return p_wrap(env, v_cons(op, v_nil()));
+                Val evaled = v_nil();
+                while (rev.tag == T_PAIR) {
+                    evaled = v_cons(rev.as.pair->head, evaled);
+                    rev = rev.as.pair->tail;
                 }
-                if (strcmp(s, "$comptime!") == 0) {
-                    return rt_eval(env, v_car(args));
+                if (fn.tag == T_ENV) {
+                    env = fn.as.env;
+                    expr = v_car(evaled);
+                    continue;
                 }
-                if (strcmp(s, "env") == 0 && args.tag == T_NIL) {
-                    return v_env(env);
+                if (fn.tag == T_CLOSURE && fn.as.clos->fn == p_wrap_trampoline) {
+                    Val op = rt_env_get(fn.as.clos->env, "__wrapped_op");
+                    if (op.tag == T_VAU) {
+                        VauBox *vb = op.as.vau;
+                        Env *call_env = rt_env_new(vb->static_env);
+                        rt_bind_ptree(call_env, vb->params, evaled);
+                        env = call_env;
+                        expr = vb->body;
+                        continue;
+                    }
+                    return rt_call(op, evaled);
                 }
+                return rt_call(fn, evaled);
             }
-            Val fn = rt_eval(env, hd);
-            return rt_apply_dyn(env, fn, args);
         }
+        return v_nil();
     }
-    return v_nil();
 }
 
 /* Equality */
