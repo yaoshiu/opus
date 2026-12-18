@@ -93,6 +93,26 @@
          ($begin)
          (error! (eval msg env)))))
 
+;; Selective module import: 100% pure $vau (zero compiler hardcoding!)
+($def! $import
+  ($vau (mod-sym syms) env
+    ($let ((mv (eval mod-sym env)))
+      (scope-import! env mv syms)
+      '($begin))))
+
+;; First-class $module with true private/public $pub encapsulation: 100% pure $vau!
+;; Declarations outside $pub stay strictly private; declarations inside $pub are exported
+;; into the sealed Module value while sharing full access to private helpers.
+($def! $module
+  ($vau body env
+    ($let ((priv (scope-new-module env)))
+      (ct-def! priv '$pub
+        ($vau pstmts _
+          (scope-eval-pub! priv pstmts)
+          '($begin)))
+      (scope-eval-decls! priv body)
+      (scope-seal priv))))
+
 ;; Polymorphic identity function
 ($forall (T)
   ($: id (fn (T) T))

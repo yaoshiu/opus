@@ -98,6 +98,18 @@
     ;; Forward hooks set by sys/check.op so lower layers stay acyclic
     ($define! hook-eval-gen-type (ref false))
     ($define! hook-peval-ct-int  (ref false))
+    ($define! hook-scope-eval!   (ref false))
+    ($define! st-mod-hint        (ref false))
+
+    ;; First-class compile-time scope: ('ct-scope prefix ct-env tenv cnames pub-set)
+    ($define! (make-ct-scope prefix ct-env tenv cnames pub-set)
+      (list 'ct-scope prefix ct-env tenv cnames pub-set))
+    ($define! (ct-scope? x)          ($and (pair? x) (= (car x) 'ct-scope)))
+    ($define! (ct-scope-prefix s)    (cadr s))
+    ($define! (ct-scope-ct s)        (caddr s))
+    ($define! (ct-scope-tenv s)      (car (cdr (cdr (cdr s)))))
+    ($define! (ct-scope-cnames s)    (car (cdr (cdr (cdr (cdr s))))))
+    ($define! (ct-scope-pub s)       (car (cdr (cdr (cdr (cdr (cdr s)))))))
 
     ($define! (closure-struct? t)
       ($and (struct-type? t) (dict-has? (deref st-clos-sigs) (struct-cname t))))
