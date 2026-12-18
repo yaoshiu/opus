@@ -28,19 +28,19 @@ $def! Shape
     Rect f64 f64
     Point
 
-;; 4. Standalone $: signatures + pure prefix $def! + second-class (ref / mut) borrows
-$: vec3-len (fn ((ref Vec3)) f64)
+;; 4. Standalone $: signatures + pure prefix $def! + second-class (Ref / Mut) borrows
+$: vec3-len (fn ((Ref Vec3)) f64)
 $def! (vec3-len v)
   $let ((x (. v x)) (y (. v y)) (z (. v z)))
     sqrt (+ (* x x) (+ (* y y) (* z z)))
 
-$: step-particle! (fn ((mut Particle) f64) void)
+$: step-particle! (fn ((Mut Particle) f64) void)
 $def! (step-particle! p dt)
   set! (. p pos x) (+ (. p pos x) (* (. p vel x) dt))
   set! (. p pos y) (+ (. p pos y) (* (. p vel y) dt))
   set! (. p pos z) (+ (. p pos z) (* (. p vel z) dt))
 
-$: shape-area (fn ((ref Shape)) f64)
+$: shape-area (fn ((Ref Shape)) f64)
 $def! (shape-area s)
   $match s
     (Circle r) (* 3.141592653589793 (* r r))

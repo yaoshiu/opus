@@ -15,7 +15,7 @@ $def! Node
     $: id   i64
     $: pos  (Box Vec3)
 
-$: scale-vec3! (fn ((mut Vec3) f64) void)
+$: scale-vec3! (fn ((Mut Vec3) f64) void)
 $def! (scale-vec3! v s)
   set! (. v x) (* (. v x) s)
   set! (. v y) (* (. v y) s)
@@ -26,7 +26,7 @@ $def! (consume-box b)
   ;; b is owned by consume-box; auto-dropped right before returning!
   box-val b
 
-$: peek-node (fn ((ref Node)) f64)
+$: peek-node (fn ((Ref Node)) f64)
 $def! (peek-node n)
   . n pos x
 

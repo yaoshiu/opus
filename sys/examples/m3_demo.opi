@@ -6,7 +6,7 @@
 
 $def! Display
   $sig
-    $: display (fn ((ref Self)) void)
+    $: display (fn ((Ref Self)) void)
 
 $def! Point
   $struct
@@ -41,12 +41,12 @@ $def! (MakeStack T)
       $def! (new zero)
         Stack (array-fill T 8 zero) 0
 
-      $: push! (fn ((mut Stack) T) void)
+      $: push! (fn ((Mut Stack) T) void)
       $def! (push! s x)
         array-set! (. s data) (. s len) x
         set! (. s len) (+ (. s len) 1)
 
-      $: len (fn ((ref Stack)) usize)
+      $: len (fn ((Ref Stack)) usize)
       $def! (len s)
         . s len
 
@@ -60,7 +60,7 @@ $def! is (MakeStack i64)
 $def! fs (MakeStack f64)
 
 ;; Polymorphic function accepting ANY (Box (dyn Display)) 16B fat pointer!
-$: show-any (fn ((ref (Box (dyn Display)))) void)
+$: show-any (fn ((Ref (Box (dyn Display)))) void)
 $def! (show-any item)
   Display/display item
 

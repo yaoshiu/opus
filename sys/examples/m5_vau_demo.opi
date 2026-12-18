@@ -13,7 +13,7 @@ $def! my-when
 ;; 2. Signature-building operatives for use inside $sig!
 $def! def-getter
   $vau (name ty) _
-    list '$: name (list 'fn (list (list 'ref 'Self)) ty)
+    list '$: name (list 'fn (list (list 'Ref 'Self)) ty)
 
 $def! def-entity-ops
   $vau () _
