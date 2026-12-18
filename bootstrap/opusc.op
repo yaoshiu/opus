@@ -105,23 +105,67 @@
         (renv (@ '$define! 'cli-args! ($lambda () script-args)))
         (renv ast))))
 
-  ($define! (repl-loop renv senv)
-    ($begin
-      (display! "opus> ")
-      ($let ((line (read-line!)))
-        ($if (not line)
-             (newline!)
-             ($let ((trimmed (chars->string (trim-end (drop-leading-ws (string->chars line))))))
-               ($cond
-                 ((= (string-length trimmed) 0) (repl-loop renv senv))
-                 (($or (= trimmed ":quit") (= trimmed ":q")) ())
-                 (true
+  ($define! (repl-paren-delta-go cs depth in-str esc)
+    ($if (null? cs)
+         depth
+         ($let ((c (car cs)) (rest (cdr cs)))
+           ($if in-str
+                ($cond
+                  (esc (repl-paren-delta-go rest depth true false))
+                  ((= c #\\) (repl-paren-delta-go rest depth true true))
+                  ((= c #") (repl-paren-delta-go rest depth false false))
+                  (true (repl-paren-delta-go rest depth true false)))
+                ($cond
+                  ((= c #;) depth)
+                  ((= c #") (repl-paren-delta-go rest depth true false))
+                  ((= c #() (repl-paren-delta-go rest (+ depth 1) false false))
+                  ((= c #)) (repl-paren-delta-go rest (- depth 1) false false))
+                  (true (repl-paren-delta-go rest depth false false)))))))
+
+  ($define! (repl-read-expr acc depth)
+    ($let ((line (readline! ($if (= depth 0) "opus> " "...   "))))
+      ($if (not line)
+           false
+           ($let* ((combined ($if (= (string-length acc) 0)
+                                  line
+                                  (string-append acc "\n" line)))
+                   (ndepth (repl-paren-delta-go (string->chars line) depth false false)))
+             ($if (> ndepth 0)
+                  (repl-read-expr combined ndepth)
+                  combined)))))
+
+  ($define! (repl-history-path)
+    ($let ((home (getenv! "HOME")))
+      ($if ($and home (> (string-length home) 0))
+           (string-append home "/.opus_history")
+           false)))
+
+  ($define! (repl-loop renv senv hist-path)
+    ($let ((raw (repl-read-expr "" 0)))
+      ($if (not raw)
+           ($begin
+             ($when hist-path (readline-history-save! hist-path))
+             (newline!))
+           ($let ((trimmed (chars->string (trim-end (drop-leading-ws (string->chars raw))))))
+             ($cond
+               ((= (string-length trimmed) 0) (repl-loop renv senv hist-path))
+               (($or (= trimmed ":quit") (= trimmed ":q"))
+                ($when hist-path (readline-history-save! hist-path)))
+               ((= trimmed ":help")
+                ($begin
+                  (displayln! "REPL commands:")
+                  (displayln! "  :help          Show this help")
+                  (displayln! "  :quit, :q      Exit the REPL (or Ctrl-D)")
+                  (displayln! "Keys: Up/Down history, Left/Right/Ctrl-A/Ctrl-E move, Ctrl-W/Ctrl-U/Ctrl-K edit, Ctrl-L clear")
+                  (repl-loop renv senv hist-path)))
+               (true
+                ($begin
+                  (readline-history-add! trimmed)
                   ($let* ((ast0 (parse-file "<repl>" trimmed))
                           (ast (pe-res->ast (pe-eval senv ast0 0)))
                           (val (renv ast)))
-                    ($begin
-                      (displayln! (show val))
-                      (repl-loop renv senv))))))))))
+                    (displayln! (show val))
+                    (repl-loop renv senv hist-path)))))))))
 
   ($define! (add-include-dirs! dirs)
     ($when (pair? dirs)
@@ -151,9 +195,10 @@
           ()))))
 
   ($define! (start-repl!)
-    ($begin
-      (displayln! "Welcome to Opus (self-hosted native REPL)! Type :quit to exit.")
-      (repl-loop (child (env)) (pe-init-root-env))))
+    ($let ((hist-path (repl-history-path)))
+      ($when hist-path (readline-history-load! hist-path))
+      (displayln! "Welcome to Opus (self-hosted native REPL)! Type :help or :quit to exit.")
+      (repl-loop (child (env)) (pe-init-root-env) hist-path)))
 
   ($match (cli-dispatch opusc-cli (cli-args!))
     (('handled code)

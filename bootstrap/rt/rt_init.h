@@ -313,6 +313,10 @@ static Env *rt_init(int argc, char **argv) {
     rt_def_pure(g, "str-hash", p_str_hash);
     rt_env_define(g, "remove-file!", v_clos(p_remove_file, g));
     rt_env_define(g, "read-line!", v_clos(p_read_line, g));
+    rt_env_define(g, "readline!", v_clos(p_readline, g));
+    rt_env_define(g, "readline-history-add!", v_clos(p_readline_hist_add, g));
+    rt_env_define(g, "readline-history-load!", v_clos(p_readline_hist_load, g));
+    rt_env_define(g, "readline-history-save!", v_clos(p_readline_hist_save, g));
     rt_env_define(g, "ffi-open!", v_clos(p_ffi_open, g));
     rt_env_define(g, "ffi-sym!", v_clos(p_ffi_sym, g));
     rt_env_define(g, "ffi-close!", v_clos(p_ffi_close, g));
