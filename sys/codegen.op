@@ -1,23 +1,37 @@
-;; sys/codegen.op - Standalone Zero-GC, Zero-Val Pure C11 Code Generator (Milestone 3)
+;; sys/codegen.op - Standalone Zero-GC, Zero-Val Pure C11 Code Generator (Milestone 4)
 ;; Emits flat C-ABI structs, tagged unions, stack arrays, Box malloc/free,
-;; recursive RAII drop functions, 16B dyn Trait fat pointers, and static const vtables.
+;; recursive RAII drop functions, 16B dyn Trait fat pointers, static const vtables,
+;; and zero-cost two-tier algebraic effects (Result + Evidence Passing).
 
 ($module
   ($import sys/types
     (prim-type? struct-type? enum-type? array-type? box-type? dyn-type? box-dyn?
-     borrow-type? strip-borrow dyn-trait-name
+     borrow-type? strip-borrow dyn-trait-name ev-cname res-cname
      array-elem array-len array-cname box-elem needs-drop? drop-fn-name
      dyn-cname vtable-cname struct-cname struct-fields enum-cname enum-variants
      type->c type->string mangle-sym))
 
   ($define! cg-tmp-id (ref 0))
   ($define! cg-cur-loop-vars (ref ()))
+  ($define! cg-tail-eff-set (ref (dict)))
 
   ($define! (fresh-tmp)
     (string-append "_t" (show (atomic-add! cg-tmp-id 1))))
 
   ($define! (void-type? t)
     ($and (prim-type? t) ($or (= (cadr t) 'void) (= (cadr t) 'never))))
+
+  ($define! (tail-eff? e)
+    (dict-has? (deref cg-tail-eff-set) e))
+
+  ($define! (split-fn-effs effs)
+    ($loop go ((es effs) (tails ()) (ab false))
+      ($if (null? es)
+           (cons (reverse tails) ab)
+           ($let ((e (car es)))
+             ($if (tail-eff? e)
+                  (go (cdr es) (cons e tails) ab)
+                  (go (cdr es) tails e))))))
 
   ($define! (escape-c-str s)
     ($loop go ((cs (string->chars s)) (acc ()))
@@ -249,6 +263,80 @@
 
         (true ""))))
 
+  ;; Emit Evidence struct for a tail-resumable effect
+  ($define! (emit-ev-typedef ev)
+    ($let* ((enm (car ev))
+            (ops (cadr ev))
+            (ecnm (ev-cname enm)))
+      (string-append
+        "typedef struct " ecnm " {\n"
+        "  void *_ctx;\n"
+        (string-join ""
+          (map ($lambda (op)
+                 ($let* ((onm (mangle-sym (car op)))
+                         (pts (cadr op))
+                         (rt (caddr op))
+                         (all-ps (cons "void *" (map type->c pts))))
+                   (string-append "  " (type->c rt) " (*" onm ")(" (string-join ", " all-ps) ");\n")))
+               ops))
+        "} " ecnm ";\n\n")))
+
+  ;; Emit Result struct for an aborting effect return type
+  ($define! (emit-res-typedef rd)
+    ($let* ((ret-t (car rd))
+            (eff-sym (cadr rd))
+            (err-ty (caddr rd))
+            (rcnm (res-cname ret-t eff-sym)))
+      ($if (void-type? ret-t)
+           (string-append
+             "typedef struct " rcnm " {\n"
+             "  bool is_err;\n"
+             "  " (type->c err-ty) " err;\n"
+             "} " rcnm ";\n\n")
+           (string-append
+             "typedef struct " rcnm " {\n"
+             "  bool is_err;\n"
+             "  union { " (type->c ret-t) " ok; " (type->c err-ty) " err; } u;\n"
+             "} " rcnm ";\n\n"))))
+
+  ;; Emit deduplicated os_hctx_<id> structs for tail-effect handlers capturing outer tail effects
+  ($define! (emit-hctx-typedefs handler-fns)
+    ($let ((seen (dict)))
+      (string-join ""
+        (map ($lambda (h)
+               ($let ((hid (cadr h))
+                      (outer-effs (caddr h)))
+                 ($if ($and (> hid 0) (not (dict-has? seen hid)))
+                      ($begin
+                        (dict-set! seen hid true)
+                        (string-append
+                          "typedef struct os_hctx_" (show hid) " {\n"
+                          (string-join ""
+                            (map ($lambda (e)
+                                   (string-append "  const " (ev-cname e) " *_ev_" (mangle-sym e) ";\n"))
+                                 outer-effs))
+                          "} os_hctx_" (show hid) ";\n\n"))
+                      "")))
+             handler-fns))))
+
+  ($define! (emit-drop-stmts drops)
+    (string-join ""
+      (map ($lambda (d)
+             (string-append "  " (drop-fn-name (cdr d)) "(&v_" (mangle-sym (car d)) ");\n"))
+           drops)))
+
+  ($define! (emit-abort-jump target err-var drops)
+    ($let ((d-stmts (emit-drop-stmts drops)))
+      ($if ($and (pair? target) (= (car target) 'handle))
+           ($let ((lbl (cadr target)))
+             (string-append d-stmts "  " lbl "_err = " err-var "; goto " lbl ";\n"))
+           ($let* ((fn-ret-t (cadr target))
+                   (eff-sym (caddr target))
+                   (rcnm (res-cname fn-ret-t eff-sym)))
+             ($if (void-type? fn-ret-t)
+                  (string-append d-stmts "  return ((" rcnm "){ .is_err = true, .err = " err-var " });\n")
+                  (string-append d-stmts "  return ((" rcnm "){ .is_err = true, .u.err = " err-var " });\n"))))))
+
   ($define! (c-binop op)
     ($cond
       ((= op '+)   "+")
@@ -399,9 +487,106 @@
            (string-append "(" a " " (c-binop op) " " b ")")))
 
         ((= tag 'call)
-         ($let ((cnm (caddr ir))
-                (args (car (cdr (cdr (cdr ir))))))
-           (string-append "os_fn_" cnm "(" (string-join ", " (map emit-expr args)) ")")))
+         ($let* ((cnm (caddr ir))
+                 (args (car (cdr (cdr (cdr ir)))))
+                 (tail-effs (car (cdr (cdr (cdr (cdr ir))))))
+                 (ev-args (map ($lambda (e) (string-append "_ev_" (mangle-sym e))) tail-effs))
+                 (all-args (append (map emit-expr args) ev-args)))
+           (string-append "os_fn_" cnm "(" (string-join ", " all-args) ")")))
+
+        ((= tag 'call-abort)
+         ($let* ((cnm (caddr ir))
+                 (args (car (cdr (cdr (cdr ir)))))
+                 (tail-effs (car (cdr (cdr (cdr (cdr ir))))))
+                 (abort-eff (car (cdr (cdr (cdr (cdr (cdr ir)))))))
+                 (target (car (cdr (cdr (cdr (cdr (cdr (cdr ir))))))))
+                 (drops (car (cdr (cdr (cdr (cdr (cdr (cdr (cdr ir)))))))))
+                 (ev-args (map ($lambda (e) (string-append "_ev_" (mangle-sym e))) tail-effs))
+                 (all-args (append (map emit-expr args) ev-args))
+                 (rcnm (res-cname ty abort-eff))
+                 (rtmp (fresh-tmp))
+                 (is-v (void-type? ty))
+                 (err-acc ($if is-v (string-append rtmp ".err") (string-append rtmp ".u.err"))))
+           (string-append
+             "({\n"
+             "  " rcnm " " rtmp " = os_fn_" cnm "(" (string-join ", " all-args) ");\n"
+             "  if (" rtmp ".is_err) {\n"
+             (emit-abort-jump target err-acc drops)
+             "  }\n"
+             ($if is-v "  ((void)0);\n" (string-append "  " rtmp ".u.ok;\n"))
+             "})")))
+
+        ((= tag 'eff-abort)
+         ($let* ((arg-ir (car (cdr (cdr (cdr ir)))))
+                 (target (car (cdr (cdr (cdr (cdr ir))))))
+                 (drops (car (cdr (cdr (cdr (cdr (cdr ir)))))))
+                 (etmp (fresh-tmp)))
+           (string-append
+             "({\n"
+             "  " (type->c (cadr arg-ir)) " " etmp " = " (emit-expr arg-ir) ";\n"
+             (emit-abort-jump target etmp drops)
+             "})")))
+
+        ((= tag 'eff-tail)
+         ($let* ((eff-sym (caddr ir))
+                 (op-sym (car (cdr (cdr (cdr ir)))))
+                 (arg-irs (car (cdr (cdr (cdr (cdr ir))))))
+                 (ev (string-append "_ev_" (mangle-sym eff-sym)))
+                 (all-args (cons (string-append ev "->_ctx") (map emit-expr arg-irs))))
+           (string-append ev "->" (mangle-sym op-sym) "(" (string-join ", " all-args) ")")))
+
+        ((= tag 'handle-abort)
+         ($let* ((lbl (caddr ir))
+                 (err-ty (car (cdr (cdr (cdr (cdr ir))))))
+                 (param-sym (car (cdr (cdr (cdr (cdr (cdr ir)))))))
+                 (body-ir (car (cdr (cdr (cdr (cdr (cdr (cdr ir))))))))
+                 (handler-ir (car (cdr (cdr (cdr (cdr (cdr (cdr (cdr ir)))))))))
+                 (is-v (void-type? ty))
+                 (res-tmp (fresh-tmp))
+                 (b-v (void-type? (cadr body-ir)))
+                 (h-v (void-type? (cadr handler-ir))))
+           (string-append
+             "({\n"
+             ($if is-v "" (string-append "  " (type->c ty) " " res-tmp ";\n"))
+             "  __attribute__((unused)) " (type->c err-ty) " " lbl "_err;\n"
+             ($if ($or is-v b-v)
+                  (string-append "  " (emit-expr body-ir) ";\n")
+                  (string-append "  " res-tmp " = " (emit-expr body-ir) ";\n"))
+             "  goto " lbl "_done;\n"
+             lbl ": __attribute__((unused));\n"
+             "  {\n"
+             "    " (type->c err-ty) " v_" (mangle-sym param-sym) " = " lbl "_err;\n"
+             ($if ($or is-v h-v)
+                  (string-append "    " (emit-expr handler-ir) ";\n")
+                  (string-append "    " res-tmp " = " (emit-expr handler-ir) ";\n"))
+             "  }\n"
+             lbl "_done: __attribute__((unused));\n"
+             ($if is-v "" (string-append "  " res-tmp ";\n"))
+             "})")))
+
+        ((= tag 'handle-tail)
+         ($let* ((eff-sym (caddr ir))
+                 (hctx-id (car (cdr (cdr (cdr ir)))))
+                 (outer-effs (car (cdr (cdr (cdr (cdr ir))))))
+                 (h-cnms (car (cdr (cdr (cdr (cdr (cdr ir)))))))
+                 (body-ir (car (cdr (cdr (cdr (cdr (cdr (cdr ir))))))))
+                 (ecnm (ev-cname eff-sym))
+                 (ev-tmp (fresh-tmp))
+                 (ctx-decl ($if (> hctx-id 0)
+                                (string-append "  os_hctx_" (show hctx-id) " _hctx_" (show hctx-id) " = { "
+                                               (string-join ", "
+                                                 (map ($lambda (e) (string-append "_ev_" (mangle-sym e))) outer-effs))
+                                               " };\n")
+                                ""))
+                 (ctx-ptr ($if (> hctx-id 0) (string-append "&_hctx_" (show hctx-id)) "NULL"))
+                 (ev-inits (cons ctx-ptr h-cnms)))
+           (string-append
+             "({\n"
+             ctx-decl
+             "  const " ecnm " " ev-tmp " = { " (string-join ", " ev-inits) " };\n"
+             "  const " ecnm " *_ev_" (mangle-sym eff-sym) " = &" ev-tmp ";\n"
+             "  " (emit-expr body-ir) ";\n"
+             "})")))
 
         ((= tag 'struct-init)
          ($let ((f-irs (caddr ir)))
@@ -433,12 +618,25 @@
              (true "((void)0)"))))
 
         ((= tag 'if)
-         ($let ((c (emit-expr (caddr ir)))
-                (t (emit-expr (car (cdr (cdr (cdr ir))))))
-                (e (emit-expr (car (cdr (cdr (cdr (cdr ir))))))))
-           ($if (void-type? ty)
-                (string-append "({ if (" c ") { " t "; } else { " e "; } })")
-                (string-append "(" c " ? (" t ") : (" e "))"))))
+         ($let* ((t-ir (car (cdr (cdr (cdr ir)))))
+                 (e-ir (car (cdr (cdr (cdr (cdr ir))))))
+                 (c (emit-expr (caddr ir)))
+                 (t (emit-expr t-ir))
+                 (e (emit-expr e-ir))
+                 (t-v (void-type? (cadr t-ir)))
+                 (e-v (void-type? (cadr e-ir))))
+           ($cond
+             ((void-type? ty)
+              (string-append "({ if (" c ") { " t "; } else { " e "; } })"))
+             (($or t-v e-v)
+              ($let ((rt (fresh-tmp)))
+                (string-append "({ " (type->c ty) " " rt "; if (" c ") { "
+                               ($if t-v (string-append t ";") (string-append rt " = (" t ");"))
+                               " } else { "
+                               ($if e-v (string-append e ";") (string-append rt " = (" e ");"))
+                               " } " rt "; })")))
+             (true
+              (string-append "(" c " ? (" t ") : (" e "))")))))
 
         ((= tag 'begin)
          ($let ((es (caddr ir)))
@@ -498,7 +696,7 @@
                                          ($if (= (car bs) '_) acc
                                               (string-append acc "    " (type->c (car fs)) " v_" (mangle-sym (car bs))
                                                              " = " tmp op-acc "u." (mangle-sym vname) "._" (show i) ";\n")))))
-                          ($if is-v
+                          ($if ($or is-v (void-type? (cadr b-ir)))
                                (string-append "    " (emit-expr b-ir) ";\n")
                                (string-append "    " res-tmp " = " (emit-expr b-ir) ";\n"))
                           "    break;\n  }\n")))
@@ -584,46 +782,102 @@
               (string-append "    " (emit-expr ir) ";\n    break;\n")
               (string-append "    " res-tmp " = " (emit-expr ir) ";\n    break;\n"))))))
 
+  ($define! (emit-handler-fn h)
+    ($let* ((hcnm (car h))
+            (hid (cadr h))
+            (outer-effs (caddr h))
+            (pnames (car (cdr (cdr (cdr h)))))
+            (ptypes (car (cdr (cdr (cdr (cdr h))))))
+            (ret-t (car (cdr (cdr (cdr (cdr (cdr h)))))))
+            (body-ir (car (cdr (cdr (cdr (cdr (cdr (cdr h))))))))
+            (p-decls ($loop go ((ps pnames) (ts ptypes) (acc ()))
+                       ($if (null? ps) (reverse acc)
+                            (go (cdr ps) (cdr ts)
+                                (cons (string-append (type->c (car ts)) " v_" (mangle-sym (car ps))) acc)))))
+            (all-decls (cons "void *_ctx" p-decls))
+            (ctx-unpack ($if (> hid 0)
+                             (string-append
+                               "  const os_hctx_" (show hid) " *_hc = (const os_hctx_" (show hid) " *)_ctx;\n"
+                               (string-join ""
+                                 (map ($lambda (e)
+                                        (string-append "  __attribute__((unused)) const " (ev-cname e)
+                                                       " *_ev_" (mangle-sym e) " = _hc->_ev_" (mangle-sym e) ";\n"))
+                                      outer-effs)))
+                             "  (void)_ctx;\n"))
+            (body-c (emit-expr body-ir)))
+      (string-append
+        "static " (type->c ret-t) " " hcnm "(" (string-join ", " all-decls) ") {\n"
+        ctx-unpack
+        ($if (void-type? ret-t)
+             (string-append "  " body-c ";\n")
+             (string-append "  return " body-c ";\n"))
+        "}\n\n")))
+
   ($define! (emit-fn-sig f)
     ($let* ((cnm (cadr f))
             (pnames (caddr f))
             (ptypes (car (cdr (cdr (cdr f)))))
             (ret-t (car (cdr (cdr (cdr (cdr f))))))
-            (params-c ($if (null? pnames)
-                           "void"
-                           (string-join ", "
-                             ($loop go ((ps pnames) (ts ptypes) (acc ()))
-                               ($if (null? ps) (reverse acc)
-                                    (go (cdr ps) (cdr ts)
-                                        (cons (string-append (type->c (car ts)) " v_" (mangle-sym (car ps))) acc))))))))
-      (string-append (type->c ret-t) " os_fn_" cnm "(" params-c ")")))
+            (effs (car (cdr (cdr (cdr (cdr (cdr f)))))))
+            (sp (split-fn-effs effs))
+            (tail-effs (car sp))
+            (abort-eff (cdr sp))
+            (ret-c ($if abort-eff (res-cname ret-t abort-eff) (type->c ret-t)))
+            (val-ps ($loop go ((ps pnames) (ts ptypes) (acc ()))
+                      ($if (null? ps) (reverse acc)
+                           (go (cdr ps) (cdr ts)
+                               (cons (string-append (type->c (car ts)) " v_" (mangle-sym (car ps))) acc)))))
+            (ev-ps (map ($lambda (e) (string-append "const " (ev-cname e) " *_ev_" (mangle-sym e))) tail-effs))
+            (all-ps (append val-ps ev-ps))
+            (params-c ($if (null? all-ps) "void" (string-join ", " all-ps))))
+      (string-append ret-c " os_fn_" cnm "(" params-c ")")))
 
   ($define! (emit-fn-def f)
     ($let* ((ret-t (car (cdr (cdr (cdr (cdr f))))))
-            (body-ir (car (cdr (cdr (cdr (cdr (cdr f)))))))
+            (effs (car (cdr (cdr (cdr (cdr (cdr f)))))))
+            (body-ir (car (cdr (cdr (cdr (cdr (cdr (cdr f))))))))
+            (sp (split-fn-effs effs))
+            (abort-eff (cdr sp))
             (body-c (emit-expr body-ir)))
       (string-append
         (emit-fn-sig f) " {\n"
-        ($if (void-type? ret-t)
-             (string-append "  " body-c ";\n")
-             (string-append "  return " body-c ";\n"))
+        ($if abort-eff
+             ($let ((rcnm (res-cname ret-t abort-eff)))
+               ($cond
+                 ((void-type? ret-t)
+                  (string-append "  " body-c ";\n  return ((" rcnm "){ .is_err = false });\n"))
+                 ((void-type? (cadr body-ir))
+                  (string-append "  " body-c ";\n  __builtin_unreachable();\n"))
+                 (true
+                  (string-append "  return ((" rcnm "){ .is_err = false, .u.ok = (" body-c ") });\n"))))
+             ($if (void-type? ret-t)
+                  (string-append "  " body-c ";\n")
+                  (string-append "  return " body-c ";\n")))
         "}\n\n")))
 
   ($pub
     ($define! (emit-c11-program checked)
       (ref-set! cg-tmp-id 0)
       (ref-set! cg-cur-loop-vars ())
-      ($let* ((type-defs  (car checked))
-              (dyn-traits (cadr checked))
-              (vtables    (caddr checked))
-              (drop-types (car (cdr (cdr (cdr checked)))))
-              (fn-irs     (car (cdr (cdr (cdr (cdr checked))))))
-              (glob-irs   (car (cdr (cdr (cdr (cdr (cdr checked)))))))
+      (ref-set! cg-tail-eff-set (dict))
+      ($let* ((type-defs   (car checked))
+              (dyn-traits  (cadr checked))
+              (vtables     (caddr checked))
+              (ev-defs     (car (cdr (cdr (cdr checked)))))
+              (res-defs    (car (cdr (cdr (cdr (cdr checked))))))
+              (drop-types  (car (cdr (cdr (cdr (cdr (cdr checked)))))))
+              (handler-fns (car (cdr (cdr (cdr (cdr (cdr (cdr checked))))))))
+              (fn-irs      (car (cdr (cdr (cdr (cdr (cdr (cdr (cdr checked)))))))))
+              (glob-irs    (car (cdr (cdr (cdr (cdr (cdr (cdr (cdr (cdr checked))))))))))
               (main-fn ($loop find-m ((fs fn-irs))
                          ($if (null? fs) false
                               ($if (= (car (car fs)) 'main) (car fs) (find-m (cdr fs)))))))
+        ($loop reg-te ((es ev-defs))
+          ($when (pair? es)
+            (dict-set! (deref cg-tail-eff-set) (car (car es)) true)
+            (reg-te (cdr es))))
         (string-append
-          "/* Generated by Opus-Sys (Milestone 3) — Zero GC, Modules, Traits, 16B Dyn VTables */\n"
+          "/* Generated by Opus-Sys (Milestone 4) — Zero GC, Modules, Traits, 16B Dyn VTables, Zero-Cost Effects */\n"
           "#include <stdint.h>\n"
           "#include <stddef.h>\n"
           "#include <stdbool.h>\n"
@@ -635,21 +889,27 @@
           (string-join "" (map emit-type-def type-defs))
           "/* 2. Dynamic Trait VTable & 16B Fat Pointer Definitions */\n"
           (string-join "" (map emit-dyn-trait-typedef dyn-traits))
-          "/* 3. Auto-Generated Deterministic RAII Drop Functions */\n"
+          "/* 3. Zero-Cost Algebraic Effect Evidence & Result Structs */\n"
+          (string-join "" (map emit-ev-typedef ev-defs))
+          (string-join "" (map emit-res-typedef res-defs))
+          (emit-hctx-typedefs handler-fns)
+          "/* 4. Auto-Generated Deterministic RAII Drop Functions */\n"
           (string-join "" (map emit-drop-fn drop-types))
-          "/* 4. Global Variables */\n"
+          "/* 5. Global Variables */\n"
           (string-join ""
             (map ($lambda (g)
                    (string-append "static " (type->c (caddr g)) " v_" (cadr g) ";\n"))
                  glob-irs))
-          "\n/* 5. Function Prototypes */\n"
+          "\n/* 6. Function Prototypes */\n"
           (string-join ""
             (map ($lambda (f) (string-append (emit-fn-sig f) ";\n")) fn-irs))
-          "\n/* 6. Static Const VTables & Thunks */\n"
+          "\n/* 7. Static Const VTables & Thunks */\n"
           (string-join "" (map ($lambda (vt) (emit-vtable-def vt dyn-traits)) vtables))
-          "/* 7. Function Definitions */\n"
+          "/* 8. Lifted Tail-Effect Handler Functions */\n"
+          (string-join "" (map emit-handler-fn handler-fns))
+          "/* 9. Function Definitions */\n"
           (string-join "" (map emit-fn-def fn-irs))
-          "/* 8. Native Entry Point */\n"
+          "/* 10. Native Entry Point */\n"
           "int main(void) {\n"
           (string-join ""
             (map ($lambda (g)

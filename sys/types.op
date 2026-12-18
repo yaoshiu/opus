@@ -306,7 +306,11 @@
         ((struct-type? t) (sym->string (struct-name t)))
         ((enum-type? t)   (sym->string (enum-name t)))
         ((fn-type? t)
-         (string-append "(fn (" (string-join " " (map type->string (cadr t))) ") " (type->string (caddr t)) ")"))
+         ($let ((base (string-append "(fn (" (string-join " " (map type->string (cadr t))) ") " (type->string (caddr t))))
+                (effs (fn-effs t)))
+           ($if (null? effs)
+                (string-append base ")")
+                (string-append base " (eff " (string-join " " (map sym->string effs)) "))"))))
         (true (show t))))
 
     ($define! (type->c t)
@@ -370,4 +374,19 @@
       (string-append "os_vtable_" (mangle-sym trait-sym)))
 
     ($define! (drop-fn-name t)
-      (string-append "os_drop_" (mangle-sym (string->sym (type->string t)))))))
+      (string-append "os_drop_" (mangle-sym (string->sym (type->string t)))))
+
+    ($define! (never-type? t)
+      ($and (prim-type? t) (= (cadr t) 'never)))
+
+    ($define! (void-type? t)
+      ($and (prim-type? t) (= (cadr t) 'void)))
+
+    ($define! (fn-effs t)
+      (car (cdr (cdr (cdr t)))))
+
+    ($define! (ev-cname eff-sym)
+      (string-append "os_ev_" (mangle-sym eff-sym)))
+
+    ($define! (res-cname ret-t eff-sym)
+      (string-append "os_res_" (mangle-sym (string->sym (type->string ret-t))) "_" (mangle-sym eff-sym)))))

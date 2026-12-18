@@ -1,12 +1,14 @@
-;; sys/check.op - Opus-Sys Milestone 3 Compiler Front-End
+;; sys/check.op - Opus-Sys Milestone 4 Compiler Front-End
 ;;   - Two-universe types + Independent marker trait + explicit (ref x)/(mut x)
 ;;   - Parameterized $module / $pub / $use (ML Functor generics)
 ;;   - $trait / $impl + zero-overhead static dispatch + object-safe (Box (dyn Trait)) 16B fat pointers
 ;;   - Affine ownership + recursive RAII auto-drop + block-level borrow lock
+;;   - Zero-cost two-tier algebraic effects ($effect / $perform! / $handle, local eff-ctx, Result + Evidence Passing)
 
 ($module
   ($import sys/types
-    (prim-type? ct-type? struct-type? enum-type? fn-type?
+    (prim-type? ct-type? struct-type? enum-type? fn-type? fn-effs
+     never-type? void-type? ev-cname res-cname
      ref-type? mut-type? ptr-type? array-type? box-type? dyn-type? box-dyn?
      borrow-type? strip-borrow dyn-trait-name independent?
      array-elem array-len array-cname box-elem make-array-type
@@ -38,6 +40,15 @@
            (cons (string->sym (car parts)) (string->sym (cadr parts)))
            false)))
 
+  ($define! (sym-in-list? s xs)
+    ($cond
+      ((null? xs) false)
+      ((= (car xs) s) true)
+      (true (sym-in-list? s (cdr xs)))))
+
+  ($define! (add-unique-sym s xs)
+    ($if (sym-in-list? s xs) xs (cons s xs)))
+
   ;; Global compiler state
   ($define! st-type-defs      (ref ()))
   ($define! st-type-cache     (ref (dict)))
@@ -58,6 +69,13 @@
   ($define! st-dyn-seen       (ref (dict)))  ;; trait-sym -> true
   ($define! st-vtables        (ref ()))      ;; list of (trait-sym concrete-type impl-map)
   ($define! st-vtable-seen    (ref (dict)))  ;; "Trait__Type" -> true
+  ($define! st-effects        (ref (dict)))  ;; eff-sym -> (kind ops)  kind='abort|'tail, ops=((op ptypes ret-t) ...)
+  ($define! st-eff-ctx        (ref ()))      ;; active effect syms in current lexical scope
+  ($define! st-abort-target   (ref false))   ;; false | ('fn ret-t eff) | ('handle lbl eff outer-own-dict)
+  ($define! st-ev-defs        (ref ()))      ;; list of (eff-sym ops) for tail effect evidence structs
+  ($define! st-res-defs       (ref ()))      ;; list of (ret-t eff-sym err-ty) for abort Result structs
+  ($define! st-res-seen       (ref (dict)))  ;; res-cname -> true
+  ($define! st-handler-fns    (ref ()))      ;; list of (hcnm hctx-id outer-tail-effs pnames ptypes ret-t body-ir)
   ($define! st-fn-irs         (ref ()))
   ($define! st-glob-irs       (ref ()))
   ($define! st-fn-cnames      (ref (dict)))  ;; sym -> mangled C fn name
@@ -82,6 +100,13 @@
     (ref-set! st-dyn-seen (dict))
     (ref-set! st-vtables ())
     (ref-set! st-vtable-seen (dict))
+    (ref-set! st-effects (dict))
+    (ref-set! st-eff-ctx ())
+    (ref-set! st-abort-target false)
+    (ref-set! st-ev-defs ())
+    (ref-set! st-res-defs ())
+    (ref-set! st-res-seen (dict))
+    (ref-set! st-handler-fns ())
     (ref-set! st-fn-irs ())
     (ref-set! st-glob-irs ())
     (ref-set! st-fn-cnames (dict)))
@@ -200,6 +225,63 @@
     ($if (null? drops)
          ir
          (list 'with-drops (cadr ir) ir drops)))
+
+  ;; Effect helpers
+  ($define! (effect-kind eff-sym)
+    (car (dict-get (deref st-effects) eff-sym)))
+
+  ($define! (effect-ops eff-sym)
+    (cadr (dict-get (deref st-effects) eff-sym)))
+
+  ($define! (effect-find-op eff-sym op-sym)
+    ($loop go ((ops (effect-ops eff-sym)))
+      ($cond
+        ((null? ops) false)
+        ((= (car (car ops)) op-sym) (car ops))
+        (true (go (cdr ops))))))
+
+  ($define! (effect-abort-err-type eff-sym)
+    ($let ((op0 (car (effect-ops eff-sym))))
+      (car (cadr op0))))
+
+  ($define! (filter-tail-effs effs)
+    ($loop go ((es effs) (acc ()))
+      ($if (null? es)
+           (reverse acc)
+           ($let ((e (car es)))
+             ($if (= (effect-kind e) 'tail)
+                  (go (cdr es) (cons e acc))
+                  (go (cdr es) acc))))))
+
+  ($define! (find-abort-eff effs)
+    ($loop go ((es effs))
+      ($cond
+        ((null? es) false)
+        ((= (effect-kind (car es)) 'abort) (car es))
+        (true (go (cdr es))))))
+
+  ($define! (ensure-res-def! ret-t eff-sym)
+    ($let* ((rcnm (res-cname ret-t eff-sym))
+            (err-ty (effect-abort-err-type eff-sym)))
+      ($unless (dict-has? (deref st-res-seen) rcnm)
+        (dict-set! (deref st-res-seen) rcnm true)
+        (ref-set! st-res-defs (cons (list ret-t eff-sym err-ty) (deref st-res-defs))))))
+
+  ;; Collect currently live owned vars that belong to the aborting scope (excluding outer-own-dict if aborting to $handle)
+  ($define! (own-abort-drops target)
+    ($let ((own (deref st-own))
+           (outer ($if ($and (pair? target) (= (car target) 'handle))
+                       (car (cdr (cdr (cdr target))))
+                       false)))
+      ($loop go ((ks (dict-keys own)) (acc ()))
+        ($if (null? ks)
+             acc
+             ($let* ((k (car ks))
+                     (entry (dict-get own k)))
+               ($if ($and (= (car entry) 'owned)
+                          ($or (not outer) (not (dict-has? outer k))))
+                    (go (cdr ks) (cons (cons k (cdr entry)) acc))
+                    (go (cdr ks) acc)))))))
 
   ($define! (place-root-var expr)
     ($cond
@@ -369,10 +451,27 @@
            ((= hd 'fn)
             ($let* ((raw-ps (car args))
                     (raw-ret (cadr args))
+                    (rest (cdr (cdr args)))
                     (ps (map ($lambda (p) (eval-type-expr ct-env p false)) raw-ps))
-                    (rt (eval-type-expr ct-env raw-ret false)))
+                    (rt (eval-type-expr ct-env raw-ret false))
+                    (effs ($if (pair? rest)
+                               ($let ((eclause (car rest)))
+                                 ($unless ($and (pair? eclause) (= (car eclause) 'eff))
+                                   (error! (string-append "TypeError: expected (eff ...), got " (show eclause))))
+                                 ($let ((es (cdr eclause)))
+                                   ($loop chk-es ((xs es) (abort-cnt 0))
+                                     ($when (pair? xs)
+                                       ($let ((e (car xs)))
+                                         ($unless (dict-has? (deref st-effects) e)
+                                           (error! (string-append "EffectError: unknown effect '" (sym->string e) "'")))
+                                         ($let ((nc ($if (= (effect-kind e) 'abort) (+ abort-cnt 1) abort-cnt)))
+                                           ($when (> nc 1)
+                                             (error! "EffectError: at most one aborting effect is supported per function"))
+                                           (chk-es (cdr xs) nc)))))
+                                   es))
+                               ())))
               (assert-independent! "function return type" rt)
-              (list 'fn ps rt ())))
+              (list 'fn ps rt effs)))
            ((= hd '$struct)
             ($let* ((nm ($if hint-name hint-name
                              (string->sym (string-append "AnonStruct_" (show (atomic-add! st-type-id 1))))))
@@ -597,6 +696,9 @@
 
       (($and (pair? expr) (= (car expr) '$loop))
        (check-loop tenv ct-env (cadr expr) (caddr expr) (cdr (cdr (cdr expr))) expected))
+
+      (($and (pair? expr) (= (car expr) '$handle))
+       (check-handle tenv ct-env (cadr expr) (cdr (cdr expr)) expected))
 
       (($and (pair? expr) ($or (= (car expr) '$with-ref) (= (car expr) '$with-mut)))
        (check-with-elem tenv ct-env (= (car expr) '$with-mut) (cadr expr) (cdr (cdr expr)) expected))
@@ -843,7 +945,185 @@
                       (r-irs ($loop chk-r ((as rest-args) (ps (cdr ptypes)) (acc ()))
                                ($if (null? as) (reverse acc)
                                     (chk-r (cdr as) (cdr ps) (cons (check-expr tenv ct-env (car as) (car ps)) acc))))))
-                 (list 'call ret-t impl-cnm (cons a0 r-irs))))))))))
+                 (list 'call ret-t impl-cnm (cons a0 r-irs) ())))))))))
+
+  ;; ($perform! Eff/op args...)
+  ($define! (check-perform tenv ct-env eff-op-sym args)
+    ($let ((sp ($if (sym? eff-op-sym) (split-slash-sym eff-op-sym) false)))
+      ($unless sp
+        (error! (string-append "EffectError: $perform! expects Eff/op, got " (show eff-op-sym))))
+      ($let ((eff-sym (car sp))
+             (op-sym (cdr sp)))
+        ($unless (dict-has? (deref st-effects) eff-sym)
+          (error! (string-append "EffectError: unknown effect '" (sym->string eff-sym) "'")))
+        ($unless (sym-in-list? eff-sym (deref st-eff-ctx))
+          (error! (string-append "EffectError: effect '" (sym->string eff-sym)
+                                 "' is not handled in current context (performing '" (sym->string eff-op-sym) "')")))
+        ($let ((op-info (effect-find-op eff-sym op-sym)))
+          ($unless op-info
+            (error! (string-append "EffectError: effect '" (sym->string eff-sym)
+                                   "' has no operation '" (sym->string op-sym) "'")))
+          ($let ((ptypes (cadr op-info))
+                 (ret-t (caddr op-info))
+                 (kind (effect-kind eff-sym)))
+            ($when (!= (length args) (length ptypes))
+              (error! (string-append "TypeError: effect op '" (sym->string eff-op-sym)
+                                     "' expects " (show (length ptypes)) " args, got " (show (length args)))))
+            (check-call-borrows! (sym->string eff-op-sym) args ptypes)
+            ($let ((arg-irs ($loop chk-as ((as args) (ps ptypes) (acc ()))
+                              ($if (null? as) (reverse acc)
+                                   (chk-as (cdr as) (cdr ps)
+                                           (cons (check-expr tenv ct-env (car as) (car ps)) acc))))))
+              ($if (= kind 'abort)
+                   ($let* ((target (deref st-abort-target))
+                           (drops (own-abort-drops target)))
+                     (list 'eff-abort '(prim never) eff-sym (car arg-irs) target drops))
+                   (list 'eff-tail ret-t eff-sym op-sym arg-irs))))))))
+
+  ;; ($handle body-expr ((Eff/op params...) handler-body...) ...)
+  ($define! (check-handle tenv ct-env body-expr clauses expected)
+    ($when (null? clauses)
+      (error! "EffectError: $handle requires at least one handler clause"))
+    ($let* ((c0 (car clauses))
+            (h0 (car c0))
+            (sp0 ($if ($and (pair? h0) (sym? (car h0))) (split-slash-sym (car h0)) false)))
+      ($unless sp0
+        (error! (string-append "EffectError: $handle clause expects ((Eff/op params...) body...), got " (show c0))))
+      ($let ((eff-sym (car sp0)))
+        ($unless (dict-has? (deref st-effects) eff-sym)
+          (error! (string-append "EffectError: unknown effect '" (sym->string eff-sym) "' in $handle")))
+        ($let ((kind (effect-kind eff-sym))
+               (ops (effect-ops eff-sym))
+               (seen-ops (dict)))
+          ;; Validate all clauses belong to eff-sym and exist
+          ($loop val-cs ((cs clauses))
+            ($when (pair? cs)
+              ($let* ((cl (car cs))
+                      (hdr (car cl))
+                      (sp ($if ($and (pair? hdr) (sym? (car hdr))) (split-slash-sym (car hdr)) false)))
+                ($unless ($and sp (= (car sp) eff-sym))
+                  (error! (string-append "EffectError: all $handle clauses must handle '" (sym->string eff-sym)
+                                         "', got " (show hdr))))
+                ($unless (effect-find-op eff-sym (cdr sp))
+                  (error! (string-append "EffectError: effect '" (sym->string eff-sym)
+                                         "' has no operation '" (sym->string (cdr sp)) "'")))
+                (dict-set! seen-ops (cdr sp) cl))
+              (val-cs (cdr cs))))
+          ;; Verify completeness
+          ($loop chk-comp ((os ops))
+            ($when (pair? os)
+              ($let ((op-nm (car (car os))))
+                ($unless (dict-has? seen-ops op-nm)
+                  (error! (string-append "EffectError: incomplete $handle for '" (sym->string eff-sym)
+                                         "': missing operation '" (sym->string op-nm) "'"))))
+              (chk-comp (cdr os))))
+
+          ($if (= kind 'abort)
+               ;; Tier 1: Aborting effect -> zero-overhead goto + local error slot + auto-drop
+               ($let* ((op0 (car ops))
+                       (op-nm (car op0))
+                       (err-ty (car (cadr op0)))
+                       (cl (dict-get seen-ops op-nm))
+                       (pnames (cdr (car cl)))
+                       (hbody (cdr cl)))
+                 ($when (!= (length pnames) 1)
+                   (error! (string-append "EffectError: abort handler '" (sym->string eff-sym) "/" (sym->string op-nm)
+                                          "' expects 1 parameter")))
+                 ($let* ((param-sym (car pnames))
+                         (lbl (string-append "os_catch_" (show (atomic-add! st-type-id 1))))
+                         (before-own (own-snapshot))
+                         (prev-ctx (deref st-eff-ctx))
+                         (prev-target (deref st-abort-target)))
+                   (ref-set! st-eff-ctx (add-unique-sym eff-sym prev-ctx))
+                   (ref-set! st-abort-target (list 'handle lbl eff-sym (dict-clone before-own)))
+                   ($let* ((b-ir ($if expected
+                                      (check-expr tenv ct-env body-expr expected)
+                                      (infer-expr tenv ct-env body-expr)))
+                           (after-b (own-snapshot)))
+                     (ref-set! st-eff-ctx prev-ctx)
+                     (ref-set! st-abort-target prev-target)
+                     (ref-set! st-own (dict-clone before-own))
+                     ($let ((henv (env-new tenv)))
+                       (env-def! henv param-sym err-ty)
+                       (own-bind! param-sym err-ty)
+                       ($let* ((h-ir-raw ($if expected
+                                              (check-seq henv ct-env hbody expected ())
+                                              (infer-seq henv ct-env hbody ())))
+                               (h-drops (own-pop-scope! (list param-sym)))
+                               (h-ir (wrap-drops h-ir-raw h-drops))
+                               (after-h (own-snapshot))
+                               (res-ty ($if expected
+                                            expected
+                                            ($let ((ut (unify-pair-types (ir-type b-ir) (ir-type h-ir))))
+                                              ($unless ut
+                                                (error! (string-append "TypeError: $handle body type '"
+                                                                       (type->string (ir-type b-ir))
+                                                                       "' mismatches handler type '"
+                                                                       (type->string (ir-type h-ir)) "'")))
+                                              (default-runtime-type ut))))
+                               (b2 ($if expected b-ir (coerce-ir b-ir res-ty)))
+                               (h2 ($if expected h-ir (coerce-ir h-ir res-ty)))
+                               (joined (join-if-ownership before-own after-b after-h b2 h2)))
+                         (list 'handle-abort res-ty lbl eff-sym err-ty param-sym (car joined) (cadr joined)))))))
+
+               ;; Tier 2: Tail-resumable effect -> Evidence Passing (zero heap, static C handler fn + stack ctx)
+               ($let* ((prev-ctx (deref st-eff-ctx))
+                       (outer-tail-effs (filter-tail-effs prev-ctx))
+                       (hctx-id ($if (null? outer-tail-effs) 0 (atomic-add! st-type-id 1)))
+                       (prev-own (deref st-own))
+                       (prev-locked (deref st-loop-locked))
+                       (prev-borrows (deref st-active-borrows))
+                       (prev-target (deref st-abort-target))
+                       (prev-loop (deref st-cur-loop))
+                       (h-cnm-map (dict)))
+                 ;; Lift each handler clause as a static C function in outer-tail-effs context
+                 ($loop lift-ops ((os ops))
+                   ($when (pair? os)
+                     ($let* ((op (car os))
+                             (op-nm (car op))
+                             (ptypes (cadr op))
+                             (ret-t (caddr op))
+                             (cl (dict-get seen-ops op-nm))
+                             (pnames (cdr (car cl)))
+                             (hbody (cdr cl)))
+                       ($when (!= (length pnames) (length ptypes))
+                         (error! (string-append "TypeError: handler '" (sym->string eff-sym) "/" (sym->string op-nm)
+                                                "' expects " (show (length ptypes)) " params, got " (show (length pnames)))))
+                       (ref-set! st-own (dict))
+                       (ref-set! st-loop-locked (dict))
+                       (ref-set! st-active-borrows ())
+                       (ref-set! st-abort-target false)
+                       (ref-set! st-cur-loop false)
+                       (ref-set! st-eff-ctx outer-tail-effs)
+                       ($let ((henv (env-new tenv)))
+                         ($loop bind-hp ((ps pnames) (ts ptypes))
+                           ($when (pair? ps)
+                             (env-def! henv (car ps) (car ts))
+                             (own-bind! (car ps) (car ts))
+                             (bind-hp (cdr ps) (cdr ts))))
+                         ($let* ((hb-ir (check-seq henv ct-env hbody ret-t ()))
+                                 (hdrops (own-pop-scope! pnames))
+                                 (full-hb (wrap-drops hb-ir hdrops))
+                                 (hcnm (string-append "os_h_" (mangle-sym eff-sym) "_" (mangle-sym op-nm) "_"
+                                                      (show (atomic-add! st-type-id 1)))))
+                           (ref-set! st-handler-fns
+                                     (cons (list hcnm hctx-id outer-tail-effs pnames ptypes ret-t full-hb)
+                                           (deref st-handler-fns)))
+                           (dict-set! h-cnm-map op-nm hcnm))))
+                     (lift-ops (cdr os))))
+                 ;; Restore outer state and check $handle body with eff-sym active
+                 (ref-set! st-own prev-own)
+                 (ref-set! st-loop-locked prev-locked)
+                 (ref-set! st-active-borrows prev-borrows)
+                 (ref-set! st-abort-target prev-target)
+                 (ref-set! st-cur-loop prev-loop)
+                 (ref-set! st-eff-ctx (add-unique-sym eff-sym prev-ctx))
+                 ($let* ((b-ir ($if expected
+                                    (check-expr tenv ct-env body-expr expected)
+                                    (infer-expr tenv ct-env body-expr)))
+                         (h-cnms (map ($lambda (op) (dict-get h-cnm-map (car op))) ops)))
+                   (ref-set! st-eff-ctx prev-ctx)
+                   (list 'handle-tail (ir-type b-ir) eff-sym hctx-id outer-tail-effs h-cnms b-ir))))))))
 
   ;; Bidirectional INFER
   ($define! (infer-expr tenv ct-env expr)
@@ -1012,7 +1292,7 @@
                 (error! "BorrowError: cannot assign through immutable (ref ...)"))
               (list 'set! '(prim void) lhs-ir rhs-ir)))
 
-           ;; Control flow
+           ;; Control flow & algebraic effects
            ((= hd '$begin)    (infer-seq tenv ct-env args ()))
            ((= hd '$let)      (check-let tenv ct-env (car args) (cdr args) false))
            ((= hd '$let*)     (check-let tenv ct-env (car args) (cdr args) false))
@@ -1020,6 +1300,8 @@
            ((= hd '$loop)     (check-loop tenv ct-env (car args) (cadr args) (cdr (cdr args)) false))
            ((= hd '$with-ref) (check-with-elem tenv ct-env false (car args) (cdr args) false))
            ((= hd '$with-mut) (check-with-elem tenv ct-env true  (car args) (cdr args) false))
+           ((= hd '$perform!) (check-perform tenv ct-env (car args) (cdr args)))
+           ((= hd '$handle)   (check-handle tenv ct-env (car args) (cdr args) false))
 
            ((= hd '$if)
             ($let* ((c-ir (check-expr tenv ct-env (car args) '(prim bool)))
@@ -1152,10 +1434,20 @@
                 (error! (string-append "TypeError: '" (sym->string hd)
                                        "' is not a function (type '" (type->string ft) "')")))
               ($let ((ptypes (cadr ft))
-                     (ret-t (caddr ft)))
+                     (ret-t (caddr ft))
+                     (effs (fn-effs ft)))
                 ($when (!= (length args) (length ptypes))
                   (error! (string-append "TypeError: function '" (sym->string hd)
                                          "' expects " (show (length ptypes)) " args, got " (show (length args)))))
+                ;; Local eff-ctx check: every effect required by callee MUST be handled in current context!
+                ($loop chk-effs ((es effs))
+                  ($when (pair? es)
+                    ($let ((e (car es)))
+                      ($unless (sym-in-list? e (deref st-eff-ctx))
+                        (error! (string-append "EffectError: effect '" (sym->string e)
+                                               "' is not handled in current context (required by '"
+                                               (sym->string hd) "')"))))
+                    (chk-effs (cdr es))))
                 (check-call-borrows! (sym->string hd) args ptypes)
                 ($let* ((arg-irs
                           ($loop chk-as ((as args) (ps ptypes) (acc ()))
@@ -1164,8 +1456,16 @@
                                          (cons (check-expr tenv ct-env (car as) (car ps)) acc)))))
                         (cnm ($if (dict-has? (deref st-fn-cnames) hd)
                                   (dict-get (deref st-fn-cnames) hd)
-                                  (mangle-sym hd))))
-                  (list 'call ret-t cnm arg-irs)))))
+                                  (mangle-sym hd)))
+                        (tail-effs (filter-tail-effs effs))
+                        (abort-eff (find-abort-eff effs)))
+                  ($if abort-eff
+                       ($begin
+                         (ensure-res-def! ret-t abort-eff)
+                         ($let* ((target (deref st-abort-target))
+                                 (drops (own-abort-drops target)))
+                           (list 'call-abort ret-t cnm arg-irs tail-effs abort-eff target drops)))
+                       (list 'call ret-t cnm arg-irs tail-effs))))))
 
            (true (error! (string-append "TypeError: unsupported expression " (show expr)))))))
       (true (error! (string-append "TypeError: unsupported expression " (show expr))))))
@@ -1184,16 +1484,22 @@
 
   ;; Check a single runtime function definition and emit its IR into st-fn-irs
   ($define! (check-fn-def! fnm cnm pnames ft rest tenv ct-env)
-    ($let ((ptypes (cadr ft))
-           (ret-t (caddr ft)))
+    ($let* ((ptypes (cadr ft))
+            (ret-t (caddr ft))
+            (effs (fn-effs ft))
+            (abort-eff (find-abort-eff effs)))
       ($when (!= (length pnames) (length ptypes))
         (error! (string-append "TypeError: function '" (sym->string fnm)
                                "' signature expects " (show (length ptypes))
                                " params, got " (show (length pnames)))))
       (assert-independent! (string-append "return type of '" (sym->string fnm) "'") ret-t)
+      ($when abort-eff
+        (ensure-res-def! ret-t abort-eff))
       (ref-set! st-own (dict))
       (ref-set! st-loop-locked (dict))
       (ref-set! st-active-borrows ())
+      (ref-set! st-eff-ctx effs)
+      (ref-set! st-abort-target ($if abort-eff (list 'fn ret-t abort-eff) false))
       ($let ((benv (env-new tenv)))
         ($loop bind-ps ((ps pnames) (ts ptypes))
           ($when (pair? ps)
@@ -1204,8 +1510,10 @@
         ($let* ((body-ir (check-seq benv ct-env rest ret-t ()))
                 (drops (own-pop-scope! pnames))
                 (full-body (wrap-drops body-ir drops)))
+          (ref-set! st-eff-ctx ())
+          (ref-set! st-abort-target false)
           (ref-set! st-fn-irs
-                    (cons (list fnm cnm pnames ptypes ret-t full-body)
+                    (cons (list fnm cnm pnames ptypes ret-t effs full-body)
                           (deref st-fn-irs)))))))
 
   ;; Process ($impl Trait TargetType ($def! (m self ...) body...) ...)
@@ -1355,14 +1663,14 @@
                     (go (cdr xs) (cons x acc))))))))
 
   ($pub
-    ;; Returns (type-defs dyn-traits vtables drop-types fn-irs global-irs)
+    ;; Returns (type-defs dyn-traits vtables ev-defs res-defs drop-types handler-fns fn-irs global-irs)
     ($define! (check-program raw-forms)
       (check-reset!)
       ($let* ((forms (flatten-top raw-forms ()))
               (ct-env (make-init-ct-env))
               (tenv (env-new ())))
 
-        ;; Pass 1: Traits, Comptime type defs, type/module generators, $use, and $: declarations
+        ;; Pass 1: Effects, Traits, Comptime type defs, type/module generators, $use, and $: declarations
         ($loop p1 ((fs forms))
           ($when (pair? fs)
             ($let ((f (car fs)))
@@ -1370,6 +1678,31 @@
                 ($let ((hd (car f))
                        (args (cdr f)))
                   ($cond
+                    ;; ($effect Name ($: op (fn (...) R)) ...)
+                    ((= hd '$effect)
+                     ($let* ((enm (car args))
+                             (raw-ops (cdr args)))
+                       ($when (null? raw-ops)
+                         (error! (string-append "EffectError: $effect '" (sym->string enm) "' requires at least one operation")))
+                       ($let* ((ops (map ($lambda (o)
+                                           ($unless ($and (pair? o) (= (car o) '$:))
+                                             (error! (string-append "EffectError: $effect body expects ($: op fn-type), got " (show o))))
+                                           ($let* ((onm (cadr o))
+                                                   (ft (eval-type-expr ct-env (caddr o) false)))
+                                             ($unless (fn-type? ft)
+                                               (error! (string-append "EffectError: operation '" (sym->string onm) "' must have (fn ...) type")))
+                                             (list onm (cadr ft) (caddr ft))))
+                                         raw-ops))
+                               (has-never (any? ($lambda (o) (never-type? (caddr o))) ops))
+                               (kind ($if has-never 'abort 'tail)))
+                         ($when (= kind 'abort)
+                           ($unless ($and (= (length ops) 1) (= (length (cadr (car ops))) 1))
+                             (error! (string-append "EffectError: aborting effect '" (sym->string enm)
+                                                    "' must declare one operation taking 1 payload argument and returning never"))))
+                         (dict-set! (deref st-effects) enm (list kind ops))
+                         ($when (= kind 'tail)
+                           (ref-set! st-ev-defs (cons (list enm ops) (deref st-ev-defs)))))))
+
                     ;; ($trait Name ($: m1 (fn ...)) ...)
                     ((= hd '$trait)
                      ($let* ((tnm (car args))
@@ -1480,6 +1813,9 @@
         (list (reverse (deref st-type-defs))
               (reverse (deref st-dyn-traits))
               (reverse (deref st-vtables))
+              (reverse (deref st-ev-defs))
+              (reverse (deref st-res-defs))
               (reverse (deref st-drop-types))
+              (reverse (deref st-handler-fns))
               (reverse (deref st-fn-irs))
               (reverse (deref st-glob-irs)))))))
