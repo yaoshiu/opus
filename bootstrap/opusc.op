@@ -62,12 +62,16 @@
         ($let* ((main-expr-c (gen-expr-ctx ast true))
                 (_ (for-each! ensure-ext-mod! (deref! mc-mod-inits)))
                 (mod-inits-c (gen-main-mod-inits (deref! mc-mod-inits)))
-                (objs-str ($if (null? (deref! mc-link-objs))
+                (use-rt-obj (deref! mc-enabled?))
+                (rt-obj ($if use-rt-obj (mc-ensure-rt-obj!) false))
+                (all-objs ($if rt-obj (cons rt-obj (deref! mc-link-objs)) (deref! mc-link-objs)))
+                (objs-str ($if (null? all-objs)
                                ""
-                               (string-append " " (string-join " " (deref! mc-link-objs)))))
+                               (string-append " " (string-join " " all-objs))))
+                (rt-inc ($if use-rt-obj "#include \"opus_rt_api.h\"\n\n" "#include \"opus_rt.h\"\n\n"))
                 (c-code
                   (string-append
-                    "#include \"opus_rt.h\"\n\n"
+                    rt-inc
                     (join-chunks (deref! ext-decls))
                     "\n"
                     (join-chunks (deref! const-decls))

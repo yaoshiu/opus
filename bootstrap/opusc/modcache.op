@@ -16,6 +16,35 @@
     ($let ((env-dir (getenv! "OPUS_CACHE_DIR")))
       (ref-set! mc-cache-dir ($if env-dir env-dir ".opus-cache"))))
 
+  ($define! mc-rt-files
+    '("bootstrap/opus_rt.c" "bootstrap/opus_rt.h" "bootstrap/opus_rt_api.h"
+      "bootstrap/rt/rt_core.h" "bootstrap/rt/rt_num.h" "bootstrap/rt/rt_coll.h"
+      "bootstrap/rt/rt_conc.h" "bootstrap/rt/rt_net.h" "bootstrap/rt/rt_os.h"
+      "bootstrap/rt/rt_ffi.h" "bootstrap/rt/rt_init.h"))
+
+  ($define! (mc-rt-hash files acc)
+    ($if (null? files)
+         (str-hash acc)
+         (mc-rt-hash (cdr files)
+                     (string-append acc "|" (str-hash (read-file! (car files)))))))
+
+  ($define! (mc-ensure-rt-obj!)
+    ($let* ((cache-dir (deref! mc-cache-dir))
+            (h (mc-rt-hash mc-rt-files ""))
+            (obj-path (string-append cache-dir "/opus_rt_" h ".o")))
+      ($if (file-exists?! obj-path)
+           obj-path
+           ($begin
+             (mkdir-p! cache-dir)
+             ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap -c bootstrap/opus_rt.c -o " obj-path)))))
+               ($if (!= rc 0)
+                    ($begin
+                      (displayln! (string-append "Runtime clang failed (rc=" (show rc) ")"))
+                      (exit! rc))
+                    ($begin
+                      (displayln! (string-append "  [rt] compiled bootstrap/opus_rt.c -> " obj-path))
+                      obj-path)))))))
+
   ($define! (mc-append-unique! r x)
     ($unless (member? x (deref! r))
       (ref-set! r (append (deref! r) (@ x)))))
@@ -248,8 +277,7 @@
                                                     (dep-inits (mc-gen-dep-inits dep-ids))
                                                     (c-code
                                                       (string-append
-                                                        "#define OPUS_RT_MOD\n"
-                                                        "#include \"opus_rt.h\"\n\n"
+                                                        "#include \"opus_rt_api.h\"\n\n"
                                                         (join-chunks (deref! ext-decls))
                                                         "\nEnv *opus_mod_env_" mod-id " = NULL;\n\n"
                                                         (join-chunks (deref! const-decls))
@@ -267,7 +295,7 @@
                                                         "}\n")))
                                               (mkdir-p! cache-dir)
                                               (write-file! c-path c-code)
-                                              ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap -c " c-path " -o " obj-path)))))
+                                              ($let ((rc (car (exec! (string-append "clang -O2 -pthread -Ibootstrap -c " c-path " -o " obj-path)))))
                                                 (remove-file! c-path)
                                                 ($if (!= rc 0)
                                                      ($begin
