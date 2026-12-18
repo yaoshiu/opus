@@ -75,6 +75,24 @@
     ($define! (ptr-type? t)
       ($and (pair? t) (= (car t) 'ptr)))
 
+    ($define! (cptr-type? t)
+      ($and (pair? t) (= (car t) 'cptr)))
+
+    ($define! (raw-ptr-type? t)
+      ($or (ptr-type? t) (cptr-type? t)))
+
+    ($define! (slice-type? t)
+      ($and (pair? t) (= (car t) 'slice)))
+
+    ($define! (mut-slice-type? t)
+      ($and (pair? t) (= (car t) 'mut-slice)))
+
+    ($define! (any-slice-type? t)
+      ($or (slice-type? t) (mut-slice-type? t)))
+
+    ($define! (slice-elem t)  (cadr t))
+    ($define! (slice-cname t) (caddr t))
+
     ($define! (borrow-type? t)
       ($or (ref-type? t) (mut-type? t)))
 
@@ -154,7 +172,8 @@
              ((= p 'str)   8)
              (true 0))))
         ((box-dyn? t)     16)
-        (($or (ptr-type? t) ($or (box-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t))))) 8)
+        ((any-slice-type? t) 16)
+        (($or (raw-ptr-type? t) ($or (box-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t))))) 8)
         ((array-type? t)  (* (type-size (cadr t)) (caddr t)))
         ((struct-type? t) (car (cdr (cdr (cdr (cdr t))))))
         ((enum-type? t)   (car (cdr (cdr (cdr (cdr t))))))
@@ -181,30 +200,34 @@
       ($and (box-type? t) (dyn-type? (box-elem t))))
 
     ;; Built-in marker trait Independent:
-    ;; All sized runtime value types (including (Box (dyn Trait))) satisfy Independent.
-    ;; Second-class borrows (Ref T)/(Mut T), bare unsized (dyn Trait), comptime-only types,
-    ;; and any struct/closure capturing a non-Independent field do NOT.
+    ;; All sized runtime value types (including (Box (dyn Trait)) and raw pointers) satisfy Independent.
+    ;; Second-class borrows (Ref T)/(Mut T)/(Slice T)/(MutSlice T), bare unsized (dyn Trait),
+    ;; comptime-only types, and any struct/closure capturing a non-Independent field do NOT.
     ($define! (independent? t)
       ($cond
         ((comptime-only-type? t) false)
         ((borrow-type? t) false)
+        ((any-slice-type? t) false)
         ((dyn-type? t) false)
         ((struct-type? t)
          (all? ($lambda (f) (independent? (cadr f))) (struct-fields t)))
         (true true)))
 
     ;; Affine Copy vs Move classification:
-    ;; Scalars, raw ptrs, fn ptrs, and (Ref T) are Copy; (Box T) and (Mut T) are Move-only;
+    ;; Scalars, raw ptrs, fn ptrs, (Ref T), and (Slice T) are Copy;
+    ;; (Box T), (Mut T), and (MutSlice T) are Move-only;
     ;; structs, enums, and arrays are Copy iff all components are Copy.
     ($define! (is-copy? t)
       ($cond
-        ((prim-type? t)   true)
-        ((ptr-type? t)    true)
-        ((fn-type? t)     true)
-        ((ref-type? t)    true)
-        ((mut-type? t)    false)
-        ((box-type? t)    false)
-        ((array-type? t)  (is-copy? (array-elem t)))
+        ((prim-type? t)      true)
+        ((raw-ptr-type? t)   true)
+        ((fn-type? t)        true)
+        ((ref-type? t)       true)
+        ((slice-type? t)     true)
+        ((mut-type? t)       false)
+        ((mut-slice-type? t) false)
+        ((box-type? t)       false)
+        ((array-type? t)     (is-copy? (array-elem t)))
         ((struct-type? t)
          (all? ($lambda (f) (is-copy? (cadr f))) (struct-fields t)))
         ((enum-type? t)
@@ -213,13 +236,15 @@
 
     ($define! (needs-drop? t)
       ($cond
-        ((ct-type? t)     false)
-        ((borrow-type? t) false)
-        ((dyn-type? t)    false)
-        ((box-type? t)    true)
-        ((array-type? t)  (needs-drop? (array-elem t)))
-        ((struct-type? t) (any? ($lambda (f) (needs-drop? (cadr f))) (struct-fields t)))
-        ((enum-type? t)   (any? ($lambda (v) (any? needs-drop? (caddr v))) (enum-variants t)))
+        ((ct-type? t)        false)
+        ((borrow-type? t)    false)
+        ((any-slice-type? t) false)
+        ((raw-ptr-type? t)   false)
+        ((dyn-type? t)       false)
+        ((box-type? t)       true)
+        ((array-type? t)     (needs-drop? (array-elem t)))
+        ((struct-type? t)    (any? ($lambda (f) (needs-drop? (cadr f))) (struct-fields t)))
+        ((enum-type? t)      (any? ($lambda (v) (any? needs-drop? (caddr v))) (enum-variants t)))
         (true false)))
 
     ($define! (type-align t)
@@ -227,7 +252,7 @@
         ((prim-type? t)
          ($let ((sz (type-size t)))
            ($if (= sz 0) 1 sz)))
-        (($or (ptr-type? t) ($or (box-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t))))) 8)
+        (($or (raw-ptr-type? t) ($or (any-slice-type? t) ($or (box-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t)))))) 8)
         ((array-type? t)  (type-align (array-elem t)))
         ((struct-type? t) (car (cdr (cdr (cdr (cdr (cdr t)))))))
         ((enum-type? t)   (car (cdr (cdr (cdr (cdr (cdr t)))))))
@@ -315,6 +340,9 @@
         (($and (prim-type? a) (prim-type? b)) (= (cadr a) (cadr b)))
         (($and (ct-type? a) (ct-type? b)) (= (cadr a) (cadr b)))
         (($and (ptr-type? a) (ptr-type? b)) (type-eq? (cadr a) (cadr b)))
+        (($and (cptr-type? a) (cptr-type? b)) (type-eq? (cadr a) (cadr b)))
+        (($and (slice-type? a) (slice-type? b)) (type-eq? (slice-elem a) (slice-elem b)))
+        (($and (mut-slice-type? a) (mut-slice-type? b)) (type-eq? (slice-elem a) (slice-elem b)))
         (($and (box-type? a) (box-type? b)) (type-eq? (cadr a) (cadr b)))
         (($and (dyn-type? a) (dyn-type? b)) (= (dyn-trait-name a) (dyn-trait-name b)))
         (($and (ref-type? a) (ref-type? b)) (type-eq? (cadr a) (cadr b)))
@@ -338,16 +366,19 @@
 
     ($define! (type->string t)
       ($cond
-        ((prim-type? t)   (sym->string (cadr t)))
-        ((ct-type? t)     (sym->string (cadr t)))
-        ((ptr-type? t)    (string-append "(* " (type->string (cadr t)) ")"))
-        ((box-type? t)    (string-append "(Box " (type->string (cadr t)) ")"))
-        ((dyn-type? t)    (string-append "(dyn " (sym->string (dyn-trait-name t)) ")"))
-        ((ref-type? t)    (string-append "(Ref " (type->string (cadr t)) ")"))
-        ((mut-type? t)    (string-append "(Mut " (type->string (cadr t)) ")"))
-        ((array-type? t)  (string-append "(array " (type->string (array-elem t)) " " (show (array-len t)) ")"))
-        ((struct-type? t) (sym->string (struct-name t)))
-        ((enum-type? t)   (sym->string (enum-name t)))
+        ((prim-type? t)      (sym->string (cadr t)))
+        ((ct-type? t)        (sym->string (cadr t)))
+        ((cptr-type? t)      (string-append "(Ptr " (type->string (cadr t)) ")"))
+        ((ptr-type? t)       (string-append "(MutPtr " (type->string (cadr t)) ")"))
+        ((slice-type? t)     (string-append "(Slice " (type->string (slice-elem t)) ")"))
+        ((mut-slice-type? t) (string-append "(MutSlice " (type->string (slice-elem t)) ")"))
+        ((box-type? t)       (string-append "(Box " (type->string (cadr t)) ")"))
+        ((dyn-type? t)       (string-append "(dyn " (sym->string (dyn-trait-name t)) ")"))
+        ((ref-type? t)       (string-append "(Ref " (type->string (cadr t)) ")"))
+        ((mut-type? t)       (string-append "(Mut " (type->string (cadr t)) ")"))
+        ((array-type? t)     (string-append "(array " (type->string (array-elem t)) " " (show (array-len t)) ")"))
+        ((struct-type? t)    (sym->string (struct-name t)))
+        ((enum-type? t)      (sym->string (enum-name t)))
         ((fn-type? t)
          ($let ((base (string-append "(fn (" (string-join " " (map type->string (cadr t))) ") " (type->string (caddr t))))
                 (effs (fn-effs t)))
@@ -378,14 +409,16 @@
              ((= p 'f64)   "double")
              ((= p 'str)   "const char *")
              (true "void"))))
-        ((box-dyn? t)     (dyn-cname (dyn-trait-name (box-elem t))))
-        ((ptr-type? t)    (string-append (type->c (cadr t)) " *"))
-        ((box-type? t)    (string-append (type->c (cadr t)) " *"))
-        ((ref-type? t)    (string-append "const " (type->c (cadr t)) " *"))
-        ((mut-type? t)    (string-append (type->c (cadr t)) " *"))
-        ((array-type? t)  (array-cname t))
-        ((struct-type? t) (struct-cname t))
-        ((enum-type? t)   (enum-cname t))
+        ((box-dyn? t)        (dyn-cname (dyn-trait-name (box-elem t))))
+        ((cptr-type? t)      (string-append "const " (type->c (cadr t)) " *"))
+        ((ptr-type? t)       (string-append (type->c (cadr t)) " *"))
+        ((any-slice-type? t) (slice-cname t))
+        ((box-type? t)       (string-append (type->c (cadr t)) " *"))
+        ((ref-type? t)       (string-append "const " (type->c (cadr t)) " *"))
+        ((mut-type? t)       (string-append (type->c (cadr t)) " *"))
+        ((array-type? t)     (array-cname t))
+        ((struct-type? t)    (struct-cname t))
+        ((enum-type? t)      (enum-cname t))
         (true "void")))
 
     ;; C identifier mangler (safe for -, !, ?, /, etc.)
@@ -409,6 +442,14 @@
     ($define! (make-array-type elem-t n)
       ($let ((cnm (string-append "os_arr_" (mangle-sym (string->sym (type->string elem-t))) "_" (show n))))
         (list 'array elem-t n cnm)))
+
+    ($define! (make-slice-type elem-t)
+      ($let ((cnm (string-append "os_slice_" (mangle-sym (string->sym (type->string elem-t))))))
+        (list 'slice elem-t cnm)))
+
+    ($define! (make-mut-slice-type elem-t)
+      ($let ((cnm (string-append "os_mutslice_" (mangle-sym (string->sym (type->string elem-t))))))
+        (list 'mut-slice elem-t cnm)))
 
     ($define! (dyn-cname trait-sym)
       (string-append "os_dyn_" (mangle-sym trait-sym)))

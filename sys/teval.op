@@ -5,6 +5,7 @@
   ($import sys/types
     (struct-type? enum-type? fn-type? never-type? res-cname
      dyn-type? array-cname make-array-type
+     slice-cname make-slice-type make-mut-slice-type
      sig-val? sig-val-name module-val? module-val-name module-val-ct
      make-struct-type make-enum-type struct-cname enum-cname
      type->string mangle-sym))
@@ -18,6 +19,15 @@
     (ct-expand-one ct-expand-list))
 
   ($pub
+    ($define! (ensure-slice-type! elem-t is-mut?)
+      ($let* ((st ($if is-mut? (make-mut-slice-type elem-t) (make-slice-type elem-t)))
+              (ckey (slice-cname st)))
+        ($if (dict-has? (deref st-type-cache) ckey)
+             (dict-get (deref st-type-cache) ckey)
+             ($begin
+               (dict-set! (deref st-type-cache) ckey st)
+               (register-type-def! st)))))
+
     ;; Effect metadata helpers
     ($define! (effect-kind eff-sym)
       (car (dict-get (deref st-effects) eff-sym)))
@@ -224,10 +234,22 @@
                 (car args))
                ((= hd '$vau)
                 (list 'ct-vau (car args) (cadr args) (cdr (cdr args)) ct-env))
-               ((= hd '*)
+               (($or (= hd '*) (= hd 'MutPtr))
                 ($let ((inner (eval-type-expr ct-env (car args) false)))
-                  (assert-independent! "pointer target" inner)
+                  (assert-independent! "MutPtr target" inner)
                   (list 'ptr inner)))
+               ((= hd 'Ptr)
+                ($let ((inner (eval-type-expr ct-env (car args) false)))
+                  (assert-independent! "Ptr target" inner)
+                  (list 'cptr inner)))
+               ((= hd 'Slice)
+                ($let ((elem-t (eval-type-expr ct-env (car args) false)))
+                  (assert-independent! "Slice element" elem-t)
+                  (ensure-slice-type! elem-t false)))
+               ((= hd 'MutSlice)
+                ($let ((elem-t (eval-type-expr ct-env (car args) false)))
+                  (assert-independent! "MutSlice element" elem-t)
+                  (ensure-slice-type! elem-t true)))
                ((= hd 'dyn)
                 ($let* ((raw-tsym (car args))
                         (tsym (resolve-trait-sym ct-env raw-tsym)))

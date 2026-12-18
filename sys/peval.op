@@ -357,10 +357,11 @@
               ($if (pe-bail? pv) '(pe-bail)
                    (list 'dynamic (list 'array-fill (car args) (cadr args) (pe-residualize pv))))))
 
-           ;; Do not transform closures, $match, $handle, $with-ref/$with-mut, $perform!
+           ;; Do not transform closures, $match, $handle, $with-ref/$with-mut, $perform!, $unsafe, ptr-null
            (($or (= hd '$lambda) ($or (= hd '$move-lambda) ($or (= hd '$match)
             ($or (= hd '$handle) ($or (= hd '$with-ref) ($or (= hd '$with-mut)
-            ($or (= hd '$perform!) ($or (= hd 'ref) (= hd 'mut)))))))))
+            ($or (= hd '$perform!) ($or (= hd '$unsafe) ($or (= hd 'ptr-null)
+            ($or (= hd 'mut-ptr-null) ($or (= hd 'ref) (= hd 'mut))))))))))))
             (list 'dynamic expr))
 
            ;; List/AST/predicate primitives inside $vau (supports prelude & M5 macros!)

@@ -6,6 +6,7 @@
 ($module
   ($import sys/types
     (prim-type? struct-type? enum-type? array-type? box-type? dyn-type? box-dyn?
+     slice-type? mut-slice-type? slice-elem slice-cname
      borrow-type? strip-borrow dyn-trait-name ev-cname res-cname
      array-elem array-len array-cname box-elem needs-drop? drop-fn-name
      dyn-cname vtable-cname struct-cname struct-fields enum-cname enum-variants
@@ -64,6 +65,13 @@
       (string-append
         "typedef struct " cnm " { " (type->c et) " data[" (show ($if (= n 0) 1 n)) "]; } " cnm ";\n\n")))
 
+  ($define! (emit-slice-typedef st)
+    ($let ((cnm (slice-cname st))
+           (et  (slice-elem st))
+           (is-mut (mut-slice-type? st)))
+      (string-append
+        "typedef struct " cnm " { " ($if is-mut "" "const ") (type->c et) " *ptr; size_t len; } " cnm ";\n\n")))
+
   ($define! (emit-enum-typedef et)
     ($let* ((cnm (enum-cname et))
             (vs (enum-variants et))
@@ -98,6 +106,7 @@
       ((struct-type? t) (emit-struct-typedef t))
       ((enum-type? t)   (emit-enum-typedef t))
       ((array-type? t)  (emit-array-typedef t))
+      (($or (slice-type? t) (mut-slice-type? t)) (emit-slice-typedef t))
       (true "")))
 
   ;; Emit os_vtable_<Trait> + 16B fat pointer os_dyn_<Trait>
@@ -506,6 +515,78 @@
                  (args (car (cdr (cdr (cdr ir))))))
            (string-append cname "(" (string-join ", " (map emit-expr args)) ")")))
 
+        ((= tag 'ptr-null)
+         (string-append "((" (type->c ty) ")NULL)"))
+
+        ((= tag 'ptr-null?)
+         (string-append "((" (emit-expr (caddr ir)) ") == NULL)"))
+
+        ((= tag 'ptr-read)
+         (string-append "(*(" (emit-expr (caddr ir)) "))"))
+
+        ((= tag 'ptr-write!)
+         (string-append "(*(" (emit-expr (caddr ir)) ") = (" (emit-expr (car (cdr (cdr (cdr ir))))) "), (void)0)"))
+
+        ((= tag 'ptr-add)
+         (string-append "((" (emit-expr (caddr ir)) ") + (" (emit-expr (car (cdr (cdr (cdr ir))))) "))"))
+
+        ((= tag 'memcpy!)
+         (string-append "(memcpy((" (emit-expr (caddr ir)) "), ("
+                        (emit-expr (car (cdr (cdr (cdr ir))))) "), ("
+                        (emit-expr (car (cdr (cdr (cdr (cdr ir)))))) ")), (void)0)"))
+
+        ((= tag 'slice-of)
+         ($let ((a-c (emit-expr (caddr ir)))
+                (is-ptr (car (cdr (cdr (cdr ir)))))
+                (n (car (cdr (cdr (cdr (cdr ir)))))))
+           (string-append "((" (type->c ty) "){ .ptr = (" a-c ")" ($if is-ptr "->" ".") "data, .len = " (show n) " })")))
+
+        ((= tag 'slice-from-raw)
+         ($let ((p-c (emit-expr (caddr ir)))
+                (l-c (emit-expr (car (cdr (cdr (cdr ir)))))))
+           (string-append "((" (type->c ty) "){ .ptr = (" p-c "), .len = (" l-c ") })")))
+
+        ((= tag 'slice-len)
+         (string-append "((" (emit-expr (caddr ir)) ").len)"))
+
+        ((= tag 'slice-get)
+         ($let ((s-ir (caddr ir))
+                (i-c (emit-expr (car (cdr (cdr (cdr ir))))))
+                (stmp (fresh-tmp))
+                (itmp (fresh-tmp)))
+           (string-append "({ " (type->c (cadr s-ir)) " " stmp " = " (emit-expr s-ir)
+                          "; size_t " itmp " = " i-c
+                          "; if (" itmp " >= " stmp ".len) { fprintf(stderr, \"panic: slice index out of bounds\\n\"); abort(); } "
+                          stmp ".ptr[" itmp "]; })")))
+
+        ((= tag 'slice-set!)
+         ($let ((s-ir (caddr ir))
+                (i-c (emit-expr (car (cdr (cdr (cdr ir))))))
+                (v-c (emit-expr (car (cdr (cdr (cdr (cdr ir)))))))
+                (stmp (fresh-tmp))
+                (itmp (fresh-tmp)))
+           (string-append "({ " (type->c (cadr s-ir)) " " stmp " = " (emit-expr s-ir)
+                          "; size_t " itmp " = " i-c
+                          "; if (" itmp " >= " stmp ".len) { fprintf(stderr, \"panic: slice index out of bounds\\n\"); abort(); } "
+                          stmp ".ptr[" itmp "] = (" v-c "); (void)0; })")))
+
+        ((= tag 'subslice)
+         ($let ((s-c (emit-expr (caddr ir)))
+                (a-c (emit-expr (car (cdr (cdr (cdr ir))))))
+                (b-c (emit-expr (car (cdr (cdr (cdr (cdr ir)))))))
+                (stmp (fresh-tmp))
+                (atmp (fresh-tmp))
+                (btmp (fresh-tmp)))
+           (string-append "({ " (type->c ty) " " stmp " = " s-c
+                          "; size_t " atmp " = " a-c "; size_t " btmp " = " b-c
+                          "; if (" atmp " > " btmp " || " btmp " > " stmp ".len) { fprintf(stderr, \"panic: subslice out of bounds\\n\"); abort(); } "
+                          "((" (type->c ty) "){ .ptr = " stmp ".ptr + " atmp ", .len = " btmp " - " atmp " }); })")))
+
+        ((= tag 'str-as-bytes)
+         ($let ((s-c (emit-expr (caddr ir)))
+                (stmp (fresh-tmp)))
+           (string-append "({ const char *" stmp " = " s-c "; ((" (type->c ty) "){ .ptr = (const uint8_t *)" stmp ", .len = strlen(" stmp ") }); })")))
+
         ((= tag 'call-abort)
          ($let* ((cnm (caddr ir))
                  (args (car (cdr (cdr (cdr ir)))))
@@ -905,6 +986,7 @@
           "#include <stdbool.h>\n"
           "#include <stdlib.h>\n"
           "#include <stdio.h>\n"
+          "#include <string.h>\n"
           "#include <math.h>\n\n"
           "__attribute__((unused)) static int64_t os_live_boxes = 0;\n\n"
           "/* 1. Flat C-ABI Struct, Array & Enum Definitions */\n"

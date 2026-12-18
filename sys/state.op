@@ -97,6 +97,7 @@
     ($define! st-extern-fns     (ref ()))      ;; list of (c-name ptypes ret-t) for extern C prototypes
     ($define! st-extern-map     (ref (dict)))  ;; "__ext_<cname>" -> "<cname>"
     ($define! st-load-cache     (ref (dict)))  ;; file-path -> evaluated comptime value
+    ($define! st-unsafe-depth   (ref 0))       ;; > 0 inside ($unsafe ...) blocks
 
     ;; Forward hooks set by sys/check.op & sys/opus-sys.op so lower layers stay acyclic
     ($define! hook-eval-gen-type (ref false))
@@ -160,7 +161,8 @@
       (ref-set! st-fn-defs (dict))
       (ref-set! st-extern-fns ())
       (ref-set! st-extern-map (dict))
-      (ref-set! st-load-cache (dict)))
+      (ref-set! st-load-cache (dict))
+      (ref-set! st-unsafe-depth 0))
 
     ($define! (register-drop-type! t)
       ($when (needs-drop? t)

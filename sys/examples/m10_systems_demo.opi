@@ -1,0 +1,153 @@
+;; sys/examples/m10_systems_demo.opi - Milestone 10 Demo:
+;;   1. Zero-lifetime 16B Slices: (Slice T), (MutSlice T), slice-of, mut-slice-of, subslice, str-as-bytes
+;;   2. $unsafe raw pointers (Ptr T)/(MutPtr T) strictly encapsulated inside Vec & String
+;;   3. Allocator-polymorphic Alloc algebraic effect (System malloc/free + Custom Tracking Allocator!)
+;;   4. Generic parameterized MakeVec & file-as-expression sys/std/string.opi
+
+$def! LibC
+  $extern "C"
+    $: puts (fn (str) i32)
+
+$import "sys/std/alloc.opi" (Alloc Sys)
+$def! Str ($load "sys/std/string.opi")
+
+;; Generic Allocator-Polymorphic Vec(T) via Parameterized Module (ML Functor)
+$def! (MakeVec T)
+  $module
+    $pub
+      $def! Vec
+        $struct
+          $: data (MutPtr T)
+          $: len  usize
+          $: cap  usize
+
+      $: new (fn () Vec)
+      $def! (new)
+        Vec (mut-ptr-null T) (cast 0 usize) (cast 0 usize)
+
+      $: len (fn ((Ref Vec)) usize)
+      $def! (len v)
+        . v len
+
+      $: cap (fn ((Ref Vec)) usize)
+      $def! (cap v)
+        . v cap
+
+      $: push! (fn ((Mut Vec) T) void (eff Alloc))
+      $def! (push! v val)
+        $when (= (. v len) (. v cap))
+          $let ((new-cap ($if (= (. v cap) (cast 0 usize)) (cast 4 usize) (* (. v cap) (cast 2 usize)))))
+            $let ((bytes (* new-cap (sizeof T))))
+              $let ((raw ($if (ptr-null? (. v data)) ($perform! Alloc/alloc bytes) ($perform! Alloc/realloc (cast (. v data) (MutPtr void)) bytes))))
+                set! (. v data) (cast raw (MutPtr T))
+                set! (. v cap) new-cap
+        $let ((idx (. v len)))
+          $unsafe
+            ptr-write! (ptr-add (. v data) idx) val
+          set! (. v len) (+ idx (cast 1 usize))
+
+      $: get (fn ((Ref Vec) usize) T)
+      $def! (get v i)
+        $unsafe
+          slice-get (slice-from-raw (. v data) (. v len)) i
+
+      $: set! (fn ((Mut Vec) usize T) void)
+      $def! (set! v i val)
+        $unsafe
+          slice-set! (mut-slice-from-raw (. v data) (. v len)) i val
+
+      $: pop! (fn ((Mut Vec)) T)
+      $def! (pop! v)
+        $let ((new-len (- (. v len) (cast 1 usize))))
+          set! (. v len) new-len
+          $unsafe
+            ptr-read (ptr-add (. v data) new-len)
+
+      $: free! (fn ((Mut Vec)) void (eff Alloc))
+      $def! (free! v)
+        $unless (ptr-null? (. v data))
+          $perform! Alloc/free (cast (. v data) (MutPtr void))
+          set! (. v data) (mut-ptr-null T)
+          set! (. v len) (cast 0 usize)
+          set! (. v cap) (cast 0 usize)
+
+$def! VecI64 (MakeVec i64)
+
+;; Pure slice algorithms (non-Independent 16B fat pointers -> zero 'a lifetimes!)
+$: sum-slice (fn ((Slice i64)) i64)
+$def! (sum-slice s)
+  $let ((n (slice-len s)))
+    $loop go ((i (cast 0 usize)) (acc 0))
+      $if (< i n) (go (+ i (cast 1 usize)) (+ acc (slice-get s i))) acc
+
+$: double-slice! (fn ((MutSlice i64)) void)
+$def! (double-slice! s)
+  $let ((n (slice-len s)))
+    $loop go ((i (cast 0 usize)))
+      $when (< i n)
+        slice-set! s i (* (slice-get s i) 2)
+        go (+ i (cast 1 usize))
+
+$: sum-bytes (fn ((Slice u8)) i64)
+$def! (sum-bytes s)
+  $let ((n (slice-len s)))
+    $loop go ((i (cast 0 usize)) (acc 0))
+      $if (< i n) (go (+ i (cast 1 usize)) (+ acc (cast (slice-get s i) i64))) acc
+
+;; Global counters for our custom Tracking Allocator handler
+$: g-allocs i64
+$def! g-allocs 0
+$: g-frees i64
+$def! g-frees 0
+
+;; Allocator-polymorphic workload using BOTH VecI64 and Str/String!
+$: run-workload (fn () i64 (eff Alloc))
+$def! (run-workload)
+  $let ((v (VecI64/new)))
+    $loop push-go ((i 1))
+      $when (<= i 10)
+        VecI64/push! (mut v) i
+        push-go (+ i 1)
+    VecI64/set! (mut v) (cast 0 usize) 100
+    $let ((last (VecI64/pop! (mut v))))
+      $let ((first (VecI64/get (ref v) (cast 0 usize))))
+        $let ((vlen (cast (VecI64/len (ref v)) i64)))
+          VecI64/free! (mut v)
+          $let ((s (Str/new)))
+            Str/push-str! (mut s) "Hello, "
+            Str/push-str! (mut s) "Opus-Sys"
+            Str/push-byte! (mut s) (cast 33 u8)
+            LibC/puts (Str/as-cstr (ref s))
+            $let ((slen (cast (Str/len (ref s)) i64)))
+              Str/free! (mut s)
+              ;; first=100, last=10, vlen=9, slen=16 -> total=135
+              + (+ first last) (+ vlen slen)
+
+$: main (fn () i32)
+$def! (main)
+  LibC/puts "=== Opus-Sys Milestone 10: Slices, $unsafe, Alloc Effect, Vec & String ==="
+  ;; 1. Stack array -> (MutSlice i64) -> (Slice i64) -> subslice
+  $let ((arr (array-fill i64 5 0)))
+    array-set! arr 0 10
+    array-set! arr 1 20
+    array-set! arr 2 30
+    array-set! arr 3 40
+    array-set! arr 4 50
+    double-slice! (mut-slice-of (mut arr))
+    $let ((full-sum (sum-slice (slice-of (ref arr)))))
+      $let ((mid-sum (sum-slice (subslice (slice-of (ref arr)) (cast 1 usize) (cast 4 usize)))))
+        $let ((abc-sum (sum-bytes (str-as-bytes "ABC"))))
+          print-str! "doubled array full sum (expect 300):"
+          print-i64! full-sum
+          print-str! "subslice [1..4] sum (expect 180):"
+          print-i64! mid-sum
+          print-str! "str-as-bytes \"ABC\" sum (expect 198):"
+          print-i64! abc-sum
+          ;; 2. Run Vec + String workload under custom Tracking Allocator ($handle Alloc)
+          $let ((work-res ($handle (run-workload) ((Alloc/alloc sz) (set! g-allocs (+ g-allocs 1)) (Sys/malloc sz)) ((Alloc/realloc p sz) (Sys/realloc p sz)) ((Alloc/free p) (set! g-frees (+ g-frees 1)) (Sys/free p)))))
+            print-str! "Vec + String workload score (expect 135):"
+            print-i64! work-res
+            print-str! "Tracking Allocator allocs / frees (expect 2 / 2, zero leaks!):"
+            print-i64! g-allocs
+            print-i64! g-frees
+            $if ($and (= full-sum 300) (= mid-sum 180) (= abc-sum 198) (= work-res 135) (= g-allocs 2) (= g-frees 2)) 0 1

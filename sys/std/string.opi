@@ -1,0 +1,73 @@
+;; sys/std/string.opi - Owned Growable UTF-8 String Built on the Alloc Effect (Milestone 10)
+;; All $unsafe pointer operations are strictly encapsulated inside this module.
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+
+  $pub
+    $def! String
+      $struct
+        $: data (MutPtr u8)
+        $: len  usize
+        $: cap  usize
+
+    $: new (fn () String)
+    $def! (new)
+      String (mut-ptr-null u8) (cast 0 usize) (cast 0 usize)
+
+    $: len (fn ((Ref String)) usize)
+    $def! (len s)
+      . s len
+
+    $: cap (fn ((Ref String)) usize)
+    $def! (cap s)
+      . s cap
+
+    $: reserve! (fn ((Mut String) usize) void (eff Alloc))
+    $def! (reserve! s extra)
+      $let ((need (+ (+ (. s len) extra) (cast 1 usize))))
+        $when (> need (. s cap))
+          $let ((new-cap ($if (= (. s cap) (cast 0 usize)) (cast 16 usize) (* (. s cap) (cast 2 usize)))))
+            $let ((final-cap ($if (< new-cap need) need new-cap)))
+              $let ((new-raw ($if (ptr-null? (. s data)) ($perform! Alloc/alloc final-cap) ($perform! Alloc/realloc (cast (. s data) (MutPtr void)) final-cap))))
+                set! (. s data) (cast new-raw (MutPtr u8))
+                set! (. s cap) final-cap
+
+    $: push-byte! (fn ((Mut String) u8) void (eff Alloc))
+    $def! (push-byte! s b)
+      reserve! s (cast 1 usize)
+      $let ((n (. s len)))
+        $unsafe
+          ptr-write! (ptr-add (. s data) n) b
+          ptr-write! (ptr-add (. s data) (+ n (cast 1 usize))) (cast 0 u8)
+        set! (. s len) (+ n (cast 1 usize))
+
+    $: push-slice! (fn ((Mut String) (Slice u8)) void (eff Alloc))
+    $def! (push-slice! s bs)
+      $let ((n (slice-len bs)))
+        reserve! s n
+        $loop go ((i (cast 0 usize)))
+          $when (< i n)
+            push-byte! s (slice-get bs i)
+            go (+ i (cast 1 usize))
+
+    $: push-str! (fn ((Mut String) str) void (eff Alloc))
+    $def! (push-str! s txt)
+      push-slice! s (str-as-bytes txt)
+
+    $: byte-at (fn ((Ref String) usize) u8)
+    $def! (byte-at s i)
+      $unsafe
+        slice-get (slice-from-raw (. s data) (. s len)) i
+
+    $: as-cstr (fn ((Ref String)) str)
+    $def! (as-cstr s)
+      $if (ptr-null? (. s data)) "" (cast (. s data) str)
+
+    $: free! (fn ((Mut String)) void (eff Alloc))
+    $def! (free! s)
+      $unless (ptr-null? (. s data))
+        $perform! Alloc/free (cast (. s data) (MutPtr void))
+        set! (. s data) (mut-ptr-null u8)
+        set! (. s len) (cast 0 usize)
+        set! (. s cap) (cast 0 usize)

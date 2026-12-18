@@ -14,7 +14,9 @@
      module-val? module-val-name module-val-ct module-val-val module-val-cnames
      ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env
      never-type? void-type? ev-cname res-cname
-     ref-type? mut-type? ptr-type? array-type? box-type? dyn-type? box-dyn?
+     ref-type? mut-type? ptr-type? cptr-type? raw-ptr-type?
+     slice-type? mut-slice-type? any-slice-type? slice-elem slice-cname
+     array-type? box-type? dyn-type? box-dyn?
      borrow-type? strip-borrow dyn-trait-name independent?
      array-elem array-len array-cname box-elem make-array-type
      is-copy? needs-drop? drop-fn-name dyn-cname vtable-cname
@@ -34,7 +36,7 @@
      st-ev-defs st-res-defs st-res-seen st-handler-fns
      st-type-origins st-gen-types st-gen-fns st-gen-fn-cache st-gen-impls
      st-clos-id st-clos-sigs st-fn-sig-info st-fn-irs st-glob-irs st-fn-cnames st-fn-defs
-     st-extern-fns st-extern-map
+     st-extern-fns st-extern-map st-unsafe-depth
      hook-eval-gen-type hook-peval-ct-int hook-scope-eval! hook-extern-decl! st-mod-hint
      make-ct-scope ct-scope-prefix ct-scope-ct ct-scope-tenv ct-scope-cnames ct-scope-pub
      closure-struct? check-reset!
@@ -47,7 +49,7 @@
   ($import sys/ct
     (ct-vau-call? ct-expand-one ct-expand-one-in-scope ct-expand-list))
   ($import sys/teval
-    (effect-kind effect-ops effect-find-op effect-abort-err-type
+    (ensure-slice-type! effect-kind effect-ops effect-find-op effect-abort-err-type
      filter-tail-effs find-abort-eff ensure-res-def!
      fn-sig-method-name ensure-fn-sig! resolve-trait-sym resolve-effect-sym
      eval-type-expr))
@@ -645,6 +647,10 @@
                                 (list 'field ft eff-base fnm eff-ptr)
                                 (cdr fields))))))
 
+  ($define! (assert-unsafe! op)
+    ($unless (> (deref st-unsafe-depth) 0)
+      (error! (string-append "SafetyError: '" op "' requires an $unsafe block"))))
+
   ;; Bidirectional CHECK
   ($define! (check-expr tenv ct-env expr expected)
     ($cond
@@ -687,6 +693,13 @@
 
       (($and (pair? expr) (= (car expr) '$begin))
        (check-seq tenv ct-env (cdr expr) expected ()))
+
+      (($and (pair? expr) (= (car expr) '$unsafe))
+       ($let ((prev (deref st-unsafe-depth)))
+         (ref-set! st-unsafe-depth (+ prev 1))
+         ($let ((res (check-seq tenv ct-env (cdr expr) expected ())))
+           (ref-set! st-unsafe-depth prev)
+           res)))
 
       (($and (pair? expr) (= (car expr) '$let))
        (check-let tenv ct-env (cadr expr) (cdr (cdr expr)) expected))
@@ -1365,6 +1378,163 @@
               (assert-independent! "cast target" target-t)
               (assert-runtime-type! "cast source" src-t)
               (list 'cast target-t (coerce-ir val-ir src-t))))
+
+           ;; ($unsafe body...) — enables raw pointer deref/write/arithmetic, memcpy!, and slice-from-raw
+           ((= hd '$unsafe)
+            ($let ((prev (deref st-unsafe-depth)))
+              (ref-set! st-unsafe-depth (+ prev 1))
+              ($let ((res (infer-seq tenv ct-env args ())))
+                (ref-set! st-unsafe-depth prev)
+                res)))
+
+           ;; Raw pointer primitives
+           ((= hd 'ptr-null)
+            ($let ((t (eval-type-expr ct-env (car args) false)))
+              (assert-independent! "ptr-null target" t)
+              (list 'ptr-null (list 'cptr t))))
+
+           ((= hd 'mut-ptr-null)
+            ($let ((t (eval-type-expr ct-env (car args) false)))
+              (assert-independent! "mut-ptr-null target" t)
+              (list 'ptr-null (list 'ptr t))))
+
+           ((= hd 'ptr-null?)
+            ($let* ((p-ir (infer-expr tenv ct-env (car args)))
+                    (pt (ir-type p-ir)))
+              ($unless (raw-ptr-type? pt)
+                (error! (string-append "TypeError: ptr-null? expects Ptr/MutPtr, got '" (type->string pt) "'")))
+              (list 'ptr-null? '(prim bool) p-ir)))
+
+           ((= hd 'ptr-read)
+            ($begin
+              (assert-unsafe! "ptr-read")
+              ($let* ((p-ir (infer-expr tenv ct-env (car args)))
+                      (pt (ir-type p-ir)))
+                ($unless (raw-ptr-type? pt)
+                  (error! (string-append "TypeError: ptr-read expects Ptr/MutPtr, got '" (type->string pt) "'")))
+                ($let ((et (cadr pt)))
+                  ($when (void-type? et)
+                    (error! "TypeError: cannot ptr-read a void pointer (cast to a typed pointer first)"))
+                  (list 'ptr-read et p-ir)))))
+
+           ((= hd 'ptr-write!)
+            ($begin
+              (assert-unsafe! "ptr-write!")
+              ($let* ((p-ir (infer-expr tenv ct-env (car args)))
+                      (pt (ir-type p-ir)))
+                ($unless (ptr-type? pt)
+                  (error! (string-append "TypeError: ptr-write! expects MutPtr, got '" (type->string pt) "'")))
+                ($let* ((et (cadr pt))
+                        (v-ir (check-expr tenv ct-env (cadr args) et)))
+                  (list 'ptr-write! '(prim void) p-ir v-ir)))))
+
+           ((= hd 'ptr-add)
+            ($begin
+              (assert-unsafe! "ptr-add")
+              ($let* ((p-ir (infer-expr tenv ct-env (car args)))
+                      (pt (ir-type p-ir)))
+                ($unless (raw-ptr-type? pt)
+                  (error! (string-append "TypeError: ptr-add expects Ptr/MutPtr, got '" (type->string pt) "'")))
+                ($when (void-type? (cadr pt))
+                  (error! "TypeError: cannot ptr-add a void pointer (cast to (MutPtr u8) or typed pointer first)"))
+                ($let ((off-ir (check-expr tenv ct-env (cadr args) '(prim usize))))
+                  (list 'ptr-add pt p-ir off-ir)))))
+
+           ((= hd 'memcpy!)
+            ($begin
+              (assert-unsafe! "memcpy!")
+              ($let* ((dst-ir (infer-expr tenv ct-env (car args)))
+                      (src-ir (infer-expr tenv ct-env (cadr args)))
+                      (n-ir   (check-expr tenv ct-env (caddr args) '(prim usize))))
+                ($unless (ptr-type? (ir-type dst-ir))
+                  (error! (string-append "TypeError: memcpy! dst expects MutPtr, got '" (type->string (ir-type dst-ir)) "'")))
+                ($unless (raw-ptr-type? (ir-type src-ir))
+                  (error! (string-append "TypeError: memcpy! src expects Ptr/MutPtr, got '" (type->string (ir-type src-ir)) "'")))
+                (list 'memcpy! '(prim void) dst-ir src-ir n-ir))))
+
+           ;; Slice construction & operations (non-Independent 16B fat pointers)
+           ((= hd 'slice-of)
+            ($let* ((a-ir (infer-expr tenv ct-env (car args)))
+                    (at (ir-type a-ir))
+                    (is-ptr (borrow-type? at))
+                    (base (strip-borrow at)))
+              ($unless (array-type? base)
+                (error! (string-append "TypeError: slice-of expects array or Ref/Mut array, got '" (type->string at) "'")))
+              ($let ((st (ensure-slice-type! (array-elem base) false)))
+                (list 'slice-of st a-ir is-ptr (array-len base)))))
+
+           ((= hd 'mut-slice-of)
+            ($let* ((a-ir (infer-expr tenv ct-env (car args)))
+                    (at (ir-type a-ir)))
+              ($unless ($and (mut-type? at) (array-type? (cadr at)))
+                (error! (string-append "TypeError: mut-slice-of expects (Mut (array T N)), got '" (type->string at) "'")))
+              ($let* ((base (cadr at))
+                      (st (ensure-slice-type! (array-elem base) true)))
+                (list 'slice-of st a-ir true (array-len base)))))
+
+           ((= hd 'slice-from-raw)
+            ($begin
+              (assert-unsafe! "slice-from-raw")
+              ($let* ((p-ir (infer-expr tenv ct-env (car args)))
+                      (pt (ir-type p-ir))
+                      (len-ir (check-expr tenv ct-env (cadr args) '(prim usize))))
+                ($unless (raw-ptr-type? pt)
+                  (error! (string-append "TypeError: slice-from-raw expects Ptr/MutPtr, got '" (type->string pt) "'")))
+                ($let ((st (ensure-slice-type! (cadr pt) false)))
+                  (list 'slice-from-raw st p-ir len-ir)))))
+
+           ((= hd 'mut-slice-from-raw)
+            ($begin
+              (assert-unsafe! "mut-slice-from-raw")
+              ($let* ((p-ir (infer-expr tenv ct-env (car args)))
+                      (pt (ir-type p-ir))
+                      (len-ir (check-expr tenv ct-env (cadr args) '(prim usize))))
+                ($unless (ptr-type? pt)
+                  (error! (string-append "TypeError: mut-slice-from-raw expects MutPtr, got '" (type->string pt) "'")))
+                ($let ((st (ensure-slice-type! (cadr pt) true)))
+                  (list 'slice-from-raw st p-ir len-ir)))))
+
+           ((= hd 'slice-len)
+            ($let* ((s-ir (infer-expr tenv ct-env (car args)))
+                    (st (ir-type s-ir)))
+              ($unless (any-slice-type? st)
+                (error! (string-append "TypeError: slice-len expects Slice/MutSlice, got '" (type->string st) "'")))
+              (list 'slice-len '(prim usize) s-ir)))
+
+           ((= hd 'slice-get)
+            ($let* ((s-ir (infer-expr tenv ct-env (car args)))
+                    (st (ir-type s-ir)))
+              ($unless (any-slice-type? st)
+                (error! (string-append "TypeError: slice-get expects Slice/MutSlice, got '" (type->string st) "'")))
+              ($let ((et (slice-elem st)))
+                ($unless (is-copy? et)
+                  (error! (string-append "OwnershipError: cannot slice-get non-Copy element '" (type->string et) "'")))
+                ($let ((i-ir (check-expr tenv ct-env (cadr args) '(prim usize))))
+                  (list 'slice-get et s-ir i-ir)))))
+
+           ((= hd 'slice-set!)
+            ($let* ((s-ir (infer-expr tenv ct-env (car args)))
+                    (st (ir-type s-ir)))
+              ($unless (mut-slice-type? st)
+                (error! (string-append "TypeError: slice-set! expects MutSlice, got '" (type->string st) "'")))
+              ($let* ((et (slice-elem st))
+                      (i-ir (check-expr tenv ct-env (cadr args) '(prim usize)))
+                      (v-ir (check-expr tenv ct-env (caddr args) et)))
+                (list 'slice-set! '(prim void) s-ir i-ir v-ir))))
+
+           ((= hd 'subslice)
+            ($let* ((s-ir (infer-expr tenv ct-env (car args)))
+                    (st (ir-type s-ir)))
+              ($unless (any-slice-type? st)
+                (error! (string-append "TypeError: subslice expects Slice/MutSlice, got '" (type->string st) "'")))
+              ($let ((a-ir (check-expr tenv ct-env (cadr args) '(prim usize)))
+                     (b-ir (check-expr tenv ct-env (caddr args) '(prim usize))))
+                (list 'subslice st s-ir a-ir b-ir))))
+
+           ((= hd 'str-as-bytes)
+            ($let* ((s-ir (check-expr tenv ct-env (car args) '(prim str)))
+                    (st (ensure-slice-type! '(prim u8) false)))
+              (list 'str-as-bytes st s-ir)))
 
            ;; Unary bitwise NOT
            ((= hd 'bit-not)

@@ -1,0 +1,16 @@
+;; sys/std/alloc.opi - Allocator-Polymorphic Alloc Effect & System C Allocator (Milestone 10)
+;; File-as-expression: evaluates to a first-class Module exporting Alloc ($sig) and Sys ($extern "C").
+
+$module
+  $pub
+    $def! Sys
+      $extern "C"
+        $: malloc  (fn (usize) (MutPtr void))
+        $: realloc (fn ((MutPtr void) usize) (MutPtr void))
+        $: free    (fn ((MutPtr void)) void)
+
+    $def! Alloc
+      $sig
+        $: alloc   (fn (usize) (MutPtr void))
+        $: realloc (fn ((MutPtr void) usize) (MutPtr void))
+        $: free    (fn ((MutPtr void)) void)
