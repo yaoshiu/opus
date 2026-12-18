@@ -121,17 +121,53 @@
              ((= p 'f64)   8)
              ((= p 'str)   8)
              (true 0))))
-        (($or (ptr-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t)))) 8)
+        (($or (ptr-type? t) ($or (box-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t))))) 8)
+        ((array-type? t)  (* (type-size (cadr t)) (caddr t)))
         ((struct-type? t) (car (cdr (cdr (cdr (cdr t))))))
         ((enum-type? t)   (car (cdr (cdr (cdr (cdr t))))))
         (true 0)))
+
+    ($define! (array-type? t)
+      ($and (pair? t) (= (car t) 'array)))
+
+    ($define! (array-elem t)  (cadr t))
+    ($define! (array-len t)   (caddr t))
+    ($define! (array-cname t) (car (cdr (cdr (cdr t)))))
+
+    ($define! (box-type? t)
+      ($and (pair? t) (= (car t) 'box)))
+
+    ($define! (box-elem t) (cadr t))
+
+    ;; Affine Copy vs Move classification:
+    ;; Scalars and raw ptrs are Copy; (Box T) is Move-only;
+    ;; structs, enums, and arrays are Copy iff all components are Copy.
+    ($define! (is-copy? t)
+      ($cond
+        ((prim-type? t)   true)
+        ((ptr-type? t)    true)
+        ((fn-type? t)     true)
+        ((borrow-type? t) true)
+        ((box-type? t)    false)
+        ((array-type? t)  (is-copy? (array-elem t)))
+        ((struct-type? t)
+         (all? ($lambda (f) (is-copy? (cadr f))) (struct-fields t)))
+        ((enum-type? t)
+         (all? ($lambda (v) (all? is-copy? (caddr v))) (enum-variants t)))
+        (true true)))
+
+    ($define! (needs-drop? t)
+      ($and (not (ct-type? t))
+            ($and (not (borrow-type? t))
+                  (not (is-copy? t)))))
 
     ($define! (type-align t)
       ($cond
         ((prim-type? t)
          ($let ((sz (type-size t)))
            ($if (= sz 0) 1 sz)))
-        (($or (ptr-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t)))) 8)
+        (($or (ptr-type? t) ($or (box-type? t) ($or (ref-type? t) ($or (mut-type? t) (fn-type? t))))) 8)
+        ((array-type? t)  (type-align (array-elem t)))
         ((struct-type? t) (car (cdr (cdr (cdr (cdr (cdr t)))))))
         ((enum-type? t)   (car (cdr (cdr (cdr (cdr (cdr t)))))))
         (true 1)))
@@ -218,8 +254,12 @@
         (($and (prim-type? a) (prim-type? b)) (= (cadr a) (cadr b)))
         (($and (ct-type? a) (ct-type? b)) (= (cadr a) (cadr b)))
         (($and (ptr-type? a) (ptr-type? b)) (type-eq? (cadr a) (cadr b)))
+        (($and (box-type? a) (box-type? b)) (type-eq? (cadr a) (cadr b)))
         (($and (ref-type? a) (ref-type? b)) (type-eq? (cadr a) (cadr b)))
         (($and (mut-type? a) (mut-type? b)) (type-eq? (cadr a) (cadr b)))
+        (($and (array-type? a) (array-type? b))
+         ($and (= (array-len a) (array-len b))
+               (type-eq? (array-elem a) (array-elem b))))
         (($and (struct-type? a) (struct-type? b)) (= (struct-cname a) (struct-cname b)))
         (($and (enum-type? a) (enum-type? b)) (= (enum-cname a) (enum-cname b)))
         (($and (fn-type? a) (fn-type? b))
@@ -239,8 +279,10 @@
         ((prim-type? t)   (sym->string (cadr t)))
         ((ct-type? t)     (sym->string (cadr t)))
         ((ptr-type? t)    (string-append "(* " (type->string (cadr t)) ")"))
+        ((box-type? t)    (string-append "(Box " (type->string (cadr t)) ")"))
         ((ref-type? t)    (string-append "(ref " (type->string (cadr t)) ")"))
         ((mut-type? t)    (string-append "(mut " (type->string (cadr t)) ")"))
+        ((array-type? t)  (string-append "(array " (type->string (array-elem t)) " " (show (array-len t)) ")"))
         ((struct-type? t) (sym->string (struct-name t)))
         ((enum-type? t)   (sym->string (enum-name t)))
         ((fn-type? t)
@@ -270,8 +312,10 @@
              ((= p 'str)   "const char *")
              (true "void"))))
         ((ptr-type? t)    (string-append (type->c (cadr t)) " *"))
+        ((box-type? t)    (string-append (type->c (cadr t)) " *"))
         ((ref-type? t)    (string-append "const " (type->c (cadr t)) " *"))
         ((mut-type? t)    (string-append (type->c (cadr t)) " *"))
+        ((array-type? t)  (array-cname t))
         ((struct-type? t) (struct-cname t))
         ((enum-type? t)   (enum-cname t))
         (true "void")))
@@ -292,4 +336,11 @@
           (true (string-append "_x" (show code) "_")))))
 
     ($define! (mangle-sym s)
-      (string-join "" (map mangle-c-char (string->chars (sym->string s)))))))
+      (string-join "" (map mangle-c-char (string->chars (sym->string s)))))
+
+    ($define! (make-array-type elem-t n)
+      ($let ((cnm (string-append "os_arr_" (mangle-sym (string->sym (type->string elem-t))) "_" (show n))))
+        (list 'array elem-t n cnm)))
+
+    ($define! (drop-fn-name t)
+      (string-append "os_drop_" (mangle-sym (string->sym (type->string t)))))))

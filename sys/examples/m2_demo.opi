@@ -1,0 +1,76 @@
+;; sys/examples/m2_demo.opi — Opus-Sys Milestone 2 End-to-End Demo
+;; Stack arrays (array T N), CPS $with-ref/$with-mut element borrows,
+;; affine ownership (Box T + nested non-Copy structs), partial-move $if join,
+;; and deterministic zero-leak RAII auto-drop (verified via live-boxes == 0).
+
+$def! Vec3
+  $struct
+    x f64
+    y f64
+    z f64
+
+;; Non-Copy struct owning a heap Box (auto-generates recursive os_drop_Node!)
+$def! Node
+  $struct
+    id   i64
+    pos  (Box Vec3)
+
+$: scale-vec3! (fn ((mut Vec3) f64) void)
+$def! (scale-vec3! v s)
+  set! (. v x) (* (. v x) s)
+  set! (. v y) (* (. v y) s)
+  set! (. v z) (* (. v z) s)
+
+$: consume-box (fn ((Box i64)) i64)
+$def! (consume-box b)
+  ;; b is owned by consume-box; auto-dropped right before returning!
+  box-val b
+
+$: peek-node (fn ((ref Node)) f64)
+$def! (peek-node n)
+  . n pos x
+
+$: main (fn () i32)
+$def! (main)
+  print-str! "=== Opus-Sys Milestone 2 (Arrays, Affine Ownership, Second-Class Borrows) ==="
+
+  ;; 1. Fixed-size stack array (array Vec3 4) = 96 bytes flat on stack!
+  print-str! "sizeof((array Vec3 4)) [expect 96]:"
+  print-usize! (sizeof (array Vec3 4))
+
+  $let ((arr (array-fill Vec3 4 (Vec3 1.0 2.0 3.0))))
+    ;; CPS $with-mut: zero-copy in-place mutation of arr[2], borrow ends at scope exit
+    $with-mut (elem (array-at arr 2))
+      scale-vec3! (mut elem) 10.0
+    ;; CPS $with-ref: zero-copy read of arr[2]
+    $with-ref (elem (array-at arr 2))
+      print-str! "arr[2].x after $with-mut scale x10 (expect 10.0):"
+      print-f64! (. elem x)
+
+  ;; 2. Deterministic RAII auto-drop of nested non-Copy struct (Node -> Box Vec3)
+  print-str! "live-boxes before Node scope (expect 0):"
+  print-i64! (live-boxes)
+
+  $let ((n (Node 7 (box-new (Vec3 4.0 5.0 6.0)))))
+    print-str! "live-boxes inside Node scope (expect 1):"
+    print-i64! (live-boxes)
+    print-str! "peek-node(ref n) pos.x (expect 4.0):"
+    print-f64! (peek-node (ref n))
+
+  print-str! "live-boxes after Node scope auto-drop (expect 0):"
+  print-i64! (live-boxes)
+
+  ;; 3. Partial-move $if branch join: branch 1 moves b, branch 2 auto-inserts drop!
+  $let ((b1 (box-new 100)) (b2 (box-new 200)))
+    print-str! "live-boxes with b1, b2 (expect 2):"
+    print-i64! (live-boxes)
+    $if true
+      print-i64! (consume-box b1)
+      print-str! "else branch would auto-drop b1"
+    $if false
+      print-i64! (consume-box b2)
+      print-str! "else branch auto-dropped b2!"
+    print-str! "live-boxes after both $if joins (expect 0):"
+    print-i64! (live-boxes)
+
+  : 0 i32
