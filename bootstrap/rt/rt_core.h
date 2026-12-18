@@ -1,26 +1,23 @@
 /* rt_core.h - Core Value model, GC, Env, PTree, call/cc, rt_eval, Eq, SipHash, Render */
 
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
 #include <math.h>
-#include <time.h>
-#include <unistd.h>
 #include <signal.h>
 #include <setjmp.h>
-#include <pthread.h>
-#include <sys/wait.h>
-#include <sys/socket.h>
-#include <sys/epoll.h>
-#include <fcntl.h>
 #include <errno.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <dirent.h>
-#include <dlfcn.h>
+#ifndef _WIN32
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/wait.h>
+#endif
+#include <uv.h>
 #include <ffi.h>
 #include <gmp.h>
 
@@ -105,7 +102,7 @@ struct BigBox { mpz_t z; };
 struct TextBox { size_t len; char data[]; };
 struct Pair { Val head; Val tail; };
 struct Binding { const char *name; Val val; Binding *next; };
-struct Env { Env *parent; Binding *head; pthread_mutex_t mu; };
+struct Env { Env *parent; Binding *head; uv_mutex_t mu; };
 typedef Val (*OpusFn)(Env *env, Val args);
 struct Closure { OpusFn fn; Env *env; };
 struct RefBox { Val val; };
@@ -114,7 +111,7 @@ struct ContBox {
     void *stack_lo;
     size_t stack_len;
     void *stack_copy;
-    pthread_t owner;
+    uv_thread_t owner;
 };
 struct VecBox { size_t len; Val *data; };
 
@@ -126,15 +123,15 @@ typedef struct DictEntry {
 } DictEntry;
 
 struct DictBox {
-    pthread_mutex_t mu;
+    uv_mutex_t mu;
     DictEntry **buckets;
     size_t cap;
     size_t len;
 };
 
 struct ThreadBox {
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
+    uv_mutex_t mu;
+    uv_cond_t cv;
     int done;
     Val result;
 };
@@ -145,16 +142,16 @@ typedef struct ChanNode {
 } ChanNode;
 
 struct ChanBox {
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
+    uv_mutex_t mu;
+    uv_cond_t cv;
     ChanNode *head;
     ChanNode *tail;
 };
 
 struct MVarBox {
-    pthread_mutex_t mu;
-    pthread_cond_t cv_full;
-    pthread_cond_t cv_empty;
+    uv_mutex_t mu;
+    uv_cond_t cv_full;
+    uv_cond_t cv_empty;
     int full;
     Val val;
 };
@@ -270,24 +267,31 @@ typedef struct SymNode {
 
 #ifdef OPUS_RT_MOD
 extern SymNode *rt_sym_buckets[4096];
-extern pthread_mutex_t rt_sym_mu;
+extern uv_mutex_t rt_sym_mu;
+extern uv_once_t rt_sym_once;
 #else
 SymNode *rt_sym_buckets[4096];
-pthread_mutex_t rt_sym_mu = PTHREAD_MUTEX_INITIALIZER;
+uv_mutex_t rt_sym_mu;
+uv_once_t rt_sym_once = UV_ONCE_INIT;
 #endif
 
+static void rt_sym_mu_init(void) {
+    uv_mutex_init(&rt_sym_mu);
+}
+
 static const char *rt_intern(const char *s) {
+    uv_once(&rt_sym_once, rt_sym_mu_init);
     uint32_t h = 2166136261u;
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
         h ^= *p;
         h *= 16777619u;
     }
     uint32_t idx = h & 4095u;
-    pthread_mutex_lock(&rt_sym_mu);
+    uv_mutex_lock(&rt_sym_mu);
     for (SymNode *n = rt_sym_buckets[idx]; n; n = n->next) {
         if (strcmp(n->text, s) == 0) {
             const char *res = n->text;
-            pthread_mutex_unlock(&rt_sym_mu);
+            uv_mutex_unlock(&rt_sym_mu);
             return res;
         }
     }
@@ -296,7 +300,7 @@ static const char *rt_intern(const char *s) {
     n->next = rt_sym_buckets[idx];
     rt_sym_buckets[idx] = n;
     const char *res = n->text;
-    pthread_mutex_unlock(&rt_sym_mu);
+    uv_mutex_unlock(&rt_sym_mu);
     return res;
 }
 
@@ -367,17 +371,17 @@ static Env *rt_env_new(Env *parent) {
     Env *e = (Env *)RT_ALLOC(sizeof(Env));
     e->parent = parent;
     e->head = NULL;
-    pthread_mutex_init(&e->mu, NULL);
+    uv_mutex_init(&e->mu);
     return e;
 }
 
 static Val rt_env_define(Env *e, const char *name, Val val) {
     const char *k = rt_intern(name);
-    pthread_mutex_lock(&e->mu);
+    uv_mutex_lock(&e->mu);
     for (Binding *b = e->head; b; b = b->next) {
         if (b->name == k) {
             b->val = val;
-            pthread_mutex_unlock(&e->mu);
+            uv_mutex_unlock(&e->mu);
             return v_nil();
         }
     }
@@ -386,22 +390,22 @@ static Val rt_env_define(Env *e, const char *name, Val val) {
     b->val = val;
     b->next = e->head;
     e->head = b;
-    pthread_mutex_unlock(&e->mu);
+    uv_mutex_unlock(&e->mu);
     return v_nil();
 }
 
 static Val rt_env_get(Env *e, const char *name) {
     const char *k = rt_intern(name);
     for (Env *cur = e; cur; cur = cur->parent) {
-        pthread_mutex_lock(&cur->mu);
+        uv_mutex_lock(&cur->mu);
         for (Binding *b = cur->head; b; b = b->next) {
             if (b->name == k) {
                 Val r = b->val;
-                pthread_mutex_unlock(&cur->mu);
+                uv_mutex_unlock(&cur->mu);
                 return r;
             }
         }
-        pthread_mutex_unlock(&cur->mu);
+        uv_mutex_unlock(&cur->mu);
     }
     fprintf(stderr, "RuntimeError: '%s' not found\n", name);
     rt_print_backtrace();
@@ -436,12 +440,12 @@ static Val rt_call(Val fn, Val args);
 
 /* Idempotent thread future join */
 static Val rt_thread_join(ThreadBox *tb) {
-    pthread_mutex_lock(&tb->mu);
+    uv_mutex_lock(&tb->mu);
     while (!tb->done) {
-        pthread_cond_wait(&tb->cv, &tb->mu);
+        uv_cond_wait(&tb->cv, &tb->mu);
     }
     Val r = tb->result;
-    pthread_mutex_unlock(&tb->mu);
+    uv_mutex_unlock(&tb->mu);
     return r;
 }
 
@@ -488,7 +492,8 @@ static void rt_cont_restore_trampoline(void) {
 
 RT_CC_NOOPT
 static Val rt_cont_invoke(ContBox *cb, Val val) {
-    if (!pthread_equal(cb->owner, pthread_self())) {
+    uv_thread_t cur = uv_thread_self();
+    if (!uv_thread_equal(&cb->owner, &cur)) {
         rt_die("call/cc: cannot invoke continuation from a different thread");
     }
     rt_cc_val = val;
@@ -504,7 +509,7 @@ static Val rt_callcc(Val fn) {
         rt_die("call/cc: stack base not initialized");
     }
     ContBox *cb = (ContBox *)RT_ALLOC(sizeof(ContBox));
-    cb->owner = pthread_self();
+    cb->owner = uv_thread_self();
     void *cur_sp = (void *)&sp_marker;
 #if defined(__x86_64__)
     __asm__ volatile ("mov %%rsp, %0" : "=r"(cur_sp));

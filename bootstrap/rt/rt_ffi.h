@@ -37,10 +37,15 @@ static ffi_type *rt_ffi_type_of(int tag) {
 static Val p_ffi_open(Env *e, Val a) {
     (void)e;
     char *path = v_to_cstr(v_car(a));
-    void *dl = dlopen(path, RTLD_NOW);
-    if (!dl) { fprintf(stderr, "RuntimeError: ffi-open! failed for %s: %s\n", path, dlerror()); exit(1); }
+    uv_lib_t *lib = (uv_lib_t *)malloc(sizeof(uv_lib_t));
+    if (uv_dlopen(path, lib) != 0) {
+        fprintf(stderr, "RuntimeError: ffi-open! failed for %s: %s\n", path, uv_dlerror(lib));
+        free(lib);
+        free(path);
+        exit(1);
+    }
     free(path);
-    return v_cons(v_sym("__ffi_lib"), v_int((int64_t)(uintptr_t)dl));
+    return v_cons(v_sym("__ffi_lib"), v_int((int64_t)(uintptr_t)lib));
 }
 
 static Val p_ffi_close(Env *e, Val a) {
@@ -48,7 +53,9 @@ static Val p_ffi_close(Env *e, Val a) {
     Val h = v_car(a);
     if (h.tag != T_PAIR || h.as.pair->head.tag != T_SYM || strcmp(h.as.pair->head.as.sym, "__ffi_lib") != 0)
         rt_die("ffi-close! expects an ffi-lib handle");
-    dlclose((void *)(uintptr_t)h.as.pair->tail.as.i);
+    uv_lib_t *lib = (uv_lib_t *)(uintptr_t)h.as.pair->tail.as.i;
+    uv_dlclose(lib);
+    free(lib);
     return v_nil();
 }
 
@@ -118,10 +125,14 @@ static Val p_ffi_sym(Env *e, Val a) {
     Val sig = v_car(v_cdr(v_cdr(a)));
     if (h.tag != T_PAIR || h.as.pair->head.tag != T_SYM || strcmp(h.as.pair->head.as.sym, "__ffi_lib") != 0)
         rt_die("ffi-sym! expects an ffi-lib handle");
-    void *dl = (void *)(uintptr_t)h.as.pair->tail.as.i;
+    uv_lib_t *lib = (uv_lib_t *)(uintptr_t)h.as.pair->tail.as.i;
     char *sym_name = v_to_cstr(name_v);
-    void *fn_ptr = dlsym(dl, sym_name);
-    if (!fn_ptr) { fprintf(stderr, "RuntimeError: dlsym failed for %s\n", sym_name); exit(1); }
+    void *fn_ptr = NULL;
+    if (uv_dlsym(lib, sym_name, &fn_ptr) != 0 || !fn_ptr) {
+        fprintf(stderr, "RuntimeError: dlsym failed for %s\n", sym_name);
+        free(sym_name);
+        exit(1);
+    }
     free(sym_name);
     int arg_tags[32];
     int nargs = 0;
@@ -156,8 +167,6 @@ static Val p_ffi_sym(Env *e, Val a) {
 
 static Val p_now_ms(Env *e, Val a) {
     (void)e; (void)a;
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return v_int((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+    return v_int((int64_t)(uv_hrtime() / 1000000ULL));
 }
 

@@ -156,12 +156,13 @@ static Env *rt_init(int argc, char **argv) {
     GC_INIT();
     mp_set_memory_functions(rt_gmp_alloc, rt_gmp_realloc, rt_gmp_free);
 #endif
+#ifdef SIGPIPE
     signal(SIGPIPE, SIG_IGN);
+#endif
     {
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        rt_sip_k0 ^= ((uint64_t)ts.tv_nsec << 32) ^ (uint64_t)getpid();
-        rt_sip_k1 ^= (uint64_t)ts.tv_sec ^ (uint64_t)(uintptr_t)&ts;
+        uint64_t ns = uv_hrtime();
+        rt_sip_k0 ^= ns ^ (uint64_t)uv_os_getpid();
+        rt_sip_k1 ^= (ns >> 32) ^ (uint64_t)(uintptr_t)&ns;
     }
     rt_argc = argc;
     rt_argv = argv;

@@ -39,7 +39,11 @@ static Val p_exec(Env *e, Val a) {
     char *cmd = v_to_cstr(v_car(a));
     int rc = system(cmd);
     free(cmd);
+#ifdef _WIN32
+    int code = rc;
+#else
     int code = WIFEXITED(rc) ? WEXITSTATUS(rc) : 1;
+#endif
     return v_cons(v_int(code), v_cons(v_str(""), v_cons(v_str(""), v_nil())));
 }
 
@@ -54,11 +58,17 @@ static Val p_exit(Env *e, Val a) { (void)e; exit((int)v_car(a).as.i); return v_n
 
 static Val p_read_line(Env *e, Val a) {
     (void)e; (void)a;
-    char *line = NULL;
-    size_t cap = 0;
-    ssize_t n = getline(&line, &cap, stdin);
-    if (n < 0) { free(line); return v_bool(0); }
-    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+    size_t cap = 256, len = 0;
+    char *line = (char *)malloc(cap);
+    int ch;
+    while ((ch = fgetc(stdin)) != EOF) {
+        if (ch == '\n') break;
+        if (len + 1 >= cap) { cap *= 2; line = (char *)realloc(line, cap); }
+        line[len++] = (char)ch;
+    }
+    if (ch == EOF && len == 0) { free(line); return v_bool(0); }
+    if (len > 0 && line[len - 1] == '\r') len--;
+    line[len] = '\0';
     Val r = v_str(line);
     free(line);
     return r;
@@ -86,7 +96,9 @@ static Val p_append_file(Env *e, Val a) {
 static Val p_file_exists(Env *e, Val a) {
     (void)e;
     char *path = v_to_cstr(v_car(a));
-    int ok = (access(path, F_OK) == 0);
+    uv_fs_t req;
+    int ok = (uv_fs_stat(NULL, &req, path, NULL) == 0);
+    uv_fs_req_cleanup(&req);
     free(path);
     return v_bool(ok);
 }
@@ -94,34 +106,38 @@ static Val p_file_exists(Env *e, Val a) {
 static Val p_list_dir(Env *e, Val a) {
     (void)e;
     char *path = v_to_cstr(v_car(a));
-    DIR *d = opendir(path);
-    if (!d) { fprintf(stderr, "RuntimeError: cannot open dir %s\n", path); exit(1); }
+    uv_fs_t req;
+    if (uv_fs_scandir(NULL, &req, path, 0, NULL) < 0) {
+        fprintf(stderr, "RuntimeError: cannot open dir %s\n", path);
+        exit(1);
+    }
     free(path);
     Val rev = v_nil();
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-        rev = v_cons(v_str(ent->d_name), rev);
+    uv_dirent_t ent;
+    while (uv_fs_scandir_next(&req, &ent) != UV_EOF) {
+        rev = v_cons(v_str(ent.name), rev);
     }
-    closedir(d);
+    uv_fs_req_cleanup(&req);
     Val res = v_nil();
     while (rev.tag == T_PAIR) { res = v_cons(rev.as.pair->head, res); rev = rev.as.pair->tail; }
     return res;
 }
 
-#include <sys/stat.h>
-
 static Val p_mkdir_p(Env *e, Val a) {
     (void)e;
     char *path = v_to_cstr(v_car(a));
+    uv_fs_t req;
     for (char *p = path + 1; *p; p++) {
-        if (*p == '/') {
+        if (*p == '/' || *p == '\\') {
+            char saved = *p;
             *p = '\0';
-            mkdir(path, 0755);
-            *p = '/';
+            uv_fs_mkdir(NULL, &req, path, 0755, NULL);
+            uv_fs_req_cleanup(&req);
+            *p = saved;
         }
     }
-    mkdir(path, 0755);
+    uv_fs_mkdir(NULL, &req, path, 0755, NULL);
+    uv_fs_req_cleanup(&req);
     free(path);
     return v_nil();
 }

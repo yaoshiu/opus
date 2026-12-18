@@ -88,7 +88,7 @@
                     "  return 0;\n"
                     "}\n")))
           (write-file! out-c c-code)
-          ($let ((rc (car (exec! (string-append "clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap " out-c objs-str " -o " out-bin " -lgc -lgmp -lffi -ldl -lm")))))
+          ($let ((rc (car (exec! (string-append (mc-cc) " -O2 -pthread -DOPUS_USE_GC " (mc-cflags) " -I" (mc-rt-dir) " " out-c objs-str " -o " out-bin " " (mc-ldflags) " " (mc-uv-lib) " -lgc -lgmp -lffi -ldl -lm")))))
             ($unless keep-temps (remove-file! out-c))
             ($if (!= rc 0)
                  ($begin
@@ -151,9 +151,7 @@
      (run-file! (car args)))
 
     ((null? (cdr (cdr args)))
-     ($begin
-       (ref-set! mc-enabled? true)
-       (compile-file! (car args) (cadr args) true)))
+     (compile-file! (car args) (cadr args) true))
 
     (true
      ($begin

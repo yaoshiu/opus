@@ -75,38 +75,38 @@ static void rt_dict_rehash(DictBox *db, size_t new_cap) {
 static inline Val rt_dict_get(Val dv, Val key) {
     DictBox *db = dv.as.dict;
     uint64_t h = v_hash(key);
-    pthread_mutex_lock(&db->mu);
+    uv_mutex_lock(&db->mu);
     size_t idx = (size_t)(h & (db->cap - 1));
     for (DictEntry *cur = db->buckets[idx]; cur; cur = cur->next) {
         if (cur->hash == h && v_eq(cur->key, key)) {
             Val r = cur->val;
-            pthread_mutex_unlock(&db->mu);
+            uv_mutex_unlock(&db->mu);
             return r;
         }
     }
-    pthread_mutex_unlock(&db->mu);
+    uv_mutex_unlock(&db->mu);
     return v_nil();
 }
 
 static inline Val rt_dict_has(Val dv, Val key) {
     DictBox *db = dv.as.dict;
     uint64_t h = v_hash(key);
-    pthread_mutex_lock(&db->mu);
+    uv_mutex_lock(&db->mu);
     size_t idx = (size_t)(h & (db->cap - 1));
     for (DictEntry *cur = db->buckets[idx]; cur; cur = cur->next) {
         if (cur->hash == h && v_eq(cur->key, key)) {
-            pthread_mutex_unlock(&db->mu);
+            uv_mutex_unlock(&db->mu);
             return v_bool(1);
         }
     }
-    pthread_mutex_unlock(&db->mu);
+    uv_mutex_unlock(&db->mu);
     return v_bool(0);
 }
 
 static inline Val rt_dict_set(Val dv, Val key, Val val) {
     DictBox *db = dv.as.dict;
     uint64_t h = v_hash(key);
-    pthread_mutex_lock(&db->mu);
+    uv_mutex_lock(&db->mu);
     if (__builtin_expect((db->len + 1) * 10 >= db->cap * 7, 0)) {
         rt_dict_rehash(db, db->cap * 2);
     }
@@ -114,7 +114,7 @@ static inline Val rt_dict_set(Val dv, Val key, Val val) {
     for (DictEntry *cur = db->buckets[idx]; cur; cur = cur->next) {
         if (cur->hash == h && v_eq(cur->key, key)) {
             cur->val = val;
-            pthread_mutex_unlock(&db->mu);
+            uv_mutex_unlock(&db->mu);
             return val;
         }
     }
@@ -122,14 +122,14 @@ static inline Val rt_dict_set(Val dv, Val key, Val val) {
     de->hash = h; de->key = key; de->val = val; de->next = db->buckets[idx];
     db->buckets[idx] = de;
     db->len++;
-    pthread_mutex_unlock(&db->mu);
+    uv_mutex_unlock(&db->mu);
     return val;
 }
 
 static Val p_dict_new(Env *e, Val a) {
     (void)e; (void)a;
     DictBox *db = (DictBox *)RT_ALLOC(sizeof(DictBox));
-    pthread_mutex_init(&db->mu, NULL);
+    uv_mutex_init(&db->mu);
     db->cap = 16;
     db->buckets = (DictEntry **)RT_ALLOC(sizeof(DictEntry *) * db->cap);
     db->len = 0;
@@ -145,35 +145,35 @@ static Val p_dict_del(Env *e, Val a) {
     DictBox *db = v_car(a).as.dict;
     Val key = v_car(v_cdr(a));
     uint64_t h = v_hash(key);
-    pthread_mutex_lock(&db->mu);
+    uv_mutex_lock(&db->mu);
     size_t idx = (size_t)(h & (db->cap - 1));
     DictEntry **pp = &db->buckets[idx];
     while (*pp) {
         if ((*pp)->hash == h && v_eq((*pp)->key, key)) { *pp = (*pp)->next; db->len--; break; }
         pp = &(*pp)->next;
     }
-    pthread_mutex_unlock(&db->mu);
+    uv_mutex_unlock(&db->mu);
     return v_nil();
 }
 
 static Val p_dict_len(Env *e, Val a) {
     (void)e;
     DictBox *db = v_car(a).as.dict;
-    pthread_mutex_lock(&db->mu);
+    uv_mutex_lock(&db->mu);
     int64_t n = (int64_t)db->len;
-    pthread_mutex_unlock(&db->mu);
+    uv_mutex_unlock(&db->mu);
     return v_int(n);
 }
 
 static Val p_dict_keys(Env *e, Val a) {
     (void)e;
     DictBox *db = v_car(a).as.dict;
-    pthread_mutex_lock(&db->mu);
+    uv_mutex_lock(&db->mu);
     Val acc = v_nil();
     for (size_t i = 0; i < db->cap; i++) {
         for (DictEntry *cur = db->buckets[i]; cur; cur = cur->next) acc = v_cons(cur->key, acc);
     }
-    pthread_mutex_unlock(&db->mu);
+    uv_mutex_unlock(&db->mu);
     return acc;
 }
 

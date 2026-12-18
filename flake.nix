@@ -1,5 +1,5 @@
 {
-  description = "Description for the project";
+  description = "Opus - Kernel-based Lisp with self-hosted AOT compiler (opusc) and Haskell Stage 0";
 
   inputs = {
     flake-parts.url = "github:hercules-ci/flake-parts";
@@ -15,14 +15,7 @@
   outputs =
     inputs@{ flake-parts, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } {
-      imports = [
-        # To import an internal flake module: ./other.nix
-        # To import an external flake module:
-        #   1. Add foo to inputs
-        #   2. Add foo as a parameter to the outputs function
-        #   3. Add here: foo.flakeModule
-
-      ];
+      imports = [ ];
       systems = [
         "x86_64-linux"
         "aarch64-linux"
@@ -38,16 +31,93 @@
           system,
           ...
         }:
-        {
-          # Per-system attributes can be defined here. The self' and inputs'
-          # module parameters provide easy access to attributes of the same
-          # system.
+        let
+          opus-stage0 = pkgs.haskellPackages.callPackage ./. { };
 
-          # Equivalent to  inputs'.nixpkgs.legacyPackages.hello;
-          packages.default = pkgs.haskellPackages.callPackage ./. { };
+          rtLibs = [
+            pkgs.boehmgc
+            pkgs.gmp
+            pkgs.libffi
+            pkgs.libuv
+          ];
+
+          rtCflags = pkgs.lib.concatMapStringsSep " " (p: "-I${pkgs.lib.getDev p}/include") rtLibs;
+          rtLdflags =
+            (pkgs.lib.concatMapStringsSep " " (p: "-L${pkgs.lib.getLib p}/lib") rtLibs)
+            + " -Wl,-rpath,${pkgs.lib.makeLibraryPath rtLibs}";
+
+          opusc = pkgs.stdenv.mkDerivation {
+            pname = "opusc";
+            version = "0.1.0.0";
+            src = ./.;
+
+            nativeBuildInputs = [
+              opus-stage0
+              pkgs.clang
+              pkgs.makeWrapper
+              pkgs.pkg-config
+            ];
+
+            buildInputs = rtLibs;
+
+            buildPhase = ''
+              runHook preBuild
+              clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap -c bootstrap/opus_rt.c -o opus_rt.o
+              opus bootstrap/opusc.op bootstrap/opusc.op stage1
+              OPUS_RT_OBJ="$PWD/opus_rt.o" OPUS_CACHE_DIR="$TMPDIR/opus-cache" ./stage1 build bootstrap/opusc.op -o opusc
+              runHook postBuild
+            '';
+
+            installPhase = ''
+              runHook preInstall
+              mkdir -p $out/bin $out/share/opus/rt/rt
+              cp bootstrap/opus_rt.c bootstrap/opus_rt.h bootstrap/opus_rt_api.h opus_rt.o $out/share/opus/rt/
+              cp bootstrap/rt/*.h $out/share/opus/rt/rt/
+              cp opusc $out/bin/.opusc-unwrapped
+              UV_LIB="-luv"
+              if [ -f "${pkgs.lib.getLib pkgs.libuv}/lib/libuv.a" ]; then
+                UV_LIB="${pkgs.lib.getLib pkgs.libuv}/lib/libuv.a"
+              fi
+              makeWrapper $out/bin/.opusc-unwrapped $out/bin/opusc \
+                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.clang ]} \
+                --set-default OPUS_RT_DIR "$out/share/opus/rt" \
+                --set-default OPUS_RT_OBJ "$out/share/opus/rt/opus_rt.o" \
+                --set-default OPUS_CC "${pkgs.clang}/bin/clang" \
+                --set-default OPUS_CFLAGS "${rtCflags}" \
+                --set-default OPUS_LDFLAGS "${rtLdflags}" \
+                --set-default OPUS_UV_LIB "$UV_LIB"
+              runHook postInstall
+            '';
+
+            meta = {
+              description = "Self-hosted native AOT compiler & toolchain for Opus";
+              homepage = "https://github.com/yaoshiu/opus";
+              license = pkgs.lib.licenses.bsd3;
+              mainProgram = "opusc";
+            };
+          };
+
+          opus-all = pkgs.symlinkJoin {
+            name = "opus-0.1.0.0";
+            paths = [
+              opusc
+              opus-stage0
+            ];
+            meta = {
+              description = "Opus toolchain (self-hosted opusc + Stage 0 opus)";
+              mainProgram = "opusc";
+            };
+          };
+        in
+        {
+          packages = {
+            default = opus-all;
+            inherit opusc opus-stage0;
+          };
+
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [
-              (haskellPackages.ghcWithPackages.override {} (
+              (haskellPackages.ghcWithPackages.override { } (
                 ps: with ps; [
                   cabal-install
                   hoogle
@@ -56,6 +126,12 @@
                   ghc-experimental
                 ]
               ))
+              clang
+              boehmgc
+              gmp
+              libffi
+              libuv
+              pkg-config
               git
               inputs'.ghc-wasm-meta.packages.default
               deno
@@ -68,11 +144,6 @@
             ];
           };
         };
-      flake = {
-        # The usual flake attributes can be defined here, including system-
-        # agnostic ones like nixosModule and system-enumerating ones, although
-        # those are more easily expressed in perSystem.
-
-      };
+      flake = { };
     };
 }
