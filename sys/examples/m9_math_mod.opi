@@ -1,0 +1,25 @@
+;; sys/examples/m9_math_mod.opi - File-as-Expression Module Demo (Milestone 9)
+;; Every file in Opus-Sys is an expression: this file evaluates directly to a first-class Module!
+
+$module
+  ;; Private C FFI binding (only visible inside this module)
+  $extern "C"
+    $: c-abs "labs" (fn (i64) i64)
+
+  ;; Private helper (not exported)
+  $: hidden-bias (fn (i64) i64)
+  $def! (hidden-bias x)
+    + x 7
+
+  $pub
+    $: abs-biased (fn (i64) i64)
+    $def! (abs-biased x)
+      hidden-bias (c-abs x)
+
+    $: xor-mix (fn (u64 u64) u64)
+    $def! (xor-mix a b)
+      bit-xor (shl a 3) (shr b 1)
+
+    $: pack-u32-pair (fn (u32 u32) u64)
+    $def! (pack-u32-pair hi lo)
+      bit-or (shl (cast hi u64) 32) (cast lo u64)

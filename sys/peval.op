@@ -342,6 +342,11 @@
               ($if (pe-bail? pe) '(pe-bail)
                    (list 'dynamic (list ': (pe-residualize pe) (cadr args))))))
 
+           ((= hd 'cast)
+            ($let ((pe (pe-eval (car args) pe-env ct-env fuel in-vau?)))
+              ($if (pe-bail? pe) '(pe-bail)
+                   (list 'dynamic (list 'cast (pe-residualize pe) (cadr args))))))
+
            ((= hd '.)
             ($let ((pe (pe-eval (car args) pe-env ct-env fuel in-vau?)))
               ($if (pe-bail? pe) '(pe-bail)

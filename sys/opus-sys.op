@@ -6,6 +6,7 @@
   ($import std/cli
     (cli-app cli-cmd cli-flag cli-opt cli-dispatch cli-get
      cli-format-help cli-format-cmd-help))
+  ($import sys/state (hook-parse-file))
   ($import sys/check (check-program))
   ($import sys/codegen (emit-c11-program))
 
@@ -63,16 +64,18 @@
            (append (parse-raw-forms "sys/prelude.op") user-forms)
            user-forms)))
 
-  ($define! (compile-file! in-path out-bin emit-c? keep-c?)
+  ($define! (compile-file! in-path out-bin emit-c? keep-c? link-flags)
+    (ref-set! hook-parse-file parse-raw-forms)
     ($let* ((forms (parse-sys-forms in-path))
             (checked (check-program forms))
             (c-code (emit-c11-program checked)))
       ($if emit-c?
            (io/displayln! c-code)
-           ($let ((out-c (string-append out-bin ".c")))
+           ($let ((out-c (string-append out-bin ".c"))
+                  (extra-link ($if link-flags (string-append " " link-flags) "")))
              (fs/write! out-c c-code)
              ($let ((rc (car (os/exec! (string-append "cc -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter "
-                                                      out-c " -lm -o " out-bin)))))
+                                                      out-c " -lm" extra-link " -o " out-bin)))))
                ($unless keep-c? (fs/remove! out-c))
                ($if (!= rc 0)
                     ($begin
@@ -81,6 +84,7 @@
                     (io/displayln! (string-append "Compiled (Opus-Sys zero-GC C11) " in-path " -> " out-bin))))))))
 
   ($define! (check-only! in-path)
+    (ref-set! hook-parse-file parse-raw-forms)
     ($let ((forms (parse-sys-forms in-path)))
       (check-program forms)
       (io/displayln! (string-append "OK: " in-path))))
@@ -92,9 +96,10 @@
         (cli-cmd "build" "build <input.op|.opi> [options]"
           "Type-check and compile an Opus-Sys file to a zero-GC native binary"
           (list
-            (cli-opt  "-o" "--output" "<file>" "Output binary path" false)
-            (cli-flag false "--emit-c"         "Print generated C11 to stdout instead of compiling")
-            (cli-flag false "--keep-c"         "Keep generated .c file")))
+            (cli-opt  "-o" "--output" "<file>"  "Output binary path" false)
+            (cli-opt  "-l" "--link"   "<flags>" "Extra C linker flags (e.g. -lz)" false)
+            (cli-flag false "--emit-c"          "Print generated C11 to stdout instead of compiling")
+            (cli-flag false "--keep-c"          "Keep generated .c file")))
         (cli-cmd "check" "check <input.op|.opi>"
           "Type-check an Opus-Sys file without emitting a binary"
           ())
@@ -124,7 +129,7 @@
      ($let* ((in-path (car pos))
              (out-opt (cli-get opts "output"))
              (out-bin ($if out-opt out-opt (default-out-path in-path))))
-       (compile-file! in-path out-bin (cli-get opts "emit-c") (cli-get opts "keep-c"))))
+       (compile-file! in-path out-bin (cli-get opts "emit-c") (cli-get opts "keep-c") (cli-get opts "link"))))
     (_
      (io/displayln! (cli-format-help app))
      (os/exit! 1))))

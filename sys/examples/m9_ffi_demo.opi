@@ -1,0 +1,39 @@
+;; sys/examples/m9_ffi_demo.opi - Milestone 9 Demo:
+;;   1. Bitwise hardware ops (bit-and, bit-or, bit-xor, shl, shr, bit-not) & explicit cast
+;;   2. Zero-overhead $extern "C" FFI (puts, strlen, and module-private labs)
+;;   3. File-as-expression $load + cached multi-file $import
+
+$extern "C"
+  $: puts (fn (str) i32)
+  $: strlen (fn (str) usize)
+
+;; Load a file-as-expression ($module) directly into a first-class Module value
+$def! Math ($load "sys/examples/m9_math_mod.opi")
+
+;; Multi-file $import from the same path (hits load cache -> zero duplicate C11 symbols!)
+$import "sys/examples/m9_math_mod.opi" (xor-mix pack-u32-pair)
+
+$: main (fn () i32)
+$def! (main)
+  puts "=== Opus-Sys Milestone 9: FFI, Bitwise, Cast & File-as-Expression ==="
+  $let ((len (strlen "Opus-Sys")))
+    $let ((masked (bit-and (cast 255 u32) (bit-not (cast 15 u32)))))
+      $let ((packed (pack-u32-pair (cast 18 u32) (cast 52 u32))))
+        $let ((mixed (xor-mix (cast 5 u64) (cast 14 u64))))
+          $let ((biased (Math/abs-biased -35)))
+            $let ((as-f64 (cast biased f64)))
+              $let ((hi (cast (shr packed 32) u32)))
+                $let ((lo (cast (bit-and packed (cast 4294967295 u64)) u32)))
+                  print-str! "strlen(\"Opus-Sys\") (expect 8):"
+                  print-usize! len
+                  print-str! "masked 255 & ~15 (expect 240):"
+                  print-i64! (cast masked i64)
+                  print-str! "packed hi / lo (expect 18, 52):"
+                  print-i64! (cast hi i64)
+                  print-i64! (cast lo i64)
+                  print-str! "xor-mix(5, 14) (expect 47):"
+                  print-i64! (cast mixed i64)
+                  print-str! "Math/abs-biased(-35) (expect 42 / 42.0):"
+                  print-i64! biased
+                  print-f64! as-f64
+                  $if ($and (= len (cast 8 usize)) (= masked (cast 240 u32)) (= hi (cast 18 u32)) (= lo (cast 52 u32)) (= mixed (cast 47 u64)) (= biased 42)) 0 1

@@ -93,12 +93,18 @@
          ($begin)
          (error! (eval msg env)))))
 
-;; Selective module import: 100% pure $vau (zero compiler hardcoding!)
+;; File-as-expression loader: evaluates a source file to its comptime value (e.g. a $module)
+($def! $load
+  ($vau (path-expr) env
+    (scope-load-file! env (eval path-expr env))))
+
+;; Selective module import: 100% pure $vau (supports both Module values and file path strings!)
 ($def! $import
-  ($vau (mod-sym syms) env
-    ($let ((mv (eval mod-sym env)))
-      (scope-import! env mv syms)
-      '($begin))))
+  ($vau (mod-expr syms) env
+    ($let ((raw (eval mod-expr env)))
+      ($let ((mv ($if (string? raw) (scope-load-file! env raw) raw)))
+        (scope-import! env mv syms)
+        '($begin)))))
 
 ;; First-class $module with true private/public $pub encapsulation: 100% pure $vau!
 ;; Declarations outside $pub stay strictly private; declarations inside $pub are exported

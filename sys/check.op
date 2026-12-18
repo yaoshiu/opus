@@ -34,6 +34,7 @@
      st-ev-defs st-res-defs st-res-seen st-handler-fns
      st-type-origins st-gen-types st-gen-fns st-gen-fn-cache st-gen-impls
      st-clos-id st-clos-sigs st-fn-sig-info st-fn-irs st-glob-irs st-fn-cnames st-fn-defs
+     st-extern-fns st-extern-map
      hook-eval-gen-type hook-peval-ct-int hook-scope-eval! st-mod-hint
      make-ct-scope ct-scope-prefix ct-scope-ct ct-scope-tenv ct-scope-cnames ct-scope-pub
      closure-struct? check-reset!
@@ -601,6 +602,9 @@
 
   ($define! (bin-cmp-op? s)
     ($or (= s '=) ($or (= s '!=) ($or (= s '<) ($or (= s '<=) ($or (= s '>) (= s '>=)))))))
+
+  ($define! (bin-bit-op? s)
+    ($or (= s 'bit-and) ($or (= s 'bit-or) ($or (= s 'bit-xor) ($or (= s 'shl) (= s 'shr))))))
 
   ($define! (infer-place tenv ct-env expr)
     ($cond
@@ -1353,6 +1357,38 @@
            ((= hd 'live-boxes)
             '(live-boxes (prim i64)))
 
+           ;; Explicit numeric/pointer/bool cast: (cast expr TargetType)
+           ((= hd 'cast)
+            ($let* ((target-t (eval-type-expr ct-env (cadr args) false))
+                    (val-ir (infer-expr tenv ct-env (car args)))
+                    (src-t (default-runtime-type (ir-type val-ir))))
+              (assert-independent! "cast target" target-t)
+              (assert-runtime-type! "cast source" src-t)
+              (list 'cast target-t (coerce-ir val-ir src-t))))
+
+           ;; Unary bitwise NOT
+           ((= hd 'bit-not)
+            ($let* ((x-ir (infer-expr tenv ct-env (car args)))
+                    (rt (default-runtime-type (ir-type x-ir))))
+              ($unless (int-prim? rt)
+                (error! (string-append "TypeError: bit-not requires integer, got '" (type->string rt) "'")))
+              (list 'bit-not rt (coerce-ir x-ir rt))))
+
+           ;; Binary bitwise operators (hardware AND/OR/XOR/SHL/SHR)
+           (($and (sym? hd) (bin-bit-op? hd))
+            ($let* ((a-ir (infer-expr tenv ct-env (car args)))
+                    (b-ir (infer-expr tenv ct-env (cadr args)))
+                    (ut (unify-pair-types (ir-type a-ir) (ir-type b-ir))))
+              ($unless ut
+                (error! (string-append "TypeError: bitwise operator '" (sym->string hd)
+                                       "' type mismatch: '" (type->string (ir-type a-ir))
+                                       "' vs '" (type->string (ir-type b-ir)) "'")))
+              ($let ((rt (default-runtime-type ut)))
+                ($unless (int-prim? rt)
+                  (error! (string-append "TypeError: bitwise operator '" (sym->string hd)
+                                         "' requires integer operands, got '" (type->string rt) "'")))
+                (list 'binop rt hd (coerce-ir a-ir rt) (coerce-ir b-ir rt)))))
+
            (($and (sym? hd) (bin-arith-op? hd))
             ($let* ((a-ir (infer-expr tenv ct-env (car args)))
                     (b-ir (infer-expr tenv ct-env (cadr args)))
@@ -1551,13 +1587,17 @@
                                (cons (check-expr tenv ct-env (car as) (car ps)) acc)))))
               (tail-effs (filter-tail-effs effs))
               (abort-eff (find-abort-eff effs)))
-        ($if abort-eff
-             ($begin
-               (ensure-res-def! ret-t abort-eff)
-               ($let* ((target (deref st-abort-target))
-                       (drops (own-abort-drops target)))
-                 (list 'call-abort ret-t cnm arg-irs tail-effs abort-eff target drops)))
-             (list 'call ret-t cnm arg-irs tail-effs)))))
+        ($cond
+          ((dict-has? (deref st-extern-map) cnm)
+           (list 'call-extern ret-t (dict-get (deref st-extern-map) cnm) arg-irs))
+          (abort-eff
+           ($begin
+             (ensure-res-def! ret-t abort-eff)
+             ($let* ((target (deref st-abort-target))
+                     (drops (own-abort-drops target)))
+               (list 'call-abort ret-t cnm arg-irs tail-effs abort-eff target drops))))
+          (true
+           (list 'call ret-t cnm arg-irs tail-effs))))))
 
   ($define! (check-struct-init tenv ct-env st args)
     ($let ((fields (struct-fields st)))
@@ -1661,6 +1701,40 @@
             (chk-comp (cdr ms))))
         (dict-set! impls tkey method-map)))))
 
+  ;; Process ($extern "C" ($: sym fn-type) ...) or ($: sym "c_name" fn-type)
+  ($define! (process-extern! args tenv ct-env fn-cnames pub-set mark-pub?)
+    ($when (null? args)
+      (error! "FFIError: $extern requires an ABI string (e.g. \"C\")"))
+    ($let ((abi (car args))
+           (decls (cdr args)))
+      ($unless ($and (string? abi) (= abi "C"))
+        (error! (string-append "FFIError: unsupported $extern ABI " (show abi) " (expected \"C\")")))
+      ($loop go ((ds decls))
+        ($when (pair? ds)
+          ($let ((d (car ds)))
+            ($unless ($and (pair? d) ($and (= (car d) '$:) ($or (= (length d) 3) (= (length d) 4))))
+              (error! (string-append "FFIError: $extern entry must be ($: name fn-type) or ($: name \"c_name\" fn-type), got " (show d))))
+            ($let* ((nm (cadr d))
+                    (has-cname (= (length d) 4))
+                    (c-name ($if has-cname (caddr d) (sym->string nm)))
+                    (raw-ft ($if has-cname (car (cdr (cdr (cdr d)))) (caddr d)))
+                    (ft (eval-type-expr ct-env raw-ft false)))
+              ($unless (fn-type? ft)
+                (error! (string-append "FFIError: $extern '" (sym->string nm) "' must have a function type, got '" (type->string ft) "'")))
+              ($unless (null? (fn-effs ft))
+                (error! (string-append "FFIError: $extern '" (sym->string nm) "' cannot declare Opus-Sys effects")))
+              ($let ((ext-key (string-append "__ext_" c-name)))
+                (env-def! tenv nm ft)
+                (dict-set! (deref st-fn-cnames) nm ext-key)
+                ($when fn-cnames (dict-set! fn-cnames nm ext-key))
+                ($when ($and mark-pub? pub-set) (dict-set! pub-set nm true))
+                ($unless fn-cnames (dict-set! (deref st-def-syms) nm true))
+                ($unless (dict-has? (deref st-extern-map) ext-key)
+                  (dict-set! (deref st-extern-map) ext-key c-name)
+                  (ref-set! st-extern-fns
+                            (cons (list c-name (cadr ft) (caddr ft)) (deref st-extern-fns)))))))
+          (go (cdr ds))))))
+
   ;; Pending Pass-2 forms per active module scope (keyed by mod-name)
   ($define! st-scope-p2 (ref (dict)))
 
@@ -1726,6 +1800,8 @@
                             (dict-set! fn-cnames nm cnm)
                             (dict-set! (deref st-fn-cnames) nm cnm)
                             ($when mark-pub? (dict-set! pub-set nm true))))
+                         ((= hd '$extern)
+                          (process-extern! args m-tenv m-ct fn-cnames pub-set mark-pub?))
                          (true ()))))
                    (mp1 (cdr fs))))))))
         ;; Pass 2 (runs once at end of outer $module body, after ALL private & $pub Pass 1 decls!)
@@ -1852,6 +1928,10 @@
                             (dict-set! (deref st-fn-cnames) nm (mangle-sym nm))
                             (ref-set! st-decl-syms (cons nm (deref st-decl-syms)))))
 
+                         ;; ($extern "C" ($: nm fn-type) ...)
+                         ((= hd '$extern)
+                          (process-extern! args tenv ct-env false false false))
+
                          ;; ($def! Name ($struct | $enum | $sig | $vau ...))
                          (($and (= hd '$def!) ($and (sym? (car args)) (is-type-def-rhs? (cadr args))))
                           ($let* ((nm (car args))
@@ -1965,4 +2045,5 @@
               (reverse (deref st-drop-types))
               (reverse (deref st-handler-fns))
               (reverse (deref st-fn-irs))
-              (reverse (deref st-glob-irs)))))))
+              (reverse (deref st-glob-irs))
+              (reverse (deref st-extern-fns)))))))
