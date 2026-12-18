@@ -156,13 +156,11 @@
                          false)))
              ($if cached
                   cached
-                  ;; 2. Cache miss: inspect AST; only separately compile $module files without $vau exports
+                  ;; 2. Cache miss: evaluate file in isolated env; if it produces a module (unwrap pub) without $vau exports, emit .o + .opm
                   ($let* ((src (maybe-indent path raw))
                           (ast0 (expand-imports (parse-file path src))))
-                    ($if (not ($and (pair? ast0) (= (car ast0) '$module)))
-                         false
-                         ;; Save all compiler global state
-                         ($let ((s-hoisted   (deref! pe-hoisted-defs))
+                    ;; Save all compiler global state
+                    ($let ((s-hoisted   (deref! pe-hoisted-defs))
                                 (s-lcnt      (deref! pe-lift-counter))
                                 (s-tcnt      (deref! pe-tmp-counter))
                                 (s-dcnts     (deref! pe-def-counts))
@@ -315,5 +313,5 @@
                                     (mc-append-unique! mc-mod-inits mod-id)
                                     (mc-record-dep! path src-hash)
                                     (mc-build-mod-vau mod-id final-res))
-                                  false))))))))))
+                                  false)))))))))
 )
