@@ -13,6 +13,9 @@
   ($import bootstrap/opusc/modcache
     (mc-cc mc-cflags mc-enabled? mc-ensure-rt-obj! mc-ldflags mc-link-objs
      mc-load-or-compile-mod! mc-mod-inits mc-reset-top! mc-rt-dir mc-uv-lib))
+  ($import std/cli
+    (cli-app cli-cmd cli-cmd-passthrough cli-flag cli-opt cli-multi
+     cli-dispatch cli-get cli-format-help cli-format-cmd-help))
 
   (ref-set! mc-loader-hook mc-load-or-compile-mod!)
 
@@ -28,24 +31,6 @@
       ((str-ends-with? ".opi" p) (drop-last-n p 4))
       ((str-ends-with? ".op" p)  (drop-last-n p 3))
       (true (string-append p ".out"))))
-
-  ($define! (parse-build-flags xs out keep)
-    ($cond
-      ((null? xs) (@ out keep))
-      (($and (= (car xs) "-o") (pair? (cdr xs)))
-       (parse-build-flags (cdr (cdr xs)) (cadr xs) keep))
-      (($and (= (car xs) "-I") (pair? (cdr xs)))
-       ($begin
-         (ref-set! opus-include-dirs (cons (cadr xs) (deref! opus-include-dirs)))
-         (parse-build-flags (cdr (cdr xs)) out keep)))
-      ((= (car xs) "--keep-temps")
-       (parse-build-flags (cdr xs) out true))
-      ((= (car xs) "--no-cache")
-       ($begin (ref-set! mc-enabled? false) (parse-build-flags (cdr xs) out keep)))
-      (true
-       ($begin
-         (displayln! (string-append "Unknown build flag: " (car xs)))
-         (exit! 1)))))
 
   ($define! (gen-main-mod-inits ids)
     ($if (null? ids)
@@ -138,42 +123,87 @@
                       (displayln! (show val))
                       (repl-loop renv senv))))))))))
 
-  ($define! args (cli-args!))
-  ($cond
-    ((null? args)
+  ($define! (add-include-dirs! dirs)
+    ($when (pair? dirs)
+      (ref-set! opus-include-dirs (cons (car dirs) (deref! opus-include-dirs)))
+      (add-include-dirs! (cdr dirs))))
+
+  ($define! opusc-cli
+    (cli-app "opusc" "0.1.0" "Self-hosted AOT compiler & native toolchain for Opus"
+      ()
+      (list
+        (cli-cmd "build" "build <input.op|.opi> [options]"
+          "Compile an Opus source file to a native binary"
+          (list
+            (cli-opt   "-o" "--output"  "<file>" "Output binary path (default: input stem)" false)
+            (cli-multi "-I" "--include" "<dir>"  "Add module search directory (repeatable)")
+            (cli-flag  false "--keep-temps"      "Keep generated intermediate .c file")
+            (cli-flag  false "--no-cache"        "Disable separate module compilation cache")))
+        (cli-cmd-passthrough "run" "run [options] <input.op|.opi> [args...]"
+          "Run an Opus source file natively"
+          (list
+            (cli-multi "-I" "--include" "<dir>"  "Add module search directory (repeatable)")))
+        (cli-cmd "repl" "repl"
+          "Start the interactive native REPL"
+          ())
+        (cli-cmd "help" "help [command]"
+          "Print help for opusc or a specific subcommand"
+          ()))))
+
+  ($define! (start-repl!)
+    ($begin
+      (displayln! "Welcome to Opus (self-hosted native REPL)! Type :quit to exit.")
+      (repl-loop (child (env)) (pe-init-root-env))))
+
+  ($match (cli-dispatch opusc-cli (cli-args!))
+    (('handled code)
+     (exit! code))
+
+    (('err . msg)
      ($begin
-       (displayln! "Welcome to Opus (self-hosted native REPL)! Type :quit to exit.")
-       (repl-loop (child (env)) (pe-init-root-env))))
+       (displayln! (string-append "error: " msg))
+       (exit! 1)))
 
-    ((= (car args) "repl")
-     ($begin
-       (displayln! "Welcome to Opus (self-hosted native REPL)! Type :quit to exit.")
-       (repl-loop (child (env)) (pe-init-root-env))))
+    (('cmd "repl" _ _)
+     (start-repl!))
 
-    (($and (= (car args) "build") (pair? (cdr args)))
-     ($begin
-       (ref-set! mc-enabled? true)
-       ($let* ((in-path (cadr args))
-               (opts (parse-build-flags (cdr (cdr args)) (default-out-path in-path) false))
-               (out-bin (car opts))
-               (keep (cadr opts)))
-         (compile-file! in-path out-bin keep))))
+    (('cmd "build" opts pos)
+     ($if (null? pos)
+          ($begin
+            (displayln! "error: missing input file\n")
+            (displayln! (cli-format-cmd-help opusc-cli "build"))
+            (exit! 1))
+          ($begin
+            (ref-set! mc-enabled? (not (cli-get opts "no-cache")))
+            (add-include-dirs! (cli-get opts "include"))
+            ($let* ((in-path (car pos))
+                    (out-opt (cli-get opts "output"))
+                    (out-bin ($if out-opt out-opt (default-out-path in-path)))
+                    (keep (cli-get opts "keep-temps")))
+              (compile-file! in-path out-bin keep)))))
 
-    (($and (= (car args) "run") (pair? (cdr args)))
-     (run-file! (cadr args) (cdr (cdr args))))
+    (('cmd "run" opts pos)
+     ($if (null? pos)
+          ($begin
+            (displayln! "error: missing input file\n")
+            (displayln! (cli-format-cmd-help opusc-cli "run"))
+            (exit! 1))
+          ($begin
+            (add-include-dirs! (cli-get opts "include"))
+            (run-file! (car pos) (cdr pos)))))
 
-    ((null? (cdr args))
-     (run-file! (car args) ()))
-
-    ((null? (cdr (cdr args)))
-     (compile-file! (car args) (cadr args) true))
-
-    (true
-     ($begin
-       (displayln! "Usage:")
-       (displayln! "  opusc [repl]                                 Start native REPL")
-       (displayln! "  opusc [run] <input.op|.opi> [args...]        Run file natively")
-       (displayln! "  opusc build <input.op|.opi> [-o <out>] [--keep-temps] [--no-cache]")
-       (displayln! "  opusc <input.op|.opi> <output-bin>           Compile directly")
-       (exit! 1)))))
+    (('default args)
+     ($cond
+       ((null? args)
+        (start-repl!))
+       ((null? (cdr args))
+        (run-file! (car args) ()))
+       ((null? (cdr (cdr args)))
+        (compile-file! (car args) (cadr args) true))
+       (true
+        ($begin
+          (displayln! (string-append "error: unexpected arguments (try 'opusc --help')\n"))
+          (displayln! (cli-format-help opusc-cli))
+          (exit! 1))))))
+)
 

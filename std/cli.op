@@ -1,0 +1,313 @@
+;; std/cli.op — Declarative CLI Argument Parser & Auto-Help Generator for Opus
+;;
+;; Pure Opus $module, zero dependencies beyond prelude.
+;; Supports subcommands, short/long flags (-h/--help, -V/--version),
+;; single-value options (-o/--output, --output=val), repeatable options (-I/--include),
+;; `--` separator, passthrough subcommands (stop option parsing at first positional),
+;; and automatically aligned clap-style --help output.
+
+($module
+  ;; ------------------------------------------------------------
+  ;; Internal string helpers
+  ;; ------------------------------------------------------------
+
+  ($define! (chars-prefix? p xs)
+    ($cond
+      ((null? p) true)
+      ((null? xs) false)
+      ((= (car p) (car xs)) (chars-prefix? (cdr p) (cdr xs)))
+      (true false)))
+
+  ($define! (str-starts-with? prefix s)
+    (chars-prefix? (string->chars prefix) (string->chars s)))
+
+  ($define! (repeat-space n acc)
+    ($if (<= n 0)
+         (chars->string acc)
+         (repeat-space (- n 1) (cons #\w acc))))
+
+  ($define! (pad-right s width)
+    ($let ((len (string-length s)))
+      ($if (>= len width)
+           (string-append s "  ")
+           (string-append s (repeat-space (- width len) ())))))
+
+  ($define! (split-eq-go cs acc)
+    ($cond
+      ((null? cs) false)
+      ((= (car cs) #=) (cons (chars->string (reverse acc)) (chars->string (cdr cs))))
+      (true (split-eq-go (cdr cs) (cons (car cs) acc)))))
+
+  ($define! (split-eq s)
+    (split-eq-go (string->chars s) ()))
+
+  ($define! (strip-dashes s)
+    ($let ((cs (string->chars s)))
+      ($cond
+        ((null? cs) s)
+        (($and (= (car cs) #-) ($and (pair? (cdr cs)) (= (cadr cs) #-)))
+         (chars->string (cdr (cdr cs))))
+        ((= (car cs) #-)
+         (chars->string (cdr cs)))
+        (true s))))
+
+  ;; ------------------------------------------------------------
+  ;; Public Spec Constructors
+  ;; ------------------------------------------------------------
+
+  ($pub
+    ($define! (cli-flag short long desc)
+      (list 'flag short long false desc false))
+
+    ($define! (cli-opt short long meta desc default)
+      (list 'opt short long meta desc default))
+
+    ($define! (cli-multi short long meta desc)
+      (list 'multi short long meta desc ()))
+
+    ($define! (cli-cmd name usage desc opts)
+      (list 'cmd name usage desc opts false))
+
+    ($define! (cli-cmd-passthrough name usage desc opts)
+      (list 'cmd name usage desc opts true))
+
+    ($define! (cli-app name version desc global-opts cmds)
+      (list 'app name version desc global-opts cmds)))
+
+  ;; ------------------------------------------------------------
+  ;; Spec Accessors
+  ;; ------------------------------------------------------------
+
+  ($define! (opt-kind o)    (car o))
+  ($define! (opt-short o)   (cadr o))
+  ($define! (opt-long o)    (car (cdr (cdr o))))
+  ($define! (opt-meta o)    (car (cdr (cdr (cdr o)))))
+  ($define! (opt-desc o)    (car (cdr (cdr (cdr (cdr o))))))
+  ($define! (opt-default o) (car (cdr (cdr (cdr (cdr (cdr o)))))))
+
+  ($define! (opt-key o)
+    ($let ((lng (opt-long o)) (sht (opt-short o)))
+      (strip-dashes ($if lng lng sht))))
+
+  ($define! (cmd-name c)        (cadr c))
+  ($define! (cmd-usage c)       (car (cdr (cdr c))))
+  ($define! (cmd-desc c)        (car (cdr (cdr (cdr c)))))
+  ($define! (cmd-opts c)        (car (cdr (cdr (cdr (cdr c))))))
+  ($define! (cmd-passthrough c) (car (cdr (cdr (cdr (cdr (cdr c)))))))
+
+  ($define! (app-name a)        (cadr a))
+  ($define! (app-version a)     (car (cdr (cdr a))))
+  ($define! (app-desc a)        (car (cdr (cdr (cdr a)))))
+  ($define! (app-global-opts a) (car (cdr (cdr (cdr (cdr a))))))
+  ($define! (app-cmds a)        (car (cdr (cdr (cdr (cdr (cdr a)))))))
+
+  ($define! (find-opt opts flag)
+    ($if (null? opts)
+         false
+         ($let ((o (car opts)))
+           ($if ($or ($and (opt-short o) (= (opt-short o) flag))
+                     ($and (opt-long o)  (= (opt-long o) flag)))
+                o
+                (find-opt (cdr opts) flag)))))
+
+  ($define! (find-cmd cmds name)
+    ($if (null? cmds)
+         false
+         ($if (= (cmd-name (car cmds)) name)
+              (car cmds)
+              (find-cmd (cdr cmds) name))))
+
+  ;; ------------------------------------------------------------
+  ;; Help Formatting
+  ;; ------------------------------------------------------------
+
+  ($define! (format-opt-lhs o)
+    ($let* ((sht (opt-short o))
+            (lng (opt-long o))
+            (meta (opt-meta o))
+            (names ($cond
+                     (($and sht lng) (string-append sht ", " lng))
+                     (lng (string-append "    " lng))
+                     (sht sht)
+                     (true ""))))
+      ($if meta
+           (string-append names " " meta)
+           names)))
+
+  ($define! (max-width xs cur)
+    ($if (null? xs)
+         cur
+         ($let ((n (string-length (car xs))))
+           (max-width (cdr xs) ($if (> n cur) n cur)))))
+
+  ($define! (format-opt-lines opts width)
+    ($if (null? opts)
+         ""
+         ($let* ((o (car opts))
+                 (lhs (format-opt-lhs o))
+                 (line (string-append "  " (pad-right lhs width) (opt-desc o) "\n")))
+           (string-append line (format-opt-lines (cdr opts) width)))))
+
+  ($define! (format-cmd-lines cmds width)
+    ($if (null? cmds)
+         ""
+         ($let* ((c (car cmds))
+                 (line (string-append "  " (pad-right (cmd-name c) width) (cmd-desc c) "\n")))
+           (string-append line (format-cmd-lines (cdr cmds) width)))))
+
+  ($define! (builtin-help-opt)
+    (cli-flag "-h" "--help" "Print help information"))
+
+  ($define! (builtin-ver-opt)
+    (cli-flag "-V" "--version" "Print version information"))
+
+  ($pub
+    ($define! (cli-format-help app)
+      ($let* ((cmds (app-cmds app))
+              (all-opts (append (app-global-opts app) (list (builtin-help-opt) (builtin-ver-opt))))
+              (cmd-w (+ (max-width (map cmd-name cmds) 8) 3))
+              (opt-w (+ (max-width (map format-opt-lhs all-opts) 8) 3)))
+        (string-append
+          (app-name app) " " (app-version app) " — " (app-desc app) "\n\n"
+          "Usage:\n"
+          "  " (app-name app) " [command] [options]\n\n"
+          ($if (null? cmds)
+               ""
+               (string-append "Commands:\n" (format-cmd-lines cmds cmd-w) "\n"))
+          "Options:\n"
+          (format-opt-lines all-opts opt-w)
+          "\nRun '" (app-name app) " <command> --help' for more information on a command.")))
+
+    ($define! (cli-format-cmd-help app name)
+      ($let ((c (find-cmd (app-cmds app) name)))
+        ($if (not c)
+             (string-append "Unknown command: " name "\n\n" (cli-format-help app))
+             ($let* ((all-opts (append (cmd-opts c) (list (builtin-help-opt))))
+                     (opt-w (+ (max-width (map format-opt-lhs all-opts) 8) 3)))
+               (string-append
+                 (cmd-desc c) "\n\n"
+                 "Usage:\n"
+                 "  " (app-name app) " " (cmd-usage c) "\n\n"
+                 "Options:\n"
+                 (format-opt-lines all-opts opt-w)))))))
+
+  ;; ------------------------------------------------------------
+  ;; Option Parser
+  ;; ------------------------------------------------------------
+
+  ($define! (seed-defaults! tbl opts)
+    ($when (pair? opts)
+      ($let ((o (car opts)))
+        (dict-set! tbl (opt-key o) (opt-default o))
+        (seed-defaults! tbl (cdr opts)))))
+
+  ($define! (parse-opts-go opts tbl stop-at-pos? args rev-pos)
+    ($if (null? args)
+         (list 'ok tbl (reverse rev-pos))
+         ($let ((a (car args))
+                (rest (cdr args)))
+           ($cond
+             ((= a "--")
+              (list 'ok tbl (append (reverse rev-pos) rest)))
+             (($or (= a "-h") (= a "--help"))
+              (list 'help))
+             ((str-starts-with? "-" a)
+              ($let ((eq-pair (split-eq a)))
+                ($if eq-pair
+                     ($let ((o (find-opt opts (car eq-pair))))
+                       ($if (not o)
+                            (cons 'err (string-append "unknown option '" (car eq-pair) "'"))
+                            ($let ((k (opt-key o)) (kind (opt-kind o)))
+                              ($cond
+                                ((= kind 'opt)
+                                 ($begin
+                                   (dict-set! tbl k (cdr eq-pair))
+                                   (parse-opts-go opts tbl stop-at-pos? rest rev-pos)))
+                                ((= kind 'multi)
+                                 ($begin
+                                   (dict-set! tbl k (cons (cdr eq-pair) (dict-get! tbl k)))
+                                   (parse-opts-go opts tbl stop-at-pos? rest rev-pos)))
+                                (true
+                                 (cons 'err (string-append "flag '" (car eq-pair) "' does not take a value")))))))
+                     ($let ((o (find-opt opts a)))
+                       ($if (not o)
+                            (cons 'err (string-append "unknown option '" a "'"))
+                            ($let ((k (opt-key o)) (kind (opt-kind o)))
+                              ($cond
+                                ((= kind 'flag)
+                                 ($begin
+                                   (dict-set! tbl k true)
+                                   (parse-opts-go opts tbl stop-at-pos? rest rev-pos)))
+                                (($or (= kind 'opt) (= kind 'multi))
+                                 ($if (null? rest)
+                                      (cons 'err (string-append "option '" a "' requires a value"))
+                                      ($begin
+                                        ($if (= kind 'opt)
+                                             (dict-set! tbl k (car rest))
+                                             (dict-set! tbl k (cons (car rest) (dict-get! tbl k))))
+                                        (parse-opts-go opts tbl stop-at-pos? (cdr rest) rev-pos))))
+                                (true
+                                 (cons 'err (string-append "invalid option spec for '" a "'"))))))))))
+             (stop-at-pos?
+              (list 'ok tbl (append (reverse (cons a rev-pos)) rest)))
+             (true
+              (parse-opts-go opts tbl stop-at-pos? rest (cons a rev-pos)))))))
+
+  ($define! (finalize-multi! tbl opts)
+    ($when (pair? opts)
+      ($let ((o (car opts)))
+        ($when (= (opt-kind o) 'multi)
+          (dict-set! tbl (opt-key o) (reverse (dict-get! tbl (opt-key o)))))
+        (finalize-multi! tbl (cdr opts)))))
+
+  ($pub
+    ($define! (cli-parse-opts opts stop-at-pos? args)
+      ($let ((tbl (dict!)))
+        (seed-defaults! tbl opts)
+        ($let ((res (parse-opts-go opts tbl stop-at-pos? args ())))
+          ($if (= (car res) 'ok)
+               ($begin
+                 (finalize-multi! tbl opts)
+                 res)
+               res))))
+
+    ($define! (cli-get tbl key)
+      ($if (dict-has?! tbl key)
+           (dict-get! tbl key)
+           false))
+
+    ($define! (cli-dispatch app args)
+      ($cond
+        ((null? args)
+         (list 'default ()))
+        (($or (= (car args) "-h") (= (car args) "--help"))
+         ($begin
+           (displayln! (cli-format-help app))
+           (list 'handled 0)))
+        (($or (= (car args) "-V") (= (car args) "--version"))
+         ($begin
+           (displayln! (string-append (app-name app) " " (app-version app)))
+           (list 'handled 0)))
+        ((= (car args) "help")
+         ($begin
+           ($if (null? (cdr args))
+                (displayln! (cli-format-help app))
+                (displayln! (cli-format-cmd-help app (cadr args))))
+           (list 'handled 0)))
+        (true
+         ($let ((c (find-cmd (app-cmds app) (car args))))
+           ($if (not c)
+                ($if (str-starts-with? "-" (car args))
+                     (cons 'err (string-append "unknown option '" (car args) "' (try '" (app-name app) " --help')"))
+                     (list 'default args))
+                ($let ((res (cli-parse-opts (cmd-opts c) (cmd-passthrough c) (cdr args))))
+                  ($match res
+                    (('help)
+                     ($begin
+                       (displayln! (cli-format-cmd-help app (cmd-name c)))
+                       (list 'handled 0)))
+                    (('err . msg)
+                     (cons 'err (string-append msg " (try '" (app-name app) " " (cmd-name c) " --help')")))
+                    (('ok tbl pos)
+                     (list 'cmd (cmd-name c) tbl pos))))))))))
+)
