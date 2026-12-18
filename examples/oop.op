@@ -14,8 +14,12 @@
                     (cls (child ($if sup sup env))))
               (cls (@ $define! 'super sup))
               (cls (@ $define! '__id__ (ref! ())))
-              ($unless sup
-                (cls '($define! init ($lambda (_ . _) ()))))
+              ($if sup
+                   (cls (@ $define! '$super
+                           ($vau (self method . args) cenv
+                                 ($let ((s (cenv self)))
+                                   (cenv (cons (sup method) (cons (@ $quote s) args)))))))
+                   (cls '($define! init ($lambda (_ . _) ()))))
               (cls (cons $begin body))
               cls)))
 
@@ -33,12 +37,6 @@
       ($vau (obj method . args) env
             ($let ((o (env obj)))
               (env (cons (o method) (cons (@ $quote o) args))))))
-
-    ($define! $super
-      ($vau (self method . args) env
-            ($let ((s (env self))
-                   (sup (env 'super)))
-              (env (cons (sup method) (cons (@ $quote s) args))))))
 
     ($define! (is-a? obj cls)
       ($let ((target (cls '__id__)))

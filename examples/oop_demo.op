@@ -3,7 +3,7 @@
 ;; polymorphic self dispatch, multi-level $super, is-a?, and runtime monkey-patching.
 
 ($begin
-  ($import examples/oop.op ($def-attr! $set-attr! $class new! $-> $super is-a?))
+  ($import examples/oop.op ($def-attr! $set-attr! $class new! $-> is-a?))
 
   ;; Base class: Animal
   ($define! Animal
