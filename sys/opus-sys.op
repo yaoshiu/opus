@@ -1,4 +1,4 @@
-;; sys/opussys.op - Opus-Sys Compiler Driver (Milestone 1)
+;; sys/opus-sys.op - Opus-Sys Compiler Driver
 ;; Compiles Opus-Sys (.op / .opi) -> standalone zero-GC, zero-Val pure C11 -> native binary
 
 ($begin
@@ -19,8 +19,41 @@
        (chars->string (reverse (cdr (cdr (cdr (reverse (string->chars in-path))))))))
       (true (string-append in-path ".out"))))
 
+  ;; Reader sugar: {f T1 T2} -> ($inst f T1 T2), respecting strings, chars, and ; comments
+  ($define! (desugar-braces src)
+    ($loop go ((cs (string->chars src)) (in-str false) (esc false) (in-cmt false) (acc ()))
+      ($if (null? cs)
+           (chars->string (reverse acc))
+           ($let* ((c (car cs))
+                   (rest (cdr cs))
+                   (code (char->int c)))
+             ($cond
+               (in-cmt
+                (go rest false false (!= code 10) (cons c acc)))
+               (in-str
+                ($cond
+                  (esc (go rest true false false (cons c acc)))
+                  ((= code 92) (go rest true true false (cons c acc)))
+                  ((= code 34) (go rest false false false (cons c acc)))
+                  (true (go rest true false false (cons c acc)))))
+               ((= code 59)  ;; ';'
+                (go rest false false true (cons c acc)))
+               ((= code 34)  ;; '"'
+                (go rest true false false (cons c acc)))
+               ((= code 35)  ;; '#' char literal: copy '#' and next char verbatim
+                ($if (pair? rest)
+                     (go (cdr rest) false false false (cons (car rest) (cons c acc)))
+                     (go rest false false false (cons c acc))))
+               ((= code 123) ;; '{' -> "($inst "
+                (go rest false false false
+                    (cons (int->char 32) (cons #t (cons #s (cons #n (cons #i (cons #$ (cons (int->char 40) acc)))))))))
+               ((= code 125) ;; '}' -> ")"
+                (go rest false false false (cons (int->char 41) acc)))
+               (true
+                (go rest false false false (cons c acc))))))))
+
   ($define! (parse-sys-forms in-path)
-    ($let* ((raw-src (fs/read in-path))
+    ($let* ((raw-src (desugar-braces (fs/read in-path)))
             (src (maybe-indent in-path raw-src))
             (wrapped (string-append "($begin\n" src "\n)"))
             (ast (parse-file in-path wrapped)))
@@ -57,7 +90,7 @@
        (os/exit! 1))))
 
   ($define! app
-    (cli-app "opussys" "0.1.0-m1" "Opus-Sys Zero-GC Systems Compiler (Milestone 1)"
+    (cli-app "opus-sys" "0.1.0" "Opus-Sys Zero-GC Systems Compiler"
       ()
       (list
         (cli-cmd "build" "build <input.op|.opi> [options]"

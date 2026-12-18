@@ -1,58 +1,69 @@
-# Opus-Sys Language Design (v0)
+# Opus-Sys Language Design (v1)
 
-> A zero-GC, C-ABI flat-memory systems language powered by `$vau` + compile-time partial evaluation (`peval`), affine ownership with second-class borrows, parameterized-module generics + traits, and zero-cost algebraic effects.
+> A zero-GC, C-ABI flat-memory systems language powered by comptime `$vau` + partial evaluation (`peval`), affine ownership with `Independent`-guarded second-class borrows, unified `$sig` (traits + zero-cost algebraic effects), first-class `Module` static environments, and single-identity `$forall` generics with Blanket `$impl!`.
 
 ---
 
 ## 1. Core Philosophy: Two Type Universes
 
-Opus-Sys cleanly separates **compile-time metaprogramming** from **runtime native execution**:
+Opus-Sys cleanly separates **compile-time metaprogramming** from **runtime native execution**, with `Type : Type` as the compile-time fixed point:
 
 ### 1.1 Runtime Sized Types (enter generated C11 / machine code)
 Every runtime type has a statically known `(size, align)`:
-- **Scalars**: `void` (0B), `never` (0B, diverging), `bool` (1B), `i8`/`u8`, `i16`/`u16`, `i32`/`u32`, `i64`/`u64`, `isize`/`usize`, `f32`, `f64`
-- **Pointers & Slices**: `(* T)` (8B raw pointer, low-level/FFI), `([] T)` (16B fat slice `{ ptr, len }`), `Str` (UTF-8 `([] u8)`)
+- **Scalars**: `void` (0B), `never` (0B, diverging), `bool` (1B), `i8`/`u8`, `i16`/`u16`, `i32`/`u32`, `i64`/`u64`, `isize`/`usize`, `f32`, `f64`, `str` (C string literal / slice)
+- **Pointers & Owned Heap**: `(* T)` (8B raw pointer, low-level/FFI), `(Box T)` (8B uniquely owned heap pointer with auto-`drop`)
+- **Second-Class Borrows**: `(Ref T)` (8B shared borrow), `(Mut T)` (8B exclusive mutable borrow) — do **not** implement `Independent`
 - **Aggregates**:
-  - `($struct (field Type) ...)` — C-ABI flat inline layout; nested structs are embedded inline with **zero pointer chasing**
+  - `($struct ($: field Type) ...)` — C-ABI flat inline layout; nested structs are embedded inline with **zero pointer chasing**
   - `($enum (Tag Type ...) ...)` — tagged union (`size = tag + max(variants)`)
   - `(array T N)` — fixed-length inline array (`N * sizeof(T)`)
 - **Function Pointers**: `(fn (T1 T2 ...) R)` and `(fn (T1 T2 ...) R (eff E1 E2 ...))`
-- **Dynamic Trait Objects**: `(Box (dyn Trait))` / `(ref (dyn Trait))` — 16B fat pointer `{ data_ptr, vtable_ptr }`
+- **Dynamic Trait Objects**: `(Box (dyn Sig))` — 16B fat pointer `{ data_ptr, vtable_ptr }`
 
 ### 1.2 Comptime-Only Types (live strictly in `peval`, zero runtime representation)
-- `Type` — first-class type descriptors (with cached `origin` identity)
-- `Sym`, `AST` — unevaluated syntax / code-as-data
-- `Env` — lexical & `$module` environments (completely erased at compile time)
-- `Operative` (`$vau`) — compile-time macros / operatives
-- `ComptimeInt`, `ComptimeFloat`, `ComptimeStr` — arbitrary-precision compile-time constants (narrowed safely into concrete runtime types via bidirectional `check`)
+- `Type` — first-class type descriptors (`Type : Type`, recording structural `origin` metadata for injective type inference)
+- `Sig` — first-class abstract signature values (`$sig`), unifying traits and algebraic effects
+- `Module` — first-class static environment values (`$module`), completely erased at compile time
+- `Sym`, `AST`, `Env` — unevaluated syntax and compile-time lexical environments
+- `vau` — first-class operative type (matching `$vau`), with S-expr shape notation for syntactic parameters (e.g. `$: $: (vau (Sym Type) void)`). Applicative type constructors (`Box`, `Ref`, `Mut`, `fn`, `vau`) are compile-time `fn`s that evaluate their `Type` arguments.
+- `ComptimeInt`, `ComptimeFloat`, `ComptimeStr` — compile-time literals narrowed safely into concrete runtime types via bidirectional `check`
 
 ### 1.3 Phase Isolation Rule
-No Comptime-Only value may escape into runtime memory, runtime structs, or runtime function return values. Violations are compile-time errors.
+No Comptime-Only value (`Type`, `Sig`, `Module`, `vau`, `Sym`, etc.) may escape into runtime memory, runtime structs, or runtime function return values. Violations fail at compile time with `PhaseError`.
 
 ---
 
-## 2. Pure Prefix Lisp Syntax (`.op` & `.opi`)
+## 2. Pure Prefix Syntax & Orthogonal `$def!` Binding (`.op` & `.opi`)
 
 Zero infix operators (`:` / `->`), zero `<T>` angle brackets, 100% pure prefix S-expressions + `.opi` indentation syntax.
 
-### 2.1 Standalone Type Signatures (`$:`) & Definitions (`$def!`)
-- `$:` is a built-in compile-time operative of type `(op (Sym Type) ())`:
+### 2.1 Orthogonal `$def!` + Standalone Signatures (`$:`)
+- **Every named entity** (`$struct`, `$enum`, `$sig`, `$module`, `$vau`, runtime functions, globals, and type/sig aliases) is bound via `$def!`.
+- `$:` is a built-in compile-time operative of type `(vau (Sym Type) void)`:
   - Registers the expected type of `sym` in the current compile-time type environment.
   - Emits no runtime value or C code.
-  - Duplicate conflicting `$:` in the same scope or dangling `$:` without `$def!` (unless `extern`) is a compile-time error.
+  - Duplicate conflicting `$:` in the same scope or dangling `$:` without `$def!` is a compile-time error.
+
+### 2.2 Environment-Evaluated Constructors & Comptime `$vau`
+`$struct`, `$sig`, and `$module` all open a fresh compile-time environment where `$:` / `$def!` declarations are evaluated, and **comptime `$vau` operatives** can expand and splice declarations (`$begin`) seamlessly in any of them:
 
 ```lisp
 ;; .opi indentation syntax
+$def! def-xy
+  $vau (T) _
+    $begin
+      $: x T
+      $: y T
+
 $def! Point
   $struct
-    x f64
-    y f64
+    def-xy f64
 
 $: add (fn (i64 i64) i64)
 $def! (add x y)
   + x y
 
-$: distance (fn ((ref Point) (ref Point)) f64)
+$: distance (fn ((Ref Point) (Ref Point)) f64)
 $def! (distance a b)
   $let ((dx (- (. a x) (. b x)))
         (dy (- (. a y) (. b y))))
@@ -63,12 +74,12 @@ $def! (distance a b)
 
 ## 3. Bidirectional Local Type Checking (`infer` / `check`)
 
-No global Hindley-Milner constraint graphs; function signatures act as error firewalls so every type error is pinpointed to the exact line.
+No global Hindley-Milner constraint graphs; function signatures act as error firewalls so every type error is pinpointed to the exact site.
 
 - **`infer(env, expr) -> Type`** (bottom-up):
   - Variables: look up in `env`.
   - Calls `(f a b)`: `infer(f)` → `(fn (T1 T2) R)`, then `check(a, T1)`, `check(b, T2)`, return `R`.
-  - Field access `(. p x)`: `infer(p)` → look up field `x` in struct layout.
+  - Field access `(. p x)`: `infer(p)` (auto-deref through `Ref`/`Mut`/`Box`) → look up field `x` in struct layout.
   - `$let` without `$:`: `infer(rhs)` and bind local variable.
   - Unannotated literals: `ComptimeInt` / `ComptimeFloat` (default to `i64` / `f64` when forced to runtime without narrowing).
 - **`check(env, expr, expected) -> ()`** (top-down):
@@ -80,72 +91,112 @@ No global Hindley-Milner constraint graphs; function signatures act as error fir
 
 ---
 
-## 4. Memory Management: Affine Ownership + Second-Class Borrows
+## 4. Memory Management: Affine Ownership, `Independent` & Disambiguated Borrows
 
 Zero GC, 100% static memory safety, **zero `'a` lifetime annotations or Polonius solver**.
 
 1. **Affine Ownership (Move + Auto-Drop)**:
-   - Every non-`Copy` value has a single owner. Passing by value moves it (marking the source `moved`; subsequent use is a compile-time `use-after-move` error).
+   - Every non-`Copy` value (`Box`, owning `$struct`/`$enum`) has a single owner. Passing by value moves it (marking the source `moved`; subsequent use is a compile-time `use-after-move` error).
    - Scope exit automatically emits `drop` for all still-`owned` non-`Copy` bindings.
    - Branch join (`$if`): clone ownership state per branch; if one branch moves `x` and the other doesn't, insert `(drop x)` at the end of the non-moving branch and mark `x` `moved` after the `$if`.
    - Loops (`$loop`): forbid moving variables owned outside the loop.
-2. **Second-Class Borrows (`ref T` / `mut T`)**:
-   - Borrows may ONLY appear as function parameters—never stored in structs, never returned from functions.
+2. **Disambiguated Second-Class Borrows & `Independent`**:
+   - Borrow **types** are capitalized `(Ref T)` / `(Mut T)`; borrow **operators** are lowercase `(ref x)` / `(mut x)`.
+   - The built-in marker trait `Independent` is implemented by all owned/value types and **not** implemented by `(Ref T)` or `(Mut T)`.
+   - Struct fields, enum payloads, `Box`/`array` elements, `$def!` value bindings, and function return types require `Independent` — structurally forbidding dangling borrows without lifetime parameters.
    - At each call site, enforce **Aliasing XOR Mutability**: multiple `(ref x)` allowed, or at most one exclusive `(mut x)` with no overlapping `ref`/`mut` of the same root variable.
-   - Borrows end automatically when the callee returns → no lifetime inference needed.
-3. **Scoped Element Access & Iteration**:
-   - Accessing elements by reference uses CPS callbacks flattened by `$vau` (`$with-ref`), inlined to zero-overhead pointer access.
-   - Parallel iteration (`zip`) uses value-type cursors + `with-next (ref container) (mut cursor) ($lambda (elem) ...)`.
+3. **Scoped Element Access**:
+   - Accessing container elements by reference uses CPS callbacks flattened by `$with-ref` / `$with-mut`, lowered to zero-overhead direct pointer access.
 
 ---
 
-## 5. Generics, Parameterized Modules, Traits & Dynamic Dispatch
+## 5. Generics (`$forall` & First-Class `Module`), Unified `$sig`, and `dyn`
 
-1. **Generics via Parameterized Modules (ML Functors)**:
-   - A generic container is simply a compile-time function taking `Type` (or another `$module`) and returning a `$module`:
-     ```lisp
-     $def! (MakeVec T)
-       $module
-         $pub
-           $def! Vec ($struct (ptr (* T)) (len usize) (cap usize))
-           $: new   (fn () Vec)
-           $: push! (fn ((mut Vec) T) void)
-           $: len   (fn ((ref Vec)) usize)
-     ```
-   - Instantiated at compile time (`$def! iv (MakeVec i64)`), completely erased by `peval` into monomorphic C11 code.
-2. **Traits (`$trait` & `$impl`)**:
-   - `($trait Display ($: display (fn ((ref Self)) void)))` registers a trait descriptor with method signatures and an `impls: Dict<Type, Impl>` table.
-   - `($impl Display Point ($def! (display self) ...))` substitutes `Self -> Point`, verifies every method signature & completeness, rejects duplicate `(Trait, Type)` impls, and registers the implementation on `Display`.
-   - Inside parameterized modules (e.g. `(MakeVec T)`), `$impl` automatically registers an implementation for each instantiated type.
-3. **Static Dispatch**:
-   - Calling `(Display/display (ref p))` with known `p : Point` resolves `Display.impls[Point]['display]` in `peval` → **zero-overhead direct C call**.
-4. **Dynamic Dispatch (`(Box (dyn Display))` / `(ref (dyn Display))`)**:
-   - Coercing `(Box Point)` to `(Box (dyn Display))` verifies `Point` implements `Display` and `Display` is **object-safe** (`Self` only in receiver position), generates & caches a static `const` vtable (methods + `drop`), and packs a 16B `{ data, vtable }` fat pointer.
+### 5.1 Single-Identity `$forall` Quantified Scope, `{f T...}` & Blanket `$impl!`
+- `($forall ((T Display) ...) decls...)` opens a **quantified declaration scope** with implicit type parameters. Outside the block, every exported binding carries a Comptime-Only **`(forall ...)`** type (e.g. `Stack : (forall (T) Type)`, `push! : (forall (T) (fn ((Mut {Stack T}) T) void))`):
+  - **Three-way application symmetry**:
+    - **`fn`** `(fn (A B) R)` → explicit application **`(f a b)`**
+    - **`vau`** `(vau (S1 S2) R)` → comptime operative **`(op s1 s2)`**
+    - **`forall`** `(forall ((T Sig) ...) R)` → implicit parameter inferred at `(f a b)`, or explicitly instantiated via **`{f T1 T2}`** (reader sugar for `($inst f T1 T2)`, supporting `_` wildcards like `({pair-fst _ f64} (ref pr))` and 0-arg calls like `({stack-cap i64})`)
+  ```lisp
+  $forall (T)
+    $: Stack Type
+    $def! Stack
+      $struct
+        $: data (array T 8)
+        $: len  usize
+
+    $: stack-push! (fn ((Mut Stack) T) void)
+    $def! (stack-push! s x) ...
+
+  ;; Outside $forall: Stack has global type (forall (T) Type) -> {Stack i64}
+  ;; Blanket / conditional $impl!
+  $forall ((T Display))
+    $impl! Pretty T
+      $def! (pretty self)
+        Display/show self
+  ```
+- **Injective 1-Step Structural Inference**: Both explicit type functions (`$def! (Pair A B) ($struct ...)`) and `$forall`-scoped types (`{Stack T}`) record their `(ctor args...)` origin (`type-origins`). At a call site, Opus-Sys structurally matches `(Ref (Pair i64 Point))` or `(Mut {Stack i64})`, infers type arguments (respecting any explicit `{f T _}` bindings), verifies `$sig` bounds (recursively resolving Blanket `$impl!`s), and monomorphizes on demand.
+
+### 5.2 First-Class `Module` Static Environments (ML Functors)
+- A parameterized module is a compile-time function returning a `$module` value:
+  ```lisp
+  $def! (MakeStack T)
+    $module
+      $pub
+        $def! Stack ($struct ($: data (array T 8)) ($: len usize))
+        $: new   (fn () Stack)
+        $: push! (fn ((Mut Stack) T) void)
+        $: len   (fn ((Ref Stack)) usize)
+
+  $def! is (MakeStack i64)
+  ```
+- **Chained Path Sugar**: `a/b/c` desugars directly to `((a b) c)` (e.g. `(is/push! (mut s) 42)`).
+- **Selective Import**: `($import is (Stack new push!))` binds selected public exports into the current scope.
+
+### 5.3 Unified `$sig` + `$impl!` & Dynamic Dispatch
+- **`$sig`** defines a first-class abstract signature value bound with `$def!`:
+  ```lisp
+  $def! Display
+    $sig
+      $: show (fn ((Ref Self)) void)
+  ```
+- **`$impl!`** registers an implementation of a `$sig` for a concrete type (or a Blanket impl inside `$forall`):
+  ```lisp
+  $impl! Display Point
+    $def! (show self) ...
+  ```
+- **Static Dispatch**: Calling `(Display/show (ref p))` with known `p : Point` resolves directly in `peval` → **zero-overhead direct C call**.
+- **Dynamic Dispatch (`(Box (dyn Display))`)**: Coercing `(Box Point)` to `(Box (dyn Display))` verifies `Point` implements `Display` and `Display` is **object-safe** (`Self` only in receiver position), generates & caches a static `const` vtable (methods + `drop`), and packs a 16B `{ data, vtable }` fat pointer.
 
 ---
 
-## 6. Zero-Cost Algebraic Effects
+## 6. Zero-Cost Two-Tier Algebraic Effects
 
-Restricted to **two zero-cost tiers** (no multi-shot `call/cc`, which preserves affine unique ownership & `drop` soundness):
+`$sig` also serves as the **algebraic effect** interface (a `$sig` that does not mention `Self` can be used in `(eff ...)` and lazily materializes its effect descriptor). Restricted to **two zero-cost tiers** (no multi-shot `call/cc`, preserving affine ownership & `drop` soundness):
 
-1. **Aborting Effects (`never` return, e.g. `Err`) → `Result` + Auto-Drop**:
-   - `($effect Err ($: fail (fn (i32) never)))`
+1. **Tier 1 — Aborting Effects (`never` return, e.g. `Err`) → `Result` + Scope-Aware RAII `drop`**:
+   - `$def! Err ($sig ($: fail (fn (i32) never)))`
    - Functions declaring `(eff Err)` lower their C return type to `Result<R, E>`.
-   - `($perform! Err/fail code)` drops all live local owned bindings and returns `Err(code)`.
-   - `($handle body ((Err/fail code) ...))` lowers to `if (res.is_err)` / `goto` dispatch.
-2. **Tail-Resumable Effects (e.g. `Alloc`, `Log`, DI) → Evidence Passing**:
-   - `($effect Log ($: info (fn ((ref Str)) void)))`
-   - Lowered to an implicit handler context parameter (function pointer + state pointer); statically visible `$handle` blocks are inlined by `peval` to **zero-overhead direct calls**.
-   - Memory allocation (`Alloc`) is itself a tail-resumable effect (defaulting to system `malloc`/`free`, swappable to an Arena via `$handle`).
+   - `($perform! Err/fail code)` drops all live local owned bindings in scope and returns `Err(code)`.
+   - `($handle body (Err/fail code) ...)` lowers to branch/tag dispatch with zero heap allocation.
+2. **Tier 2 — Tail-Resumable Effects (e.g. `Log`, `Alloc`, DI) → Evidence Passing**:
+   - `$def! Log ($sig ($: info (fn (i64) void)))`
+   - Lowered to an implicit stack-allocated handler context parameter (function pointer + state pointer); nested `$handle` forwards cleanly to outer handlers via stack ctx chaining.
 3. **Local Effect Context Checking**:
-   - Every scope tracks `eff-ctx`. Calling a function with `(eff E)` is ONLY allowed if `E ∈ eff-ctx` (either the enclosing function declares `(eff E)` or an enclosing `$handle` handles `E`). Missing handlers fail immediately at the call site.
-   - Nested `$handle` for the same effect shadows the outer handler inside its body; the handler clause itself runs in the outer context (enabling decorator/wrapping chains).
+   - Every scope tracks `eff-ctx`. Calling a function with `(eff E)` is ONLY allowed if `E ∈ eff-ctx` (either the enclosing function declares `(eff E)` or an enclosing `$handle` handles `E`). Missing handlers fail immediately at the call site with `EffectError`.
 
 ---
 
-## 7. Prototype Roadmap (`sys/`)
+## 7. Prototype Status (`sys/`)
 
-- **Milestone 1 (Core Compiler)**: Parser (reuse `.op`/`.opi`), two-universe `peval`, `$:` + `$def!`, scalar types + flat `$struct`/`$enum`, bidirectional `infer`/`check`, pure zero-GC C11 codegen.
-- **Milestone 2 (Ownership & Borrows)**: Affine move tracking, auto-`drop`, `ref`/`mut` exclusivity check, `$if`/`$loop` state join, CPS `$with-ref`.
-- **Milestone 3 (Modules, Traits & `dyn`)**: Parameterized `$module` monomorphization, `$trait`/`$impl` static dispatch, object-safe `(Box (dyn Trait))` fat pointers.
-- **Milestone 4 (Zero-Cost Effects)**: Local `eff-ctx` checking, aborting effects → `Result` + auto-`drop`, tail-resumable effects → Evidence Passing (including `Alloc` Arena).
+Compiler driver: [`sys/opus-sys.op`](../sys/opus-sys.op) (`opus-sys 0.1.0`), type system [`sys/types.op`](../sys/types.op), checker/monomorphizer [`sys/check.op`](../sys/check.op), C11 codegen [`sys/codegen.op`](../sys/codegen.op). All demos compile with `cc -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter` with **0 warnings** and **zero GC** (`libc.so.6` only):
+
+| Milestone | Scope | Verification Demo |
+|---|---|---|
+| **M1 — Core Compiler** | Two-universe `peval`, `$:` + `$def!`, scalars, flat `$struct`/`$enum`, bidirectional `infer`/`check`, zero-GC C11 codegen | [`sys/examples/m1_demo.opi`](../sys/examples/m1_demo.opi) |
+| **M2 — Ownership & Borrows** | Affine move tracking, auto-`drop`, `(Ref T)`/`(Mut T)` vs `(ref x)`/`(mut x)`, `Independent` checks, `$if`/`$loop` join, `$with-ref` | [`sys/examples/m2_demo.opi`](../sys/examples/m2_demo.opi) |
+| **M3 — Modules, `$sig` & `dyn`** | First-class `Module` static env + `a/b/c` sugar + `$import`, `$sig`/`$impl!` static dispatch, 16B `(Box (dyn Sig))` fat pointers | [`sys/examples/m3_demo.opi`](../sys/examples/m3_demo.opi) |
+| **M4 — Zero-Cost Effects** | Local `eff-ctx`, unified `$sig` effects, Tier 1 aborting `Result` + RAII `drop`, Tier 2 tail-resumable Evidence Passing + nested forwarding | [`sys/examples/m4_demo.opi`](../sys/examples/m4_demo.opi) |
+| **M5 — Comptime `$vau`** | First-class comptime `$vau` operatives, `$begin` splicing inside `$struct`/`$sig`/`$module`/expressions, `PhaseError` isolation | [`sys/examples/m5_vau_demo.opi`](../sys/examples/m5_vau_demo.opi) |
+| **M6 — `$forall` Generics** | Single-identity `$forall` scope, injective 1-step structural inference, on-demand monomorphization, recursive Blanket/conditional `$impl!` | [`sys/examples/m6_generic_demo.opi`](../sys/examples/m6_generic_demo.opi) |

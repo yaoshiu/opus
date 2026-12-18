@@ -44,31 +44,37 @@ $def! (Pair A B)
     $: fst A
     $: snd B
 
-$def! (Stack T)
-  $struct
-    $: data (array T 8)
-    $: len  usize
-
-;; 1. Unconstrained generic function: pair-fst
+;; 1. Unconstrained generic function: pair-fst (supports both implicit inference and {pair-fst _ f64})
 $forall (A B)
   $: pair-fst (fn ((Ref (Pair A B))) A)
   $def! (pair-fst p)
     . p fst
 
-;; 2. $forall block grouping Stack's functions (T declared ONCE!)
+;; 2. $forall (T) grouping Stack ($: Stack Type) + all Stack functions (ZERO (Stack T) repetition!)
 $forall (T)
-  $: stack-new (fn (T) (Stack T))
-  $def! (stack-new zero)
-    (Stack T) (array-fill T 8 zero) 0
+  $: Stack Type
+  $def! Stack
+    $struct
+      $: data (array T 8)
+      $: len  usize
 
-  $: stack-push! (fn ((Mut (Stack T)) T) void)
+  $: stack-new (fn (T) Stack)
+  $def! (stack-new zero)
+    Stack (array-fill T 8 zero) 0
+
+  $: stack-push! (fn ((Mut Stack) T) void)
   $def! (stack-push! s x)
     array-set! (. s data) (. s len) x
     set! (. s len) (+ (. s len) 1)
 
-  $: stack-len (fn ((Ref (Stack T))) usize)
+  $: stack-len (fn ((Ref Stack)) usize)
   $def! (stack-len s)
     . s len
+
+  ;; 0-arg generic function: must be instantiated explicitly with {stack-cap i64}
+  $: stack-cap (fn () usize)
+  $def! (stack-cap)
+    : 8 usize
 
 ;; 3. $sig-bounded generic function + effectful generic function
 $forall ((T Display))
@@ -105,19 +111,21 @@ $: main (fn () i32)
 $def! (main)
   print-str! "=== Opus-Sys M6: $forall Generics & Blanket $impl! ==="
 
-  ;; A. Inferred pair-fst on (Pair i64 f64)
+  ;; A. Inferred pair-fst + partial explicit {pair-fst _ f64}
   $let ((pr ((Pair i64 f64) 42 3.14)))
-    print-str! "pair-fst (expect 42):"
+    print-str! "pair-fst (expect 42, 42):"
     print-i64! (pair-fst (ref pr))
+    print-i64! ({pair-fst _ f64} (ref pr))
 
-  ;; B. Grouped $forall (T) Stack functions for both i64 and f64 (ZERO module instantiation!)
-  $let ((s1 (stack-new 0)) (s2 (stack-new 0.0)))
+  ;; B. Grouped $forall (T) Stack ($: Stack Type) + explicit {Stack i64} & {stack-cap i64}
+  $let ((s1 (: (stack-new 0) {Stack i64})) (s2 (stack-new 0.0)))
     stack-push! (mut s1) 10
     stack-push! (mut s1) 20
     stack-push! (mut s2) 3.14
-    print-str! "stack lengths (expect 2, 1):"
+    print-str! "stack lengths & cap (expect 2, 1, 8):"
     print-usize! (stack-len (ref s1))
     print-usize! (stack-len (ref s2))
+    print-usize! ({stack-cap i64})
 
   ;; C. $sig-bounded print-twice + Blanket Pretty + Conditional (Pair Point Circle)
   $let ((pt (Point 1.0 2.0)) (cc (Circle 5.0)))
