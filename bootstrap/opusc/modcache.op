@@ -188,6 +188,7 @@
                               ($if ($and (= chash src-hash) (= cid mod-id))
                                    ($if (mc-deps-fresh? deps)
                                         ($begin
+                                          (displayln! (string-append "  [mod] cached " path))
                                           (mc-append-unique! mc-link-objs obj-path)
                                           (mc-append-unique! mc-mod-inits mod-id)
                                           (mc-record-dep! path src-hash)

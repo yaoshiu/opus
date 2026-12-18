@@ -51,6 +51,7 @@
       (ref-set! ext-decls-map (dict!))
       (ref-set! ext-decls ())
       (collect-redefined! ast0)
+      (displayln! (string-append "  [peval] " in-path))
       ($let ((ast (lambda-lift-program (peval-program ast0))))
         (ref-set! redefined-syms ())
         (ref-set! const-counter 0)
@@ -59,6 +60,7 @@
         (ref-set! const-inits ())
         (collect-redefined! ast)
         (pre-register-direct-fns! ast)
+        (displayln! (string-append "  [codegen] " in-path))
         ($let* ((main-expr-c (gen-expr-ctx ast true))
                 (_ (for-each! ensure-ext-mod! (deref! mc-mod-inits)))
                 (mod-inits-c (gen-main-mod-inits (deref! mc-mod-inits)))
@@ -88,6 +90,7 @@
                     "  return 0;\n"
                     "}\n")))
           (write-file! out-c c-code)
+          (displayln! (string-append "  [cc] linking " out-bin))
           ($let ((rc (car (exec! (string-append (mc-cc) " -O2 -pthread -DOPUS_USE_GC " (mc-cflags) " -I" (mc-rt-dir) " " out-c objs-str " -o " out-bin " " (mc-ldflags) " " (mc-uv-lib) " -lgc -lgmp -lffi -ldl -lm")))))
             ($unless keep-temps (remove-file! out-c))
             ($if (!= rc 0)

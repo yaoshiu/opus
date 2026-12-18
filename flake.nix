@@ -62,9 +62,13 @@
 
             buildPhase = ''
               runHook preBuild
+              echo "==> [1/3] Precompiling Opus C11 runtime (opus_rt.c -> opus_rt.o)..."
               clang -O2 -pthread -DOPUS_USE_GC -Ibootstrap -c bootstrap/opus_rt.c -o opus_rt.o
+              echo "==> [2/3] Bootstrapping Stage 1 opusc via Haskell Stage 0..."
               opus bootstrap/opusc.op bootstrap/opusc.op stage1
+              echo "==> [3/3] Self-compiling Stage 2 native opusc..."
               OPUS_RT_OBJ="$PWD/opus_rt.o" OPUS_CACHE_DIR="$TMPDIR/opus-cache" ./stage1 build bootstrap/opusc.op -o opusc
+              echo "==> Done! Native opusc is ready."
               runHook postBuild
             '';
 
