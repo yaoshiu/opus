@@ -361,54 +361,6 @@
     (pmap func lst)
     ())
 
-  ;; Prototype-based OOP built purely on first-class environments
-
-  ($define! $def-attr!
-    ($vau (obj name val) env
-          ((env obj) (@ $define! name (@ $quote (env val))))))
-
-  ($define! $set-attr! $def-attr!)
-
-  ($define! $class
-    ($vau (parent . body) env
-          ($let* ((sup ($if (null? parent) false (env parent)))
-                  (cls (child ($if sup sup env))))
-            (cls (@ $define! 'super sup))
-            (cls (@ $define! '__id__ (ref! ())))
-            ($unless sup
-              (cls '($define! init ($lambda (_ . _) ()))))
-            (cls (cons $begin body))
-            cls)))
-
-  ($define! new!
-    (wrap
-      ($vau (cls . args) _
-            ($let ((obj (child cls)))
-              (obj (@ $define! '__class__ cls))
-              (obj (cons (obj 'init)
-                         (cons (@ $quote obj)
-                               (map ($lambda (a) (@ $quote a)) args))))
-              obj))))
-
-  ($define! $->
-    ($vau (obj method . args) env
-          ($let ((o (env obj)))
-            (env (cons (o method) (cons (@ $quote o) args))))))
-
-  ($define! $super
-    ($vau (self method . args) env
-          ($let ((s (env self))
-                 (sup (env 'super)))
-            (env (cons (sup method) (cons (@ $quote s) args))))))
-
-  ($define! (is-a? obj cls)
-    ($let ((target (cls '__id__)))
-      ($loop walk ((c (obj '__class__)))
-        ($cond
-          ((= c false) false)
-          ((= (c '__id__) target) true)
-          (true (walk (c 'super)))))))
-
   ($define! root (child raw-root!))
 
   root)
