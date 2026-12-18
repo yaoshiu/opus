@@ -5,12 +5,12 @@
   ($define! unboxed-fns (ref! ()))
 
   ($define! (int-bin-op? s)
-    ($if (member? s (deref! redefined-syms))
+    ($if (dict-has?! (deref! redefined-syms) s)
          false
          ($or (= s '+) (= s '-) (= s '*) (= s '/))))
 
   ($define! (int-cmp-op? s)
-    ($if (member? s (deref! redefined-syms))
+    ($if (dict-has?! (deref! redefined-syms) s)
          false
          ($or (= s '=) (= s '<) (= s '<=) (= s '>) (= s '>=))))
 
@@ -168,7 +168,7 @@
   ($define! unboxed-flt-fns (ref! ()))
 
   ($define! (flt-un-op? s)
-    ($and (not (member? s (deref! redefined-syms)))
+    ($and (not (dict-has?! (deref! redefined-syms) s))
           (member? s '(neg abs sqrt sin cos tan exp log floor ceil round))))
 
   ($define! (flt-un-c s)

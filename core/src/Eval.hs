@@ -2264,19 +2264,8 @@ eval' (SSym (Sym sid txt)) env k = IO $ \s ->
     (# s', (# (# #) | #) #) -> (# s', Left (RuntimeError ("'" <> txt <> "' not found")) #)
 eval' (SPair (SSym (Sym sid txt)) args) env k = IO $ \s ->
   case lookupEnv# sid env s of
-    (# s', (# | op' #) #) ->
-      case op' of
-        SOp (Op _) -> unIO (applyAndTag txt op' args env k) s'
-        SOp (OpIO _) -> unIO (applyAndTag txt op' args env k) s'
-        SOp (OpBin _) -> unIO (applyAndTag txt op' args env k) s'
-        _ -> unIO (apply' op' args env k) s'
+    (# s', (# | op' #) #) -> unIO (apply' op' args env k) s'
     (# s', (# (# #) | #) #) -> (# s', Left (RuntimeError ("'" <> txt <> "' not found")) #)
-  where
-    applyAndTag fn op' a ev cont = do
-      r <- apply' op' a ev cont
-      case r of
-        Left err -> pure (Left (addTraceFrame fn err))
-        ok -> pure ok
 eval' (SPair op args) env k =
   eval' op env $ \op' -> apply' op' args env k
 eval' x _ k = k x

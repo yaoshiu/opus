@@ -348,8 +348,15 @@
              (pe-wrap-let (car bp) (pe-wrap-let (cdr bp) br)))
            false)))
 
+  ($define! pe-ct-steps (ref! 0))
+  ($define! pe-ct-bailed (ref! false))
+
   ($define! (pe-eval senv e depth)
     ($cond
+      (($and (> (deref! pe-in-comptime) 0)
+             ($begin (ref-set! pe-ct-steps (+ (deref! pe-ct-steps) 1))
+                     (> (deref! pe-ct-steps) 2000)))
+       ($begin (ref-set! pe-ct-bailed true) (cons 'dyn e)))
       ((> depth 512) (cons 'dyn e))
       ((null? e) (cons 'static ()))
       ((int? e) (cons 'static e))
@@ -376,7 +383,7 @@
                            hit
                            (cons 'dyn e)))
                      (true (cons 'dyn e))))
-                 ($if ($and (pure-prim? e) (not (member? e (deref! redefined-syms))))
+                 ($if ($and (pure-prim? e) (not (dict-has?! (deref! redefined-syms) e)))
                       (cons 'static (cons '%prim e))
                       (cons 'dyn e)))))))
       ((pair? e)
@@ -387,13 +394,19 @@
            ((= hd '$comptime!)
             ($if (deref! pe-preexpanding)
                  (cons 'dyn e)
-                 ($begin
+                 ($let ((prev-steps (deref! pe-ct-steps))
+                        (prev-bailed (deref! pe-ct-bailed)))
+                   (ref-set! pe-ct-steps 0)
+                   (ref-set! pe-ct-bailed false)
                    (ref-set! pe-in-comptime (+ (deref! pe-in-comptime) 1))
-                   ($let ((ir (pe-eval senv (car args) (+ depth 1))))
+                   ($let ((ir (pe-eval senv (car args) (+ depth 1)))
+                          (bailed (deref! pe-ct-bailed)))
                      (ref-set! pe-in-comptime (- (deref! pe-in-comptime) 1))
-                     ($if (= (car ir) 'static)
+                     (ref-set! pe-ct-steps prev-steps)
+                     (ref-set! pe-ct-bailed prev-bailed)
+                     ($if ($and (not bailed) (= (car ir) 'static))
                           ir
-                          ($let ((val ((child (env)) (pe-res->ast ir))))
+                          ($let ((val ((child (env)) ($if bailed (car args) (pe-res->ast ir)))))
                             (cons 'static val)))))))
 
            ((= hd '$raw-import!)
@@ -550,7 +563,7 @@
                                  (ref-set! pe-static-stack (cons (cons box (deref! pe-lam-depth)) prev-stk))
                                  ($let ((br (pe-eval cenv body (+ depth 1))))
                                    (ref-set! pe-static-stack prev-stk)
-                                   ($if ($or (= (car br) 'static) (not (sym? hd)))
+                                   ($if ($or (deref! pe-ct-bailed) ($or (= (car br) 'static) (not (sym? hd))))
                                         br
                                         ($if (deref! pe-preexpanding)
                                              (cons 'dyn (cons hd (map pe-res->ast ars)))
@@ -590,7 +603,7 @@
                 ((= hotag '%prim)
                  ($let ((psym (cdr (cdr hr)))
                         (ars (pe-eval-list senv args (+ depth 1))))
-                   ($if ($and (not (member? psym (deref! redefined-syms)))
+                   ($if ($and (not (dict-has?! (deref! redefined-syms) psym))
                               (pe-all-static? ars))
                         ($let ((folded (pe-apply-pure psym (map cdr ars))))
                           ($if folded
@@ -602,7 +615,7 @@
                 (true
                  ($let ((ars (pe-eval-list senv args (+ depth 1))))
                    ($if ($and (sym? hd)
-                              (not (member? hd (deref! redefined-syms)))
+                              (not (dict-has?! (deref! redefined-syms) hd))
                               (pe-all-static? ars))
                         ($let ((folded (pe-apply-pure hd (map cdr ars))))
                           ($if folded

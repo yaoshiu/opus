@@ -5,7 +5,7 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE UnboxedTuples #-}
 
-module Prim (primEnv) where
+module Prim (primEnv, unaryApp, binaryApp) where
 
 import Control.Concurrent (forkIO, getNumCapabilities, threadDelay)
 import Control.Concurrent.Chan (newChan, readChan, writeChan)

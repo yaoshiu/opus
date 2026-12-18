@@ -69,7 +69,7 @@
   ($define! dyn-vaus       (ref! ()))
   ($define! cur-locals     (ref! ()))
   ($define! direct-fns     (ref! ()))
-  ($define! redefined-syms (ref! ()))
+  ($define! redefined-syms (ref! (dict!)))
   ($define! mod-sym-prefix (ref! ""))
   ($define! mod-fn-exports (ref! ()))
   ($define! ext-decls-map  (ref! (dict!)))
@@ -110,7 +110,7 @@
              ($when ($and (= hd '$define!) (pair? args))
                ($let ((s (def-head-sym (car args))))
                  ($when (sym? s)
-                   (ref-set! redefined-syms (cons s (deref! redefined-syms))))))
+                   (dict-set! (deref! redefined-syms) s true))))
              (collect-redefined! hd)
              (collect-redefined! args)))))
 
@@ -341,7 +341,7 @@
          ()
          ($let ((e (car entries)))
            ($begin
-             ($unless (member? (car e) (deref! redefined-syms))
+             ($unless (dict-has?! (deref! redefined-syms) (car e))
                (ref-set! direct-fns
                  (cons (@ (car e) (sym->string (cadr e)) (caddr e) false)
                        (deref! direct-fns))))

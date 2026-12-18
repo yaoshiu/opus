@@ -313,9 +313,6 @@
   ($define! (str-ends-with? suf s)
     (list-prefix? (reverse (string->chars suf)) (reverse (string->chars s))))
 
-  ($define! (first-line-trim src)
-    (chars->string (trim-end (drop-leading-ws (car (split-lines-go (string->chars src) () ()))))))
-
   ($define! *def-locs* (dict!))
 
   ($define! (read-def-sym-go cs acc)
@@ -328,22 +325,24 @@
          (skip-open-parens (cdr cs))
          cs))
 
-  ($define! (record-def-locs-lines! path lines lineno)
+  ($define! (record-def-locs-str-lines! path lines lineno)
     ($when (pair? lines)
-      ($let ((trimmed (drop-leading-ws (car lines))))
-        ($let ((after ($cond
-                        ((list-prefix? (string->chars "$define! ") trimmed) (drop 9 trimmed))
-                        ((list-prefix? (string->chars "($define! ") trimmed) (drop 10 trimmed))
-                        (true false))))
-          ($when after
-            ($let ((nm (read-def-sym-go (skip-open-parens after) ())))
-              ($when (> (string-length nm) 0)
-                (dict-set! *def-locs* nm (string-append path ":" (show lineno))))))))
-      (record-def-locs-lines! path (cdr lines) (+ lineno 1))))
+      ($let ((line (car lines)))
+        ($when ($or (string-starts-with? "  ($define! " line)
+                    (string-starts-with? "($define! " line)
+                    (string-starts-with? "  $define! " line)
+                    (string-starts-with? "    $define! " line)
+                    (string-starts-with? "$define! " line))
+          ($let* ((trimmed (drop-leading-ws (string->chars line)))
+                  (after ($if (= (car trimmed) #() (drop 10 trimmed) (drop 9 trimmed)))
+                  (nm (read-def-sym-go (skip-open-parens after) ())))
+            ($when (> (string-length nm) 0)
+              (dict-set! *def-locs* nm (string-append path ":" (show lineno)))))))
+      (record-def-locs-str-lines! path (cdr lines) (+ lineno 1))))
 
   ($define! (maybe-indent path src)
-    (record-def-locs-lines! path (split-lines-go (string->chars src) () ()) 1)
-    ($if ($or (str-ends-with? ".opi" path) (= (first-line-trim src) ";!indent"))
+    (record-def-locs-str-lines! path (string-split "\n" src) 1)
+    ($if ($or (str-ends-with? ".opi" path) (string-starts-with? ";!indent" src))
          (preprocess-indent src)
          src))
 
@@ -356,21 +355,25 @@
               false)))
 
   ($define! (expand-imports e)
-    ($match e
-      (('$quote _) e)
-      (('$raw-import! target)
-       ($let ((path ($match target
-                      (('$quote s) ($if (is-char-list? s) (chars->string s) false))
-                      (s ($cond ((sym? s) (sym->string s))
-                                ((string? s) s)
-                                ((is-char-list? s) (chars->string s))
-                                (true false))))))
-         ($if path
-              ($let* ((raw (read-file! path))
-                      (src (maybe-indent path raw))
-                      (ast (parse-file path src)))
-                (expand-imports ast))
-              e)))
-      ((hd . args) (cons (expand-imports hd) (expand-imports args)))
-      (_ e)))
+    ($if (not (pair? e))
+         e
+         ($let ((hd (car e)))
+           ($cond
+             ((= hd '$quote) e)
+             (($and (= hd '$raw-import!) (pair? (cdr e)) (null? (cdr (cdr e))))
+              ($let* ((target (cadr e))
+                      (path ($cond
+                              ((sym? target) (sym->string target))
+                              ((string? target) target)
+                              ((is-char-list? target) (chars->string target))
+                              (($and (pair? target) (= (car target) '$quote) (is-char-list? (cadr target)))
+                               (chars->string (cadr target)))
+                              (true false))))
+                ($if path
+                     ($let* ((raw (read-file! path))
+                             (src (maybe-indent path raw))
+                             (ast (parse-file path src)))
+                       (expand-imports ast))
+                     e)))
+             (true (cons (expand-imports hd) (expand-imports (cdr e))))))))
 )

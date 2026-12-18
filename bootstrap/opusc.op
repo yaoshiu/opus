@@ -53,7 +53,7 @@
       (collect-redefined! ast0)
       (displayln! (string-append "  [peval] " in-path))
       ($let ((ast (lambda-lift-program (peval-program ast0))))
-        (ref-set! redefined-syms ())
+        (ref-set! redefined-syms (dict!))
         (ref-set! const-counter 0)
         (ref-set! const-map (dict!))
         (ref-set! const-decls ())
