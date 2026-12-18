@@ -316,7 +316,33 @@
   ($define! (first-line-trim src)
     (chars->string (trim-end (drop-leading-ws (car (split-lines-go (string->chars src) () ()))))))
 
+  ($define! *def-locs* (dict!))
+
+  ($define! (read-def-sym-go cs acc)
+    ($if ($or (null? cs) (is-ws? (car cs)) (= (car cs) #() (= (car cs) #)) (= (car cs) #;))
+         (chars->string (reverse acc))
+         (read-def-sym-go (cdr cs) (cons (car cs) acc))))
+
+  ($define! (skip-open-parens cs)
+    ($if ($and (pair? cs) ($or (is-ws? (car cs)) (= (car cs) #()))
+         (skip-open-parens (cdr cs))
+         cs))
+
+  ($define! (record-def-locs-lines! path lines lineno)
+    ($when (pair? lines)
+      ($let ((trimmed (drop-leading-ws (car lines))))
+        ($let ((after ($cond
+                        ((list-prefix? (string->chars "$define! ") trimmed) (drop 9 trimmed))
+                        ((list-prefix? (string->chars "($define! ") trimmed) (drop 10 trimmed))
+                        (true false))))
+          ($when after
+            ($let ((nm (read-def-sym-go (skip-open-parens after) ())))
+              ($when (> (string-length nm) 0)
+                (dict-set! *def-locs* nm (string-append path ":" (show lineno))))))))
+      (record-def-locs-lines! path (cdr lines) (+ lineno 1))))
+
   ($define! (maybe-indent path src)
+    (record-def-locs-lines! path (split-lines-go (string->chars src) () ()) 1)
     ($if ($or (str-ends-with? ".opi" path) (= (first-line-trim src) ";!indent"))
          (preprocess-indent src)
          src))

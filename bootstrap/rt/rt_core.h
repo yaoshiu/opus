@@ -183,18 +183,50 @@ static inline void rt_bt_record(const char *fn) {
     rt_bt_ring[rt_bt_pos++ & (RT_BT_CAP - 1)] = fn;
 }
 
+static int rt_stderr_color(void) {
+    const char *no_color = getenv("NO_COLOR");
+    if (no_color && no_color[0] != '\0') return 0;
+    return uv_guess_handle(2) == UV_TTY;
+}
+
 static void rt_print_backtrace(void) {
     uint32_t count = rt_bt_pos < RT_BT_CAP ? rt_bt_pos : RT_BT_CAP;
     if (count == 0) return;
-    fprintf(stderr, "Call trace (most recent calls first):\n");
-    const char *prev = NULL;
-    for (uint32_t i = 0; i < count; i++) {
+    int col = rt_stderr_color();
+    const char *c_dim   = col ? "\033[2m"   : "";
+    const char *c_cyan  = col ? "\033[1;36m" : "";
+    const char *c_yel   = col ? "\033[33m"  : "";
+    const char *c_rst   = col ? "\033[0m"   : "";
+    fprintf(stderr, "%s  --> backtrace (most recent call first):%s\n", c_dim, c_rst);
+    uint32_t frame = 0;
+    uint32_t i = 0;
+    while (i < count) {
         uint32_t idx = (rt_bt_pos - 1 - i) & (RT_BT_CAP - 1);
         const char *fn = rt_bt_ring[idx];
-        if (fn && fn != prev) {
-            fprintf(stderr, "  at %s\n", fn);
-            prev = fn;
+        i++;
+        if (!fn) continue;
+        uint32_t reps = 1;
+        while (i < count) {
+            uint32_t nidx = (rt_bt_pos - 1 - i) & (RT_BT_CAP - 1);
+            if (rt_bt_ring[nidx] && strcmp(rt_bt_ring[nidx], fn) == 0) {
+                reps++;
+                i++;
+            } else {
+                break;
+            }
         }
+        const char *loc = strstr(fn, " (");
+        if (loc) {
+            fprintf(stderr, "  %s#%u%s  %s%.*s%s%s%s%s",
+                    c_dim, frame, c_rst,
+                    c_cyan, (int)(loc - fn), fn, c_rst,
+                    c_dim, loc, c_rst);
+        } else {
+            fprintf(stderr, "  %s#%u%s  %s%s%s", c_dim, frame, c_rst, c_cyan, fn, c_rst);
+        }
+        if (reps > 1) fprintf(stderr, "  %s(x%u)%s", c_yel, reps, c_rst);
+        fputc('\n', stderr);
+        frame++;
     }
 }
 
@@ -208,7 +240,12 @@ __thread jmp_buf rt_try_jb;
 
 static void rt_die(const char *msg) {
     if (rt_try_active) longjmp(rt_try_jb, 1);
-    fprintf(stderr, "RuntimeError: %s\n", msg);
+    int col = rt_stderr_color();
+    if (col) {
+        fprintf(stderr, "\033[1;31merror[RuntimeError]\033[0m: \033[1m%s\033[0m\n", msg);
+    } else {
+        fprintf(stderr, "error[RuntimeError]: %s\n", msg);
+    }
     rt_print_backtrace();
     exit(1);
 }
@@ -407,9 +444,10 @@ static Val rt_env_get(Env *e, const char *name) {
         }
         uv_mutex_unlock(&cur->mu);
     }
-    fprintf(stderr, "RuntimeError: '%s' not found\n", name);
-    rt_print_backtrace();
-    exit(1);
+    char msg[256];
+    snprintf(msg, sizeof(msg), "unbound symbol '%s'", name);
+    rt_die(msg);
+    return v_nil();
 }
 
 /* Recursive Kernel PTree destructuring bind */

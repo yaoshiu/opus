@@ -460,6 +460,35 @@
       ($when ($and (pair? ast) (= (car ast) '$begin))
         (pre-register-stmts! (cdr ast)))))
 
+  ($define! (bt-digits? cs)
+    ($and (pair? cs)
+          ($loop go ((xs cs))
+            ($if (null? xs)
+                 true
+                 ($let ((k (char->int (car xs))))
+                   ($if ($and (>= k 48) (<= k 57))
+                        (go (cdr xs))
+                        false))))))
+
+  ($define! (bt-strip-suffix cs acc)
+    ($if (null? cs)
+         (chars->string (reverse acc))
+         ($if ($and (= (car cs) #$)
+                    (pair? acc)
+                    ($or (bt-digits? (cdr cs))
+                         ($and (pair? (cdr cs)) (= (cadr cs) #p) (bt-digits? (cdr (cdr cs))))))
+              (chars->string (reverse acc))
+              (bt-strip-suffix (cdr cs) (cons (car cs) acc)))))
+
+  ($define! (bt-format-label sym)
+    ($let* ((raw (sym->string sym))
+            (clean (bt-strip-suffix (string->chars raw) ())))
+      ($if ($or (string-starts-with? "__pe_lift_" clean) (string-starts-with? "opus_fn_" clean))
+           "<lambda>"
+           ($if (dict-has?! *def-locs* clean)
+                (string-append clean " (" (dict-get! *def-locs* clean) ")")
+                clean))))
+
   ($define! (gen-lambda-named self-name params body top-level?)
     ($let* ((pre-fn ($if ($and top-level? (sym? self-name))
                          (lookup-assoc self-name (deref! pre-fn-names))
@@ -548,7 +577,7 @@
                  ($begin
                    (ref-set! cur-locals ())
                    ($let* ((bt-line ($if (sym? self-name)
-                                         (string-append "  rt_bt_record(" (c-str-lit (sym->string self-name)) ");\n")
+                                         (string-append "  rt_bt_record(" (c-str-lit (bt-format-label self-name)) ");\n")
                                          ""))
                            (def (string-append
                                   u-def
@@ -570,7 +599,7 @@
            ($let* ((binds (gen-param-binds params "_args"))
                    (fn-vis ($if ($and top-level? (!= (deref! mod-sym-prefix) "")) "" "static "))
                    (bt-line ($if (sym? self-name)
-                                 (string-append "  rt_bt_record(" (c-str-lit (sym->string self-name)) ");\n")
+                                 (string-append "  rt_bt_record(" (c-str-lit (bt-format-label self-name)) ");\n")
                                  ""))
                    (proto (string-append fn-vis "Val " fname "(Env *_penv, Val _args);\n"))
                    (def
