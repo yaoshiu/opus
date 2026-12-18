@@ -1,0 +1,62 @@
+;; sys/examples/m7_closure_demo.opi - Zero-GC Closures ($lambda / $move-lambda) & Fn/FnMut/FnOnce Demo
+;; Demonstrates:
+;;   1. Borrowing $lambda (Ref capture -> non-Independent, zero heap alloc) + direct call (f x)
+;;   2. Static $forall ((F (Fn (i64) i64))) higher-order function (zero-overhead monomorphized call)
+;;   3. Mutable $lambda (Mut capture -> FnMut, non-Independent) + static $forall ((F (FnMut (i64) void)))
+;;   4. Owned $move-lambda capturing a heap (Box i64) -> satisfies Independent -> (Box (dyn (Fn (i64) i64)))
+;;      with automatic recursive RAII drop freeing the captured Box (live-boxes == 0)!
+
+;; Static higher-order function over any Fn (i64) -> i64 (accepts borrowing & move closures!)
+$forall ((F (Fn (i64) i64)))
+  $: apply-twice (fn ((Ref F) i64) i64)
+  $def! (apply-twice f x)
+    f (f x)
+
+;; Static higher-order function over any FnMut (i64) -> void
+$forall ((F (FnMut (i64) void)))
+  $: call-three (fn ((Mut F)) void)
+  $def! (call-three f)
+    f 10
+    f 20
+    f 30
+
+;; Dynamic dispatch over (Box (dyn (Fn (i64) i64))) (16B fat pointer, requires Independent!)
+$: run-dyn-fn (fn ((Ref (Box (dyn (Fn (i64) i64)))) i64) i64)
+$def! (run-dyn-fn f x)
+  f x
+
+$: main (fn () i32)
+$def! (main)
+  print-str! "=== Opus-Sys M7: Zero-GC Closures & Fn/FnMut/FnOnce ==="
+
+  ;; 1. Zero-capture closure (Independent, implements Fn / FnMut / FnOnce)
+  $let ((dbl ($lambda ((x i64)) (* x 2))))
+    print-str! "zero-capture dbl(21) & apply-twice(5) (expect 42, 20):"
+    print-i64! (dbl 21)
+    print-i64! (apply-twice (ref dbl) 5)
+
+  ;; 2. Borrowing $lambda (captures offset as (Ref i64) -> non-Independent, zero heap alloc)
+  $let ((offset 7))
+    $let ((add-off ($lambda ((x i64)) (+ x offset))))
+      print-str! "borrowing Fn add-off(10) & apply-twice(10) (expect 17, 24):"
+      print-i64! (add-off 10)
+      print-i64! (apply-twice (ref add-off) 10)
+
+  ;; 3. Mutable $lambda (captures acc as (Mut i64) -> FnMut, non-Independent)
+  $let ((acc 0))
+    $let ((add-acc ($lambda ((x i64)) (set! acc (+ acc x)))))
+      call-three (mut add-acc)
+    print-str! "borrowing FnMut acc after 10+20+30 (expect 60):"
+    print-i64! acc
+
+  ;; 4. Owned $move-lambda capturing a heap (Box i64) -> Independent -> (Box (dyn (Fn (i64) i64)))!
+  $let ((boxed-bias (box-new 100)))
+    $let ((dyn-f (: (box-new ($move-lambda ((x i64)) (+ x (box-val boxed-bias)))) (Box (dyn (Fn (i64) i64))))))
+      print-str! "dynamic Independent $move-lambda dyn-f(23) (expect 123):"
+      print-i64! (run-dyn-fn (ref dyn-f) 23)
+      print-str! "live-boxes while dyn-f alive (expect 2: closure Box + captured Box):"
+      print-i64! (live-boxes)
+
+  print-str! "final live-boxes after RAII drop (expect 0):"
+  print-i64! (live-boxes)
+  : 0 i32

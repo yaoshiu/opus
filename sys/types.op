@@ -182,21 +182,27 @@
 
     ;; Built-in marker trait Independent:
     ;; All sized runtime value types (including (Box (dyn Trait))) satisfy Independent.
-    ;; Second-class borrows (ref T)/(mut T), bare unsized (dyn Trait), and comptime-only types do NOT.
+    ;; Second-class borrows (Ref T)/(Mut T), bare unsized (dyn Trait), comptime-only types,
+    ;; and any struct/closure capturing a non-Independent field do NOT.
     ($define! (independent? t)
-      ($and (not (comptime-only-type? t))
-            ($and (not (borrow-type? t))
-                  (not (dyn-type? t)))))
+      ($cond
+        ((comptime-only-type? t) false)
+        ((borrow-type? t) false)
+        ((dyn-type? t) false)
+        ((struct-type? t)
+         (all? ($lambda (f) (independent? (cadr f))) (struct-fields t)))
+        (true true)))
 
     ;; Affine Copy vs Move classification:
-    ;; Scalars and raw ptrs are Copy; (Box T) is Move-only;
+    ;; Scalars, raw ptrs, fn ptrs, and (Ref T) are Copy; (Box T) and (Mut T) are Move-only;
     ;; structs, enums, and arrays are Copy iff all components are Copy.
     ($define! (is-copy? t)
       ($cond
         ((prim-type? t)   true)
         ((ptr-type? t)    true)
         ((fn-type? t)     true)
-        ((borrow-type? t) true)
+        ((ref-type? t)    true)
+        ((mut-type? t)    false)
         ((box-type? t)    false)
         ((array-type? t)  (is-copy? (array-elem t)))
         ((struct-type? t)
@@ -206,10 +212,15 @@
         (true true)))
 
     ($define! (needs-drop? t)
-      ($and (not (ct-type? t))
-            ($and (not (borrow-type? t))
-                  ($and (not (dyn-type? t))
-                        (not (is-copy? t))))))
+      ($cond
+        ((ct-type? t)     false)
+        ((borrow-type? t) false)
+        ((dyn-type? t)    false)
+        ((box-type? t)    true)
+        ((array-type? t)  (needs-drop? (array-elem t)))
+        ((struct-type? t) (any? ($lambda (f) (needs-drop? (cadr f))) (struct-fields t)))
+        ((enum-type? t)   (any? ($lambda (v) (any? needs-drop? (caddr v))) (enum-variants t)))
+        (true false)))
 
     ($define! (type-align t)
       ($cond

@@ -169,6 +169,11 @@ Zero GC, 100% static memory safety, **zero `'a` lifetime annotations or Polonius
 - **Static Dispatch**: Calling `(Display/show (ref p))` with known `p : Point` resolves directly in `peval` → **zero-overhead direct C call**.
 - **Dynamic Dispatch (`(Box (dyn Display))`)**: Coercing `(Box Point)` to `(Box (dyn Display))` verifies `Point` implements `Display` and `Display` is **object-safe** (`Self` only in receiver position), generates & caches a static `const` vtable (methods + `drop`), and packs a 16B `{ data, vtable }` fat pointer.
 
+### 5.4 Zero-GC Closures (`$lambda` / `$move-lambda`) & `Fn` / `FnMut` / `FnOnce`
+- Every runtime closure lowers to a unique anonymous `$struct` holding its captured environment plus auto-generated `$impl!`s for the built-in parameterized `$sig`s `(Fn (A...) R)`, `(FnMut (A...) R)`, and `(FnOnce (A...) R)` (with direct `(f args...)` call sugar):
+  - **`$lambda`** (borrowing / minimal capture): captures free variables as `(Ref T)` or `(Mut T)`. Because `Independent` is structural over structs, a borrowing closure automatically **loses `Independent`** — it can be called locally or passed to `$forall ((F (Fn ...)))` / `(FnMut ...)` with zero heap allocation, and is statically rejected by `Box` / `return` / `$struct` / globals (zero `'a` lifetimes!).
+  - **`$move-lambda`** (owned capture): moves/copies free variables by value into the closure struct. It **satisfies `Independent`** and can escape into `(Box (dyn (Fn (A...) R)))` (16B fat pointer + vtable + recursive RAII `drop` freeing captured `Box`es).
+
 ---
 
 ## 6. Zero-Cost Two-Tier Algebraic Effects
@@ -199,4 +204,5 @@ Compiler driver: [`sys/opus-sys.op`](../sys/opus-sys.op) (`opus-sys 0.1.0`), typ
 | **M3 — Modules, `$sig` & `dyn`** | First-class `Module` static env + `a/b/c` sugar + `$import`, `$sig`/`$impl!` static dispatch, 16B `(Box (dyn Sig))` fat pointers | [`sys/examples/m3_demo.opi`](../sys/examples/m3_demo.opi) |
 | **M4 — Zero-Cost Effects** | Local `eff-ctx`, unified `$sig` effects, Tier 1 aborting `Result` + RAII `drop`, Tier 2 tail-resumable Evidence Passing + nested forwarding | [`sys/examples/m4_demo.opi`](../sys/examples/m4_demo.opi) |
 | **M5 — Comptime `$vau`** | First-class comptime `$vau` operatives, `$begin` splicing inside `$struct`/`$sig`/`$module`/expressions, `PhaseError` isolation | [`sys/examples/m5_vau_demo.opi`](../sys/examples/m5_vau_demo.opi) |
-| **M6 — `$forall` Generics** | Single-identity `$forall` scope, injective 1-step structural inference, on-demand monomorphization, recursive Blanket/conditional `$impl!` | [`sys/examples/m6_generic_demo.opi`](../sys/examples/m6_generic_demo.opi) |
+| **M6 — `$forall` Generics** | Single-identity `$forall` scope, `{f T...}` (`$inst`), `$forall`-scoped types, injective inference, recursive Blanket/conditional `$impl!` | [`sys/examples/m6_generic_demo.opi`](../sys/examples/m6_generic_demo.opi) |
+| **M7 — Zero-GC Closures** | `$lambda` (borrowing / non-`Independent`), `$move-lambda` (`Independent`), `Fn`/`FnMut`/`FnOnce` parameterized `$sig`, static `$forall` & `(Box (dyn (Fn ...)))` | [`sys/examples/m7_closure_demo.opi`](../sys/examples/m7_closure_demo.opi) |
