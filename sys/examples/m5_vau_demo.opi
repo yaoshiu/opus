@@ -30,7 +30,7 @@ $def! Entity
 $def! def-player
   $vau (type-name) _
     list '$begin
-      list '$def! type-name (list '$struct (list 'id 'i64) (list 'score 'f64))
+      list '$def! type-name (list '$struct (list '$: 'id 'i64) (list '$: 'score 'f64))
       list '$impl! 'Entity type-name
         list '$def! (list 'id 'self) (list '. 'self 'id)
         list '$def! (list 'score 'self) (list '. 'self 'score)

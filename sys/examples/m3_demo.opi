@@ -10,12 +10,12 @@ $def! Display
 
 $def! Point
   $struct
-    x f64
-    y f64
+    $: x f64
+    $: y f64
 
 $def! Circle
   $struct
-    radius f64
+    $: radius f64
 
 $impl! Display Point
   $def! (display self)
@@ -34,8 +34,8 @@ $def! (MakeStack T)
     $pub
       $def! Stack
         $struct
-          data (array T 8)
-          len  usize
+          $: data (array T 8)
+          $: len  usize
 
       $: new (fn (T) Stack)
       $def! (new zero)

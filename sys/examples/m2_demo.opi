@@ -5,15 +5,15 @@
 
 $def! Vec3
   $struct
-    x f64
-    y f64
-    z f64
+    $: x f64
+    $: y f64
+    $: z f64
 
 ;; Non-Copy struct owning a heap Box (auto-generates recursive os_drop_Node!)
 $def! Node
   $struct
-    id   i64
-    pos  (Box Vec3)
+    $: id   i64
+    $: pos  (Box Vec3)
 
 $: scale-vec3! (fn ((mut Vec3) f64) void)
 $def! (scale-vec3! v s)
