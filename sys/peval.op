@@ -151,7 +151,7 @@
 
   ($define! (pe-eval-seq exprs pe-env ct-env fuel in-vau?)
     ($cond
-      ((null? exprs) '(static ()))
+      ((null? exprs) '(dynamic ($begin)))
       ((null? (cdr exprs)) (pe-eval (car exprs) pe-env ct-env fuel in-vau?))
       (true
        ($let ((acc-rev (ref ())))
@@ -246,8 +246,8 @@
            ((= hd '$begin)
             (pe-eval-seq args pe-env ct-env fuel in-vau?))
 
-           ;; ($let / $let* bindings body...)
-           (($or (= hd '$let) (= hd '$let*))
+           ;; ($let bindings body...) — $let* now lives in sys/prelude.op as $vau!
+           ((= hd '$let)
             ($let ((sub (env-new pe-env))
                    (kept-rev (ref ()))
                    (body (cdr args))
@@ -328,35 +328,13 @@
                         (pb (pe-eval (cadr args) pe-env ct-env fuel in-vau?)))
                    (pe-eval-binop hd pa pb))))
 
-           ;; Boolean operators
+           ;; Boolean not ($and/$or now live in sys/prelude.op as pure mixed-stage $vau!)
            ((= hd 'not)
             ($let ((pa (pe-eval (car args) pe-env ct-env fuel in-vau?)))
               ($cond
                 ((pe-bail? pa) '(pe-bail))
                 (($and (pe-static? pa) (bool? (cadr pa))) (list 'static (not (cadr pa))))
                 (true (list 'dynamic (list 'not (pe-residualize pa)))))))
-
-           ((= hd '$and)
-            ($let ((pa (pe-eval (car args) pe-env ct-env fuel in-vau?)))
-              ($cond
-                ((pe-bail? pa) '(pe-bail))
-                (($and (pe-static? pa) (bool? (cadr pa)))
-                 ($if (cadr pa) (pe-eval (cadr args) pe-env ct-env fuel in-vau?) '(static false)))
-                (true
-                 ($let ((pb (pe-eval (cadr args) pe-env ct-env fuel in-vau?)))
-                   ($if (pe-bail? pb) '(pe-bail)
-                        (list 'dynamic (list '$and (pe-residualize pa) (pe-residualize pb)))))))))
-
-           ((= hd '$or)
-            ($let ((pa (pe-eval (car args) pe-env ct-env fuel in-vau?)))
-              ($cond
-                ((pe-bail? pa) '(pe-bail))
-                (($and (pe-static? pa) (bool? (cadr pa)))
-                 ($if (cadr pa) '(static true) (pe-eval (cadr args) pe-env ct-env fuel in-vau?)))
-                (true
-                 ($let ((pb (pe-eval (cadr args) pe-env ct-env fuel in-vau?)))
-                   ($if (pe-bail? pb) '(pe-bail)
-                        (list 'dynamic (list '$or (pe-residualize pa) (pe-residualize pb)))))))))
 
            ;; Preserve type/special forms (only PE expression sub-parts, never type ASTs!)
            ((= hd ':)
@@ -380,9 +358,11 @@
             ($or (= hd '$perform!) ($or (= hd 'ref) (= hd 'mut)))))))))
             (list 'dynamic expr))
 
-           ;; List/AST primitives inside $vau (backward-compatible with M5 AST-returning $vau!)
+           ;; List/AST/predicate primitives inside $vau (supports prelude & M5 macros!)
            (($and in-vau? ($or (= hd 'list) ($or (= hd 'cons) ($or (= hd 'car) ($or (= hd 'cdr)
-            ($or (= hd 'append) ($or (= hd 'sym->string) ($or (= hd 'string->sym) (= hd 'string-append)))))))))
+            ($or (= hd 'cadr) ($or (= hd 'caddr) ($or (= hd 'null?) ($or (= hd 'pair?)
+            ($or (= hd 'append) ($or (= hd 'sym->string) ($or (= hd 'string->sym)
+            ($or (= hd 'string-append) (= hd 'error!))))))))))))))
             ($let ((pargs (map ($lambda (a) (pe-eval a pe-env ct-env fuel in-vau?)) args)))
               ($if (any? pe-bail? pargs)
                    '(pe-bail)
@@ -392,10 +372,15 @@
                        ((= hd 'cons)          (list 'static (cons (car vs) (cadr vs))))
                        ((= hd 'car)           (list 'static (car (car vs))))
                        ((= hd 'cdr)           (list 'static (cdr (car vs))))
+                       ((= hd 'cadr)          (list 'static (cadr (car vs))))
+                       ((= hd 'caddr)         (list 'static (caddr (car vs))))
+                       ((= hd 'null?)         (list 'static (null? (car vs))))
+                       ((= hd 'pair?)         (list 'static (pair? (car vs))))
                        ((= hd 'append)        (list 'static (append (car vs) (cadr vs))))
                        ((= hd 'sym->string)   (list 'static (sym->string (car vs))))
                        ((= hd 'string->sym)   (list 'static (string->sym (car vs))))
                        ((= hd 'string-append) (list 'static (string-join "" vs)))
+                       ((= hd 'error!)        (error! (string-append "StaticAssertError: " (car vs))))
                        (true (list 'dynamic expr)))))))
 
            ;; PE loop recursive step inside $loop

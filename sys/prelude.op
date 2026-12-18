@@ -1,0 +1,99 @@
+;; sys/prelude.op - Opus-Sys Standard Prelude (Pure Mixed-Stage $vau Control Flow & Utilities)
+;; Auto-loaded before user source files by opus-sys.
+;; Inspired by core/data/prelude.op: control-flow sugar lives in the library as $vau operatives,
+;; NOT hardcoded in the compiler core!
+
+;; Variadic short-circuiting $and (folds statically in peval; lowers to zero-overhead $if in C11)
+($def! $and
+  ($vau args env
+    ($if (null? args)
+         true
+         ($if (null? (cdr args))
+              (eval (car args) env)
+              ($if (eval (car args) env)
+                   (eval (cons '$and (cdr args)) env)
+                   false)))))
+
+;; Variadic short-circuiting $or
+($def! $or
+  ($vau args env
+    ($if (null? args)
+         false
+         ($if (null? (cdr args))
+              (eval (car args) env)
+              ($if (eval (car args) env)
+                   true
+                   (eval (cons '$or (cdr args)) env))))))
+
+;; Multi-clause $cond
+($def! $cond
+  ($vau clauses env
+    ($if (null? clauses)
+         ()
+         ($if (eval (car (car clauses)) env)
+              (eval (cadr (car clauses)) env)
+              (eval (cons '$cond (cdr clauses)) env)))))
+
+;; Guarded void blocks: $when / $unless
+($def! $when
+  ($vau (c . body) env
+    ($if (eval c env)
+         (eval (cons '$begin body) env))))
+
+($def! $unless
+  ($vau (c . body) env
+    ($if (eval c env)
+         ($begin)
+         (eval (cons '$begin body) env))))
+
+;; Sequential $let* (desugars to nested single-binding $let)
+($def! $let*
+  ($vau (bindings . body) env
+    ($let ((b ($if (null? (cdr body)) (car body) (cons '$begin body))))
+      ($if (null? bindings)
+           (eval b env)
+           (eval (list '$let (list (car bindings))
+                       (list '$let* (cdr bindings) b))
+                 env)))))
+
+;; ($while cond body...) -> lowers to zero-overhead C while via $loop
+($def! $while
+  ($vau (c . body) env
+    (eval (list '$loop '_while_go ()
+                (list '$if c
+                      (cons '$begin (append body (list '(_while_go))))))
+          env)))
+
+;; ($for-range (i start end) body...) -> lowers to zero-overhead C while via $loop
+($def! $for-range
+  ($vau (spec . body) env
+    ($let ((ivar (car spec))
+           (start-e (cadr spec))
+           (end-e (caddr spec)))
+      (eval (list '$loop '_for_go (list (list ivar start-e))
+                  (list '$if (list '< ivar end-e)
+                        (cons '$begin (append body (list (list '_for_go (list '+ ivar 1)))))))
+            env))))
+
+;; Thread-first pipeline: ($-> x (f a) (g b)) -> (g (f x a) b)
+($def! $->
+  ($vau (x . steps) env
+    ($if (null? steps)
+         (eval x env)
+         ($let ((st (car steps)))
+           ($let ((next ($if (pair? st)
+                             (cons (car st) (cons x (cdr st)))
+                             (list st x))))
+             (eval (cons '$-> (cons next (cdr steps))) env))))))
+
+;; Compile-time assertion: fails compilation if cond evaluates to Static(false)
+($def! static-assert!
+  ($vau (c msg) env
+    ($if (eval c env)
+         ($begin)
+         (error! (eval msg env)))))
+
+;; Polymorphic identity function
+($forall (T)
+  ($: id (fn (T) T))
+  ($def! (id x) x))

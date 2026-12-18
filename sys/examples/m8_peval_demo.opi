@@ -44,9 +44,27 @@ $def! FibBuf
   $struct
     $: data (array i64 (fib 6))
 
+$: classify (fn (i64) i64)
+$def! (classify x)
+  $cond
+    (< x 0) -1
+    ($and (>= x 0) (< x 10)) 1
+    ($or (= x 10) (= x 20)) 2
+    true 3
+
+$: inc (fn (i64) i64)
+$def! (inc x)
+  + x 1
+
+$: dbl (fn (i64) i64)
+$def! (dbl x)
+  * x 2
+
 $: main (fn () i32)
 $def! (main)
-  print-str! "=== Opus-Sys M8: Online Mixed-Stage Partial Evaluator ==="
+  print-str! "=== Opus-Sys M8: Online Mixed-Stage Peval & $vau Prelude ==="
+
+  static-assert! (= (sizeof FibBuf) 64) "FibBuf must be 64 bytes"
 
   print-str! "CTFE sizeof(FibBuf) with (array i64 (fib 6)) (expect 64):"
   print-usize! (sizeof FibBuf)
@@ -62,5 +80,27 @@ $def! (main)
 
   print-str! "Static (sizeof i64) dead-branch pruning arch-bits() (expect 64):"
   print-i64! (arch-bits)
+
+  print-str! "Prelude $cond/$and/$or classify(-5, 5, 20, 99) (expect -1, 1, 2, 3):"
+  print-i64! (classify -5)
+  print-i64! (classify 5)
+  print-i64! (classify 20)
+  print-i64! (classify 99)
+
+  ;; Prelude $let*, $for-range, $while, $when, $unless, $->, id
+  $let* ((sum 0) (k 0))
+    $for-range (i 1 6)
+      set! sum (+ sum i)
+    $while (< k 3)
+      $when (> k 0)
+        set! sum (+ sum k)
+      set! k (+ k 1)
+    $unless (= sum 18)
+      print-str! "UNEXPECTED"
+    print-str! "Prelude $for-range + $while + $when sum (expect 18):"
+    print-i64! sum
+
+  print-str! "Prelude $-> pipeline + polymorphic id (expect 22):"
+  print-i64! (id ($-> 10 inc dbl))
 
   : 0 i32

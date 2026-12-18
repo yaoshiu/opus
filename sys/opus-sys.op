@@ -50,12 +50,18 @@
                (true
                 (go rest false false false (cons c acc))))))))
 
-  ($define! (parse-sys-forms in-path)
+  ($define! (parse-raw-forms in-path)
     ($let* ((raw-src (desugar-braces (fs/read in-path)))
             (src (maybe-indent in-path raw-src))
             (wrapped (string-append "($begin\n" src "\n)"))
             (ast (parse-file in-path wrapped)))
       ($if ($and (pair? ast) (= (car ast) '$begin)) (cdr ast) (list ast))))
+
+  ($define! (parse-sys-forms in-path)
+    ($let ((user-forms (parse-raw-forms in-path)))
+      ($if (fs/exists? "sys/prelude.op")
+           (append (parse-raw-forms "sys/prelude.op") user-forms)
+           user-forms)))
 
   ($define! (compile-file! in-path out-bin emit-c? keep-c?)
     ($let* ((forms (parse-sys-forms in-path))

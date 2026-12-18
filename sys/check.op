@@ -682,7 +682,7 @@
       (($and (pair? expr) (= (car expr) '$begin))
        (check-seq tenv ct-env (cdr expr) expected ()))
 
-      (($and (pair? expr) ($or (= (car expr) '$let) (= (car expr) '$let*)))
+      (($and (pair? expr) (= (car expr) '$let))
        (check-let tenv ct-env (cadr expr) (cdr (cdr expr)) expected))
 
       (($and (pair? expr) (= (car expr) '$match))
@@ -1298,7 +1298,6 @@
            ;; Control flow & algebraic effects
            ((= hd '$begin)    (infer-seq tenv ct-env args ()))
            ((= hd '$let)      (check-let tenv ct-env (car args) (cdr args) false))
-           ((= hd '$let*)     (check-let tenv ct-env (car args) (cdr args) false))
            ((= hd '$match)    (check-match tenv ct-env (car args) (cdr args) false))
            ((= hd '$loop)     (check-loop tenv ct-env (car args) (cadr args) (cdr (cdr args)) false))
            ((= hd '$with-ref) (check-with-elem tenv ct-env false (car args) (cdr args) false))
