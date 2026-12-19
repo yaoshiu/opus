@@ -1,5 +1,7 @@
-;; sys/std/alloc.opi - Allocator-Polymorphic Alloc Effect & System C Allocator (Milestone 10)
+;; sys/std/alloc.opi - Allocator-Polymorphic Alloc Effect & Default System Allocator
 ;; File-as-expression: evaluates to a first-class Module exporting Alloc ($sig) and Sys ($extern "C").
+;; Registers a global $default-handle for Alloc backed by Sys/malloc, Sys/realloc, Sys/free,
+;; so Alloc works out of the box everywhere and can be overridden in any scope with $handle!
 
 $module
   $pub
@@ -14,3 +16,8 @@ $module
         $: alloc   (fn (usize) (MutPtr void))
         $: realloc (fn ((MutPtr void) usize) (MutPtr void))
         $: free    (fn ((MutPtr void)) void)
+
+  $default-handle Alloc
+    (Alloc/alloc sz) (Sys/malloc sz)
+    (Alloc/realloc p sz) (Sys/realloc p sz)
+    (Alloc/free p) (Sys/free p)

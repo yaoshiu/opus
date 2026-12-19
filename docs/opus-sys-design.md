@@ -178,18 +178,21 @@ Zero GC, 100% static memory safety, **zero `'a` lifetime annotations or Polonius
 
 ## 6. Zero-Cost Two-Tier Algebraic Effects
 
-`$sig` also serves as the **algebraic effect** interface (a `$sig` that does not mention `Self` can be used in `(eff ...)` and lazily materializes its effect descriptor). Restricted to **two zero-cost tiers** (no multi-shot `call/cc`, preserving affine ownership & `drop` soundness):
+`$sig` also serves as the **algebraic effect** interface (a `$sig` that does not mention `Self` can be used as an effect and lazily materializes its effect descriptor). Restricted to **two zero-cost tiers** (no multi-shot `call/cc`, preserving affine ownership & `drop` soundness):
 
 1. **Tier 1 — Aborting Effects (`never` return, e.g. `Err`) → `Result` + Scope-Aware RAII `drop`**:
    - `$def! Err ($sig ($: fail (fn (i32) never)))`
-   - Functions declaring `(eff Err)` lower their C return type to `Result<R, E>`.
-   - `($perform! Err/fail code)` drops all live local owned bindings in scope and returns `Err(code)`.
-   - `($handle body (Err/fail code) ...)` lowers to branch/tag dispatch with zero heap allocation.
+   - Functions with `Err` lower their C return type to `Result<R, E>`.
+   - Calling `(Err/fail code)` directly (no `$perform!` needed!) drops all live local owned bindings in scope and returns `Err(code)`.
+   - `$handle` lowers to branch/tag dispatch with zero heap allocation.
 2. **Tier 2 — Tail-Resumable Effects (e.g. `Log`, `Alloc`, DI) → Evidence Passing**:
    - `$def! Log ($sig ($: info (fn (i64) void)))`
    - Lowered to an implicit stack-allocated handler context parameter (function pointer + state pointer); nested `$handle` forwards cleanly to outer handlers via stack ctx chaining.
-3. **Local Effect Context Checking**:
-   - Every scope tracks `eff-ctx`. Calling a function with `(eff E)` is ONLY allowed if `E ∈ eff-ctx` (either the enclosing function declares `(eff E)` or an enclosing `$handle` handles `E`). Missing handlers fail immediately at the call site with `EffectError`.
+3. **Ergonomic Effect Syntax & Global Defaults**:
+   - **`$eff (E1 E2 ...)` Scope Sugar** (pure `$vau` in [`sys/prelude.op`](../sys/prelude.op)): wraps every `$:` inside the scope into `(eff (E1 E2 ...) (fn ...))` (works at top-level and inside `$module`/`$pub`).
+   - **Direct Invocation**: `(Log/info "...")`, `(Alloc/alloc sz)`, `(Err/fail 404)` — unified with `Mod/fn` and `Trait/method` calls.
+   - **Multi-Effect `$handle`**: a single `$handle` accepts clauses from multiple Tier 1 / Tier 2 effects and automatically groups them (tail-resumable outer, aborting inner).
+   - **Global Ambient Default Handlers (`$default-handle`)**: any Tier 2 effect can register a global `static const` default evidence (e.g. `Alloc` defaults to `Sys/malloc`/`realloc`/`free` in [`sys/std/alloc.opi`](../sys/std/alloc.opi)), making it usable anywhere without `$handle` while remaining zero-cost overridable via `$handle`. Non-default effects fail immediately at the call site with `EffectError` when unhandled.
 
 ---
 

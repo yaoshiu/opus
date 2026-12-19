@@ -3,14 +3,14 @@
 
 ($module
   ($import sys/types
-    (struct-type? enum-type? fn-type? never-type? res-cname
+    (struct-type? enum-type? fn-type? fn-effs never-type? res-cname
      dyn-type? array-cname make-array-type
      slice-cname make-slice-type make-mut-slice-type
      sig-val? sig-val-name module-val? module-val-name module-val-ct
      make-struct-type make-enum-type struct-cname enum-cname
      type->string mangle-sym))
   ($import sys/state
-    (env-new env-def! resolve-ct-path closure-struct?
+    (env-new env-def! resolve-ct-path add-unique-sym closure-struct?
      register-drop-type! register-type-def! assert-independent!
      st-type-cache st-type-id st-ct-fns st-traits st-dyn-traits st-dyn-seen
      st-effects st-ev-defs st-res-defs st-res-seen st-type-origins st-fn-sig-info
@@ -169,6 +169,13 @@
       ($let ((s (resolve-sig-sym ct-env sym)))
         ($if s (ensure-sig-as-effect! s ct-env) false)))
 
+    ($define! (sig-is-effect? ct-env sym)
+      ($let ((s (resolve-sig-sym ct-env sym)))
+        ($if s
+             ($let ((msigs (car (dict-get (deref st-traits) s))))
+               ($and (pair? msigs) (not (any? ($lambda (m) (expr-has-self? (cadr m))) msigs))))
+             false)))
+
     ;; Object-safety check for (dyn Trait)
     ($define! (verify-object-safe! trait-sym ct-env)
       ($unless (dict-has? (deref st-traits) trait-sym)
@@ -292,6 +299,21 @@
                          ($begin
                            (dict-set! (deref st-type-cache) ckey at)
                            (register-type-def! at))))))
+               ((= hd 'eff)
+                ($let* ((raw-es (car args))
+                        (base-ft (eval-type-expr ct-env (cadr args) false)))
+                  ($unless (fn-type? base-ft)
+                    (error! (string-append "EffectError: (eff ...) expects a function type, got '" (type->string base-ft) "'")))
+                  ($let* ((new-es (map ($lambda (raw-e)
+                                         ($let ((e (resolve-effect-sym ct-env raw-e)))
+                                           ($unless e
+                                             (error! (string-append "EffectError: unknown effect '" (sym->string raw-e) "'")))
+                                           e))
+                                       raw-es))
+                          (merged ($loop go ((xs new-es) (acc (fn-effs base-ft)))
+                                    ($if (null? xs) acc
+                                         (go (cdr xs) (add-unique-sym (car xs) acc))))))
+                    (list 'fn (cadr base-ft) (caddr base-ft) merged))))
                ((= hd 'fn)
                 ($let* ((raw-ps (car args))
                         (raw-ret (cadr args))

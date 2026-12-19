@@ -135,6 +135,19 @@
       (scope-eval-decls! sc body)
       (scope-seal sc))))
 
+;; Effect scope sugar: ($eff (E1 E2 ...) body...) automatically attaches (eff (E1 E2 ...) ...)
+;; to every $: function signature inside body (works at top-level, inside $module, $pub, and nested $eff!)
+($def! $eff
+  ($vau (effs . body) env
+    ($let ((rw-one
+             ($lambda (f)
+               ($if ($and (pair? f) (= (car f) '$:))
+                    (list '$: (cadr f) (list 'eff effs (caddr f)))
+                    ($if ($and (pair? f) (= (car f) '$pub))
+                         (cons '$pub (list (cons '$eff (cons effs (cdr f)))))
+                         f)))))
+      (cons '$begin (map rw-one body)))))
+
 ;; Polymorphic identity function
 ($forall (T)
   ($: id (fn (T) T))

@@ -1,12 +1,12 @@
 ;; sys/examples/m4_demo.opi - Opus-Sys Milestone 4 Demo
 ;; Demonstrates:
-;;   1. Tier 1 Aborting Effect ($effect Err) -> zero-cost Result + goto + deterministic RAII drop on abort
-;;   2. Tier 2 Tail-Resumable Effects ($effect Log, $effect Config) -> zero-heap Evidence Passing
-;;   3. Composing multiple effects (eff Err Log Config) with local eff-ctx checking
-;;   4. Nested $handle shadowing & forwarding to outer handler via stack context
-;;   5. Outer Box preserved while inner Box is dropped on inner $handle abort
+;;   1. Tier 1 Aborting Effect (Err) -> zero-cost Result + goto + deterministic RAII drop on abort
+;;   2. Tier 2 Tail-Resumable Effects (Log, Config) -> zero-heap Evidence Passing
+;;   3. $eff (Effects...) scope sugar & direct (Eff/op ...) calls (no $perform! needed!)
+;;   4. Multi-effect $handle (handling Config + Log in a single $handle!)
+;;   5. Nested $handle shadowing & forwarding to outer handler via stack context
+;;   6. Outer Box preserved while inner Box is dropped on inner $handle abort
 
-;; 1. Declare Algebraic Effects (unified first-class comptime $sig values bound via $def!)
 $def! Err
   $sig
     $: fail (fn (i32) never)
@@ -20,21 +20,21 @@ $def! Config
     $: port (fn () i64)
     $: timeout (fn () i64)
 
-;; 2. Aborting helper
-$: safe-div (fn (i64 i64) i64 (eff Err))
-$def! (safe-div a b)
-  $if (= b 0)
-    $perform! Err/fail 404
-    / a b
+;; 2. Aborting helper using $eff (Err) scope & direct (Err/fail 404)
+$eff (Err)
+  $: safe-div (fn (i64 i64) i64)
+  $def! (safe-div a b)
+    $if (= b 0) (Err/fail 404) (/ a b)
 
 ;; 3. Composed service holding a heap (Box i64) across an aborting call!
-$: load-with-resource (fn (i64) i64 (eff Err Log Config))
-$def! (load-with-resource denom)
-  $let ((res (box-new 999)))
-    $perform! Log/info "loading resource..."
-    $let ((p ($perform! Config/port)) (t ($perform! Config/timeout)))
-      $let ((q (safe-div p denom)))
-        + (box-val res) (+ q t)
+$eff (Err Log Config)
+  $: load-with-resource (fn (i64) i64)
+  $def! (load-with-resource denom)
+    $let ((res (box-new 999)))
+      Log/info "loading resource..."
+      $let ((p (Config/port)) (t (Config/timeout)))
+        $let ((q (safe-div p denom)))
+          + (box-val res) (+ q t)
 
 $: main (fn () i32)
 $def! (main)
@@ -42,40 +42,39 @@ $def! (main)
   print-str! "initial live-boxes:"
   print-i64! (live-boxes)
 
-  ;; Handle Log and Config at outer scope
+  ;; Single multi-effect $handle handling BOTH Config and Log!
   $handle
-    $handle
-      $begin
-        ;; Case A: Normal completion
-        $let ((ok-val ($handle (load-with-resource 2) ((Err/fail code) ($if (= code 404) -404 -1)))))
-          print-str! "ok-val (expect 5069):"
-          print-i64! ok-val
-        print-str! "live-boxes after ok:"
-        print-i64! (live-boxes)
+    $begin
+      ;; Case A: Normal completion
+      $let ((ok-val ($handle (load-with-resource 2) ((Err/fail code) ($if (= code 404) -404 -1)))))
+        print-str! "ok-val (expect 5069):"
+        print-i64! ok-val
+      print-str! "live-boxes after ok:"
+      print-i64! (live-boxes)
 
-        ;; Case B: Early abort with heap Box live inside load-with-resource!
-        $let ((err-val ($handle (load-with-resource 0) ((Err/fail code) ($if (= code 404) -404 -1)))))
-          print-str! "err-val (expect -404):"
-          print-i64! err-val
-        print-str! "live-boxes after abort (expect 0):"
-        print-i64! (live-boxes)
+      ;; Case B: Early abort with heap Box live inside load-with-resource!
+      $let ((err-val ($handle (load-with-resource 0) ((Err/fail code) ($if (= code 404) -404 -1)))))
+        print-str! "err-val (expect -404):"
+        print-i64! err-val
+      print-str! "live-boxes after abort (expect 0):"
+      print-i64! (live-boxes)
 
-        ;; Case C: Nested $handle shadowing + forwarding to outer Log handler
-        $handle
-          $perform! Log/info "hello from nested handler!"
-          (Log/info msg) ($begin (print-str! "[INNER] forwarding:") ($perform! Log/info msg))
+      ;; Case C: Nested $handle shadowing + forwarding to outer Log handler
+      $handle
+        Log/info "hello from nested handler!"
+        (Log/info msg) ($begin (print-str! "[INNER] forwarding:") (Log/info msg))
 
-        ;; Case D: Outer Box preserved across inner $handle abort while inner Box is dropped
-        $let ((outer-b (box-new 77)))
-          $let ((caught ($handle ($let ((inner-b (box-new 88))) ($begin ($perform! Err/fail 99) (box-val inner-b))) ((Err/fail c) ($if (= c 99) 100 0)))))
-            print-str! "caught (expect 100), live-boxes (expect 1), outer-b (expect 77):"
-            print-i64! caught
-            print-i64! (live-boxes)
-            print-i64! (box-val outer-b)
-        print-str! "live-boxes after outer-b scope (expect 0):"
-        print-i64! (live-boxes)
-      (Config/port) 8080
-      (Config/timeout) 30
+      ;; Case D: Outer Box preserved across inner $handle abort while inner Box is dropped
+      $let ((outer-b (box-new 77)))
+        $let ((caught ($handle ($let ((inner-b (box-new 88))) ($begin (Err/fail 99) (box-val inner-b))) ((Err/fail c) ($if (= c 99) 100 0)))))
+          print-str! "caught (expect 100), live-boxes (expect 1), outer-b (expect 77):"
+          print-i64! caught
+          print-i64! (live-boxes)
+          print-i64! (box-val outer-b)
+      print-str! "live-boxes after outer-b scope (expect 0):"
+      print-i64! (live-boxes)
+    (Config/port) 8080
+    (Config/timeout) 30
     (Log/info msg) ($begin (print-str! "[OUTER LOG]") (print-str! msg))
 
   print-str! "final live-boxes (expect 0):"

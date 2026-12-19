@@ -1,8 +1,8 @@
 ;; sys/examples/m10_systems_demo.opi - Milestone 10 Demo:
 ;;   1. Zero-lifetime 16B Slices: (Slice T), (MutSlice T), slice-of, mut-slice-of, subslice, str-as-bytes
 ;;   2. $unsafe raw pointers (Ptr T)/(MutPtr T) strictly encapsulated inside Vec & String
-;;   3. Allocator-polymorphic Alloc algebraic effect (System malloc/free + Custom Tracking Allocator!)
-;;   4. Generic parameterized MakeVec & file-as-expression sys/std/string.opi
+;;   3. Ambient $default-handle Alloc (works out of the box with NO $handle!) + custom Tracking Allocator override
+;;   4. $eff (Alloc) scope & direct (Alloc/alloc ...) calls (zero $perform! boilerplate!)
 
 $def! LibC
   $extern "C"
@@ -33,19 +33,6 @@ $def! (MakeVec T)
       $def! (cap v)
         . v cap
 
-      $: push! (fn ((Mut Vec) T) void (eff Alloc))
-      $def! (push! v val)
-        $when (= (. v len) (. v cap))
-          $let ((new-cap ($if (= (. v cap) (cast 0 usize)) (cast 4 usize) (* (. v cap) (cast 2 usize)))))
-            $let ((bytes (* new-cap (sizeof T))))
-              $let ((raw ($if (ptr-null? (. v data)) ($perform! Alloc/alloc bytes) ($perform! Alloc/realloc (cast (. v data) (MutPtr void)) bytes))))
-                set! (. v data) (cast raw (MutPtr T))
-                set! (. v cap) new-cap
-        $let ((idx (. v len)))
-          $unsafe
-            ptr-write! (ptr-add (. v data) idx) val
-          set! (. v len) (+ idx (cast 1 usize))
-
       $: get (fn ((Ref Vec) usize) T)
       $def! (get v i)
         $unsafe
@@ -63,13 +50,27 @@ $def! (MakeVec T)
           $unsafe
             ptr-read (ptr-add (. v data) new-len)
 
-      $: free! (fn ((Mut Vec)) void (eff Alloc))
-      $def! (free! v)
-        $unless (ptr-null? (. v data))
-          $perform! Alloc/free (cast (. v data) (MutPtr void))
-          set! (. v data) (mut-ptr-null T)
-          set! (. v len) (cast 0 usize)
-          set! (. v cap) (cast 0 usize)
+      $eff (Alloc)
+        $: push! (fn ((Mut Vec) T) void)
+        $def! (push! v val)
+          $when (= (. v len) (. v cap))
+            $let ((new-cap ($if (= (. v cap) (cast 0 usize)) (cast 4 usize) (* (. v cap) (cast 2 usize)))))
+              $let ((bytes (* new-cap (sizeof T))))
+                $let ((raw ($if (ptr-null? (. v data)) (Alloc/alloc bytes) (Alloc/realloc (cast (. v data) (MutPtr void)) bytes))))
+                  set! (. v data) (cast raw (MutPtr T))
+                  set! (. v cap) new-cap
+          $let ((idx (. v len)))
+            $unsafe
+              ptr-write! (ptr-add (. v data) idx) val
+            set! (. v len) (+ idx (cast 1 usize))
+
+        $: free! (fn ((Mut Vec)) void)
+        $def! (free! v)
+          $unless (ptr-null? (. v data))
+            Alloc/free (cast (. v data) (MutPtr void))
+            set! (. v data) (mut-ptr-null T)
+            set! (. v len) (cast 0 usize)
+            set! (. v cap) (cast 0 usize)
 
 $def! VecI64 (MakeVec i64)
 
@@ -101,32 +102,39 @@ $: g-frees i64
 $def! g-frees 0
 
 ;; Allocator-polymorphic workload using BOTH VecI64 and Str/String!
-$: run-workload (fn () i64 (eff Alloc))
-$def! (run-workload)
-  $let ((v (VecI64/new)))
-    $loop push-go ((i 1))
-      $when (<= i 10)
-        VecI64/push! (mut v) i
-        push-go (+ i 1)
-    VecI64/set! (mut v) (cast 0 usize) 100
-    $let ((last (VecI64/pop! (mut v))))
-      $let ((first (VecI64/get (ref v) (cast 0 usize))))
-        $let ((vlen (cast (VecI64/len (ref v)) i64)))
-          VecI64/free! (mut v)
-          $let ((s (Str/new)))
-            Str/push-str! (mut s) "Hello, "
-            Str/push-str! (mut s) "Opus-Sys"
-            Str/push-byte! (mut s) (cast 33 u8)
-            LibC/puts (Str/as-cstr (ref s))
-            $let ((slen (cast (Str/len (ref s)) i64)))
-              Str/free! (mut s)
-              ;; first=100, last=10, vlen=9, slen=16 -> total=135
-              + (+ first last) (+ vlen slen)
+$eff (Alloc)
+  $: run-workload (fn () i64)
+  $def! (run-workload)
+    $let ((v (VecI64/new)))
+      $loop push-go ((i 1))
+        $when (<= i 10)
+          VecI64/push! (mut v) i
+          push-go (+ i 1)
+      VecI64/set! (mut v) (cast 0 usize) 100
+      $let ((last (VecI64/pop! (mut v))))
+        $let ((first (VecI64/get (ref v) (cast 0 usize))))
+          $let ((vlen (cast (VecI64/len (ref v)) i64)))
+            VecI64/free! (mut v)
+            $let ((s (Str/new)))
+              Str/push-str! (mut s) "Hello, "
+              Str/push-str! (mut s) "Opus-Sys"
+              Str/push-byte! (mut s) (cast 33 u8)
+              LibC/puts (Str/as-cstr (ref s))
+              $let ((slen (cast (Str/len (ref s)) i64)))
+                Str/free! (mut s)
+                ;; first=100, last=10, vlen=9, slen=16 -> total=135
+                + (+ first last) (+ vlen slen)
 
 $: main (fn () i32)
 $def! (main)
-  LibC/puts "=== Opus-Sys Milestone 10: Slices, $unsafe, Alloc Effect, Vec & String ==="
-  ;; 1. Stack array -> (MutSlice i64) -> (Slice i64) -> subslice
+  LibC/puts "=== Opus-Sys Milestone 10: Slices, $unsafe, Ambient Alloc, Vec & String ==="
+  ;; 1. Ambient default Allocator: Str/String works directly in main with ZERO $handle!
+  $let ((greet (Str/new)))
+    Str/push-str! (mut greet) "[Ambient Default Alloc] Works with zero $handle!"
+    LibC/puts (Str/as-cstr (ref greet))
+    Str/free! (mut greet)
+
+  ;; 2. Stack array -> (MutSlice i64) -> (Slice i64) -> subslice
   $let ((arr (array-fill i64 5 0)))
     array-set! arr 0 10
     array-set! arr 1 20
@@ -143,7 +151,7 @@ $def! (main)
           print-i64! mid-sum
           print-str! "str-as-bytes \"ABC\" sum (expect 198):"
           print-i64! abc-sum
-          ;; 2. Run Vec + String workload under custom Tracking Allocator ($handle Alloc)
+          ;; 3. Override ambient Alloc with custom Tracking Allocator ($handle Alloc)
           $let ((work-res ($handle (run-workload) ((Alloc/alloc sz) (set! g-allocs (+ g-allocs 1)) (Sys/malloc sz)) ((Alloc/realloc p sz) (Sys/realloc p sz)) ((Alloc/free p) (set! g-frees (+ g-frees 1)) (Sys/free p)))))
             print-str! "Vec + String workload score (expect 135):"
             print-i64! work-res
