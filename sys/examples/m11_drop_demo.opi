@@ -1,0 +1,64 @@
+;; sys/examples/m11_drop_demo.opi - Milestone 11 Demo: User-Defined Deterministic RAII Drop
+;; Demonstrates:
+;;   1. Custom $impl! Drop Guard -> automatic LIFO drop on scope exit & early drop!
+;;   2. Drop order: custom Drop/drop! runs BEFORE dropping struct fields (Box)
+;;   3. Automatic RAII Drop on Err/fail abort paths (zero leaks!)
+;;   4. Owned Str/String with ZERO manual Str/free! calls
+
+$def! LibC
+  $extern "C"
+    $: puts (fn (str) i32)
+
+$def! Str ($load "sys/std/string.opi")
+
+$def! Err
+  $sig
+    $: fail (fn (i32) never)
+
+$: g-drops i64
+$def-mut! g-drops 0
+
+$def! Guard
+  $struct
+    $: id    i64
+    $: inner (Box i64)
+
+$impl! Drop Guard
+  $def! (drop! self)
+    print-str! "Dropping Guard id:"
+    print-i64! (. self id)
+    $unsafe (set! g-drops (+ g-drops 1))
+
+$eff (Err)
+  $: abort-with-resources (fn () i64)
+  $def! (abort-with-resources)
+    $let ((g (Guard 99 (box-new 777))) (mut s (Str/new)))
+      Str/push-str! (mut s) "auto-dropped on Err/fail!"
+      LibC/puts (Str/as-cstr (ref s))
+      Err/fail 500
+
+$: main (fn () i32)
+$def! (main)
+  LibC/puts "=== Opus-Sys Milestone 11: Deterministic Custom RAII Drop ==="
+  ;; 1. Normal scope exit: Guard(1) and Guard(2) drop automatically in LIFO order + Box freed!
+  $let ((g1 (Guard 1 (box-new 10))) (g2 (Guard 2 (box-new 20))))
+    print-str! "Inside scope live-boxes (expect 2):"
+    print-i64! (live-boxes)
+
+  print-str! "After scope live-boxes (expect 0):"
+  print-i64! (live-boxes)
+
+  ;; 2. Automatic RAII String with ZERO manual Str/free!
+  $let ((mut s (Str/new)))
+    Str/push-str! (mut s) "Zero manual free! RAII String works!"
+    LibC/puts (Str/as-cstr (ref s))
+
+  ;; 3. Abort path: both Guard(99) + its Box + Str/String drop automatically on Err/fail!
+  $let ((code ($handle (abort-with-resources) ((Err/fail c) (cast c i64)))))
+    $let ((nd ($unsafe g-drops)) (lb (live-boxes)))
+      print-str! "Caught Err code (expect 500):"
+      print-i64! code
+      print-str! "Total custom Drop calls (expect 3), live-boxes (expect 0):"
+      print-i64! nd
+      print-i64! lb
+      $if ($and (= code 500) (= nd 3) (= lb 0)) 0 1

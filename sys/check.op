@@ -19,7 +19,7 @@
      array-type? box-type? dyn-type? box-dyn?
      borrow-type? strip-borrow dyn-trait-name independent?
      array-elem array-len array-cname box-elem make-array-type
-     is-copy? needs-drop? drop-fn-name dyn-cname vtable-cname
+     is-copy? needs-drop? drop-fn-name ty-drop-impls dyn-cname vtable-cname
      comptime-only-type? int-prim? float-prim? numeric-prim?
      comptime-int? comptime-float? int-fits?
      type-size type-align make-struct-type make-enum-type
@@ -1942,7 +1942,17 @@
                 (error! (string-append "TraitError: incomplete $impl of '" (sym->string trait-sym)
                                        "' for '" tkey "': missing method '" (sym->string mname) "'"))))
             (chk-comp (cdr ms))))
-        (dict-set! impls tkey method-map)))))
+        (dict-set! impls tkey method-map)
+        ($when (= trait-sym 'Drop)
+          ($let ((cname ($cond
+                          ((struct-type? conc-t) (struct-cname conc-t))
+                          ((enum-type? conc-t) (enum-cname conc-t))
+                          (true false)))
+                 (drop-cnm (car (dict-get method-map 'drop!))))
+            ($unless cname
+              (error! (string-append "TraitError: $impl! Drop is only supported on $struct or $enum types, got '" tkey "'")))
+            (dict-set! (deref ty-drop-impls) cname drop-cnm)
+            (register-drop-type! conc-t)))))))
 
   ;; Process ($default-handle Eff ((Eff/op params...) body...) ...) -> global ambient Tier-2 handler!
   ($define! (process-default-handle! raw-eff-sym clauses tenv ct-env)
@@ -2109,27 +2119,35 @@
         ($unless mark-pub?
           ($let ((all-p2 (reverse (deref p2-rev))))
             (dict-del! (deref st-scope-p2) mod-name)
-            ($loop mp2 ((fs all-p2))
+            ;; Pass 2a: $impl! and $default-handle first (so Drop/traits/defaults are active for all fn bodies!)
+            ($loop mp2a ((fs all-p2))
               ($when (pair? fs)
                 ($let ((f (car fs)))
                   ($when (pair? f)
                     ($let ((hd (car f)) (args (cdr f)))
                       ($cond
-                        (($and (= hd '$def!) (pair? (car args)))
-                         ($let* ((lhs (car args))
-                                 (fnm (car lhs))
-                                 (pnames (cdr lhs))
-                                 (rest (cdr args))
-                                 (ft (env-get-local m-tenv fnm))
-                                 (cnm (dict-get fn-cnames fnm)))
-                           ($unless ft
-                             (error! (string-append "TypeError: module function '" (sym->string fnm) "' requires $:")))
-                           (check-fn-def! fnm cnm pnames ft rest m-tenv m-ct)))
                         ((= hd '$impl!)
                          (process-impl! (car args) (cadr args) (cdr (cdr args)) m-tenv m-ct))
                         ((= hd '$default-handle)
                          (process-default-handle! (car args) (cdr args) m-tenv m-ct))
                         (true ())))))
+                (mp2a (cdr fs))))
+            ;; Pass 2b: module function bodies
+            ($loop mp2 ((fs all-p2))
+              ($when (pair? fs)
+                ($let ((f (car fs)))
+                  ($when (pair? f)
+                    ($let ((hd (car f)) (args (cdr f)))
+                      ($when ($and (= hd '$def!) (pair? (car args)))
+                        ($let* ((lhs (car args))
+                                (fnm (car lhs))
+                                (pnames (cdr lhs))
+                                (rest (cdr args))
+                                (ft (env-get-local m-tenv fnm))
+                                (cnm (dict-get fn-cnames fnm)))
+                          ($unless ft
+                            (error! (string-append "TypeError: module function '" (sym->string fnm) "' requires $:")))
+                          (check-fn-def! fnm cnm pnames ft rest m-tenv m-ct))))))
                 (mp2 (cdr fs)))))))))
 
   ;; Instantiate a parameterized module generator: (MakeMod T1 ...) -> invokes $module $vau in child scope!

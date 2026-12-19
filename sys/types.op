@@ -213,10 +213,26 @@
          (all? ($lambda (f) (independent? (cadr f))) (struct-fields t)))
         (true true)))
 
+    ;; Custom RAII Drop registry: struct/enum C-name -> impl C function name (cleared in check-reset!)
+    ($define! ty-drop-impls (ref (dict)))
+
+    ($define! (custom-drop-cnm t)
+      ($cond
+        ((struct-type? t)
+         ($let ((k (struct-cname t)))
+           ($if (dict-has? (deref ty-drop-impls) k) (dict-get (deref ty-drop-impls) k) false)))
+        ((enum-type? t)
+         ($let ((k (enum-cname t)))
+           ($if (dict-has? (deref ty-drop-impls) k) (dict-get (deref ty-drop-impls) k) false)))
+        (true false)))
+
+    ($define! (has-custom-drop? t)
+      ($if (custom-drop-cnm t) true false))
+
     ;; Affine Copy vs Move classification:
     ;; Scalars, raw ptrs, fn ptrs, (Ref T), and (Slice T) are Copy;
-    ;; (Box T), (Mut T), and (MutSlice T) are Move-only;
-    ;; structs, enums, and arrays are Copy iff all components are Copy.
+    ;; (Box T), (Mut T), (MutSlice T), and any type implementing Drop are Move-only;
+    ;; structs, enums, and arrays are Copy iff all components are Copy and no custom Drop.
     ($define! (is-copy? t)
       ($cond
         ((prim-type? t)      true)
@@ -229,9 +245,11 @@
         ((box-type? t)       false)
         ((array-type? t)     (is-copy? (array-elem t)))
         ((struct-type? t)
-         (all? ($lambda (f) (is-copy? (cadr f))) (struct-fields t)))
+         ($and (not (has-custom-drop? t))
+               (all? ($lambda (f) (is-copy? (cadr f))) (struct-fields t))))
         ((enum-type? t)
-         (all? ($lambda (v) (all? is-copy? (caddr v))) (enum-variants t)))
+         ($and (not (has-custom-drop? t))
+               (all? ($lambda (v) (all? is-copy? (caddr v))) (enum-variants t))))
         (true true)))
 
     ($define! (needs-drop? t)
@@ -243,8 +261,8 @@
         ((dyn-type? t)       false)
         ((box-type? t)       true)
         ((array-type? t)     (needs-drop? (array-elem t)))
-        ((struct-type? t)    (any? ($lambda (f) (needs-drop? (cadr f))) (struct-fields t)))
-        ((enum-type? t)      (any? ($lambda (v) (any? needs-drop? (caddr v))) (enum-variants t)))
+        ((struct-type? t)    ($or (has-custom-drop? t) (any? ($lambda (f) (needs-drop? (cadr f))) (struct-fields t))))
+        ((enum-type? t)      ($or (has-custom-drop? t) (any? ($lambda (v) (any? needs-drop? (caddr v))) (enum-variants t))))
         (true false)))
 
     ($define! (type-align t)

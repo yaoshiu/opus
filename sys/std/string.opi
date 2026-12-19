@@ -72,3 +72,12 @@ $module
           set! (. s data) (mut-ptr-null u8)
           set! (. s len) (cast 0 usize)
           set! (. s cap) (cast 0 usize)
+
+  ;; Automatic RAII Drop: frees buffer on scope exit / Err abort (no-op if already freed!)
+  $impl! Drop String
+    $def! (drop! self)
+      $unless (ptr-null? (. self data))
+        Alloc/free (cast (. self data) (MutPtr void))
+        set! (. self data) (mut-ptr-null u8)
+        set! (. self len) (cast 0 usize)
+        set! (. self cap) (cast 0 usize)

@@ -158,6 +158,12 @@
                          f)))))
       (cons '$begin (map rw-one body)))))
 
+;; Built-in RAII Drop signature: ($impl! Drop MyType ($def! (drop! self) ...))
+;; Automatically invoked on scope exit, early return, and Err abort!
+($def! Drop
+  ($sig
+    ($: drop! (fn ((Mut Self)) void))))
+
 ;; Polymorphic identity function
 ($forall (T)
   ($: id (fn (T) T))

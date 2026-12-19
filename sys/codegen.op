@@ -9,6 +9,7 @@
      slice-type? mut-slice-type? slice-elem slice-cname
      borrow-type? strip-borrow dyn-trait-name ev-cname res-cname
      array-elem array-len array-cname box-elem needs-drop? drop-fn-name
+     has-custom-drop? custom-drop-cnm
      dyn-cname vtable-cname struct-cname struct-fields enum-cname enum-variants
      type->c type->string mangle-sym))
 
@@ -240,6 +241,9 @@
         ((struct-type? t)
          (string-append
            "static void " dfn "(" ct " *p) {\n"
+           ($if (has-custom-drop? t)
+                (string-append "  os_fn_" (custom-drop-cnm t) "(p);\n")
+                "")
            (string-join ""
              (map ($lambda (f)
                     ($if (needs-drop? (cadr f))
@@ -251,6 +255,9 @@
         ((enum-type? t)
          (string-append
            "static void " dfn "(" ct " *p) {\n"
+           ($if (has-custom-drop? t)
+                (string-append "  os_fn_" (custom-drop-cnm t) "(p);\n")
+                "")
            "  switch (p->tag) {\n"
            (string-join ""
              (map ($lambda (v)
@@ -1007,18 +1014,18 @@
           (string-join "" (map emit-ev-typedef ev-defs))
           (string-join "" (map emit-res-typedef res-defs))
           (emit-hctx-typedefs handler-fns)
-          "/* 4. Auto-Generated Deterministic RAII Drop Functions */\n"
-          (string-join "" (map emit-drop-fn drop-types))
-          "/* 5. Global Variables */\n"
+          "/* 4. Global Variables */\n"
           (string-join ""
             (map ($lambda (g)
                    (string-append "static " (type->c (caddr g)) " v_" (cadr g) ";\n"))
                  glob-irs))
-          "\n/* 5.5. External C FFI Declarations */\n"
+          "\n/* 5. External C FFI Declarations */\n"
           (string-join "" (map emit-extern-decl extern-fns))
           "\n/* 6. Function Prototypes */\n"
           (string-join ""
             (map ($lambda (f) (string-append (emit-fn-sig f) ";\n")) fn-irs))
+          "\n/* 6.5. Auto-Generated Deterministic RAII Drop Functions */\n"
+          (string-join "" (map emit-drop-fn drop-types))
           "\n/* 7. Static Const VTables & Thunks */\n"
           (string-join "" (map ($lambda (vt) (emit-vtable-def vt dyn-traits)) vtables))
           "/* 8. Lifted Tail-Effect Handler Functions */\n"

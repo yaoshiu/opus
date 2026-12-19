@@ -233,7 +233,7 @@
                          ($let* ((p-ct ($if (ct-scope? parent) (ct-scope-ct parent) parent))
                                  (p-te ($if (ct-scope? parent) (ct-scope-tenv parent) (env-new ())))
                                  (prev-hint (deref st-mod-hint))
-                                 (f-hint ($if prev-hint prev-hint (path->mod-sym path)))
+                                 (f-hint (path->mod-sym path))
                                  (f-scope (make-ct-scope f-hint (env-new p-ct) (env-new p-te) (dict) (dict)))
                                  (sp (split-last forms))
                                  (leading (car sp))

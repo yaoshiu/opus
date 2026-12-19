@@ -5,7 +5,7 @@
   ($import sys/types
     (ct-type? struct-type? enum-type? array-type? box-type? box-dyn?
      module-val? module-val-ct module-val-val module-val-cnames
-     array-elem box-elem needs-drop? drop-fn-name independent?
+     array-elem box-elem needs-drop? drop-fn-name independent? ty-drop-impls
      comptime-only-type? comptime-int? comptime-float?
      struct-cname struct-fields enum-variants mangle-sym type->string))
 
@@ -172,7 +172,8 @@
       (ref-set! st-default-ev-defs ())
       (ref-set! st-mut-vars (dict))
       (ref-set! st-globals (dict))
-      (ref-set! st-mut-globals (dict)))
+      (ref-set! st-mut-globals (dict))
+      (ref-set! ty-drop-impls (dict)))
 
     ($define! (register-drop-type! t)
       ($when (needs-drop? t)
