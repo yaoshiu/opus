@@ -255,16 +255,21 @@
               ($loop go-b ((bs (car args)))
                 ($when ($and (pair? bs) (not (deref bailed)))
                   ($let* ((b (car bs))
-                          (nm (car b))
-                          (rv (pe-eval (cadr b) sub ct-env fuel in-vau?)))
+                          (is-mut ($and (= (car b) 'mut) (= (length b) 3)))
+                          (nm ($if is-mut (cadr b) (car b)))
+                          (rhs ($if is-mut (caddr b) (cadr b)))
+                          (rv (pe-eval rhs sub ct-env fuel in-vau?)))
                     ($cond
                       ((pe-bail? rv) (ref-set! bailed true))
-                      (($or in-vau? ($and (pe-static-scalar? rv) (pe-can-inline-let? nm body)))
+                      (($and (not is-mut) ($or in-vau? ($and (pe-static-scalar? rv) (pe-can-inline-let? nm body))))
                        (env-def! sub nm rv))
                       (true
                        ($begin
                          (env-def! sub nm (list 'dynamic nm))
-                         (ref-set! kept-rev (cons (list nm (pe-residualize rv)) (deref kept-rev)))))))
+                         (ref-set! kept-rev (cons ($if is-mut
+                                                       (list 'mut nm (pe-residualize rv))
+                                                       (list nm (pe-residualize rv)))
+                                                  (deref kept-rev)))))))
                   (go-b (cdr bs))))
               ($if (deref bailed)
                    '(pe-bail)

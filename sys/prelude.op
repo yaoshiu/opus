@@ -56,6 +56,16 @@
                        (list '$let* (cdr bindings) b))
                  env)))))
 
+;; All-mutable $let-mut sugar: ($let-mut ((x 1) (y 2)) body...) -> nested ($let ((mut x 1)) ...)
+($def! $let-mut
+  ($vau (bindings . body) env
+    ($let ((b ($if (null? (cdr body)) (car body) (cons '$begin body))))
+      ($if (null? bindings)
+           (eval b env)
+           (eval (list '$let (list (cons 'mut (car bindings)))
+                       (list '$let-mut (cdr bindings) b))
+                 env)))))
+
 ;; ($while cond body...) -> lowers to zero-overhead C while via $loop
 ($def! $while
   ($vau (c . body) env

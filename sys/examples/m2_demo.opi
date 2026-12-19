@@ -38,7 +38,7 @@ $def! (main)
   print-str! "sizeof((array Vec3 4)) [expect 96]:"
   print-usize! (sizeof (array Vec3 4))
 
-  $let ((arr (array-fill Vec3 4 (Vec3 1.0 2.0 3.0))))
+  $let ((mut arr (array-fill Vec3 4 (Vec3 1.0 2.0 3.0))))
     ;; CPS $with-mut: zero-copy in-place mutation of arr[2], borrow ends at scope exit
     $with-mut (elem (array-at arr 2))
       scale-vec3! (mut elem) 10.0

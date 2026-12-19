@@ -118,7 +118,7 @@ $def! (main)
     print-i64! ({pair-fst _ f64} (ref pr))
 
   ;; B. Grouped $forall (T) Stack ($: Stack Type) + explicit {Stack i64} & {stack-cap i64}
-  $let ((s1 (: (stack-new 0) {Stack i64})) (s2 (stack-new 0.0)))
+  $let ((mut s1 (: (stack-new 0) {Stack i64})) (mut s2 (stack-new 0.0)))
     stack-push! (mut s1) 10
     stack-push! (mut s1) 20
     stack-push! (mut s2) 3.14

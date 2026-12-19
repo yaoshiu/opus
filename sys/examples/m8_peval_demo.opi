@@ -88,7 +88,7 @@ $def! (main)
   print-i64! (classify 99)
 
   ;; Prelude $let*, $for-range, $while, $when, $unless, $->, id
-  $let* ((sum 0) (k 0))
+  $let* ((mut sum 0) (mut k 0))
     $for-range (i 1 6)
       set! sum (+ sum i)
     $while (< k 3)

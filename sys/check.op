@@ -37,6 +37,7 @@
      st-type-origins st-gen-types st-gen-fns st-gen-fn-cache st-gen-impls
      st-clos-id st-clos-sigs st-fn-sig-info st-fn-irs st-glob-irs st-fn-cnames st-fn-defs
      st-extern-fns st-extern-map st-unsafe-depth st-default-effs st-default-ev-defs
+     st-mut-vars st-globals st-mut-globals
      hook-eval-gen-type hook-peval-ct-int hook-scope-eval! hook-extern-decl! st-mod-hint
      make-ct-scope ct-scope-prefix ct-scope-ct ct-scope-tenv ct-scope-cnames ct-scope-pub
      closure-struct? check-reset!
@@ -651,6 +652,29 @@
     ($unless (> (deref st-unsafe-depth) 0)
       (error! (string-append "SafetyError: '" op "' requires an $unsafe block"))))
 
+  ($define! (local-var? tenv sym)
+    ($cond
+      ((null? tenv) false)
+      ((null? (cdr tenv)) false)
+      ((dict-has? (car tenv) sym) true)
+      (true (local-var? (cdr tenv) sym))))
+
+  ($define! (assert-place-mutable! ctx tenv target)
+    ($let ((root (place-root-var target)))
+      ($when root
+        ($cond
+          ((local-var? tenv root)
+           ($let ((vt (env-get tenv root)))
+             ($unless ($or (mut-type? vt) (dict-has? (deref st-mut-vars) root))
+               (error! (string-append "MutabilityError: cannot " ctx " immutable binding '" (sym->string root)
+                                      "' (declare with (mut " (sym->string root) " ...))")))))
+          ((dict-has? (deref st-globals) root)
+           ($if (dict-has? (deref st-mut-globals) root)
+                (assert-unsafe! (string-append ctx " mutable global '" (sym->string root) "'"))
+                (error! (string-append "MutabilityError: cannot " ctx " immutable global '" (sym->string root)
+                                       "' (declare with $def-mut! and access inside $unsafe)"))))
+          (true ())))))
+
   ;; Bidirectional CHECK
   ($define! (check-expr tenv ct-env expr expected)
     ($cond
@@ -738,14 +762,16 @@
 
   ($define! (check-let tenv ct-env bindings body-exprs expected)
     ($let ((sub (env-new tenv))
-           (scope-vars (ref ())))
+           (scope-vars (ref ()))
+           (prev-mut (dict-clone (deref st-mut-vars))))
       ($let ((b-irs
               ($loop go ((bs bindings) (acc ()))
                 ($if (null? bs)
                      (reverse acc)
                      ($let* ((b (car bs))
-                             (nm (car b))
-                             (rhs (cadr b))
+                             (is-mut ($and (= (car b) 'mut) (= (length b) 3)))
+                             (nm ($if is-mut (cadr b) (car b)))
+                             (rhs ($if is-mut (caddr b) (cadr b)))
                              (decl-t (env-get-local sub nm))
                              (rhs-ir ($if decl-t
                                           (check-expr sub ct-env rhs decl-t)
@@ -757,12 +783,17 @@
                          (assert-independent! (string-append "local variable '" (sym->string nm) "'") vt))
                        (env-def! sub nm vt)
                        (own-bind! nm vt)
+                       ($if is-mut
+                            (dict-set! (deref st-mut-vars) nm true)
+                            ($when (dict-has? (deref st-mut-vars) nm)
+                              (dict-del! (deref st-mut-vars) nm)))
                        (ref-set! scope-vars (cons nm (deref scope-vars)))
                        (go (cdr bs) (cons (list nm vt rhs-ir) acc)))))))
         ($let* ((b-ir ($if expected
                            (check-seq sub ct-env body-exprs expected ())
                            (infer-seq sub ct-env body-exprs ())))
                 (drops (own-pop-scope! (reverse (deref scope-vars)))))
+          (ref-set! st-mut-vars prev-mut)
           (list 'let (ir-type b-ir) b-irs (wrap-drops b-ir drops))))))
 
   ($define! (check-with-elem tenv ct-env is-mut? spec body-exprs expected)
@@ -780,6 +811,8 @@
         (error! (string-append "TypeError: array-at expects (array T N), got '" (type->string at-raw) "'")))
       ($when ($and is-mut? (ref-type? at-raw))
         (error! "BorrowError: cannot take $with-mut element from immutable (ref array)"))
+      ($when is-mut?
+        (assert-place-mutable! "$with-mut" tenv arr-expr))
       ($when arr-root (check-not-borrowed! arr-root bmode))
       ($let* ((idx-ir (check-expr tenv ct-env idx-expr '(prim usize)))
               (elem-t (array-elem at))
@@ -1191,6 +1224,8 @@
           ($let ((vt (env-get tenv expr)))
             ($if vt
                  ($begin
+                   ($when ($and (not (local-var? tenv expr)) (dict-has? (deref st-mut-globals) expr))
+                     (assert-unsafe! (string-append "read mutable global '" (sym->string expr) "'")))
                    ($if (needs-drop? vt)
                         (own-move! expr)
                         (own-check-alive! expr))
@@ -1219,6 +1254,7 @@
             ($let* ((target (car args))
                     (t-ir (infer-place tenv ct-env target))
                     (tt (ir-type t-ir)))
+              (assert-place-mutable! "mutably borrow" tenv target)
               ($cond
                 ((mut-type? tt) t-ir)
                 ((ref-type? tt)
@@ -1280,6 +1316,7 @@
                 (error! (string-append "TypeError: box-set! expects (Box T), got '" (type->string bt-raw) "'")))
               ($when (ref-type? bt-raw)
                 (error! "BorrowError: cannot mutate through immutable (ref (Box T))"))
+              (assert-place-mutable! "box-set!" tenv (car args))
               ($let ((v-ir (check-expr tenv ct-env (cadr args) (box-elem bt))))
                 (list 'box-set! '(prim void) b-ir is-ptr v-ir))))
 
@@ -1322,6 +1359,7 @@
                 (error! (string-append "TypeError: array-set! expects (array T N), got '" (type->string at-raw) "'")))
               ($when (ref-type? at-raw)
                 (error! "BorrowError: cannot call array-set! on immutable (ref array)"))
+              (assert-place-mutable! "array-set!" tenv (car args))
               ($let ((i-ir (check-expr tenv ct-env (cadr args) '(prim usize)))
                      (v-ir (check-expr tenv ct-env (caddr args) (array-elem at))))
                 (list 'array-set! '(prim void) a-ir is-ptr i-ir v-ir))))
@@ -1339,6 +1377,7 @@
                     (rhs-ir (check-expr tenv ct-env (cadr args) (strip-borrow lt))))
               ($when (ref-type? lt)
                 (error! "BorrowError: cannot assign through immutable (ref ...)"))
+              (assert-place-mutable! "assign to" tenv (car args))
               (list 'set! '(prim void) lhs-ir rhs-ir)))
 
            ;; Control flow & algebraic effects
@@ -1825,27 +1864,30 @@
       (assert-independent! (string-append "return type of '" (sym->string fnm) "'") ret-t)
       ($when abort-eff
         (ensure-res-def! ret-t abort-eff))
-      (ref-set! st-own (dict))
-      (ref-set! st-loop-locked (dict))
-      (ref-set! st-active-borrows ())
-      (ref-set! st-eff-ctx effs)
-      (ref-set! st-abort-target ($if abort-eff (list 'fn ret-t abort-eff) false))
-      ($let ((benv (env-new tenv)))
-        ($loop bind-ps ((ps pnames) (ts ptypes))
-          ($when (pair? ps)
-            (assert-runtime-type! (string-append "param '" (sym->string (car ps)) "'") (car ts))
-            (env-def! benv (car ps) (car ts))
-            (own-bind! (car ps) (car ts))
-            (bind-ps (cdr ps) (cdr ts))))
-        ($let* ((pe-rest (peval-fn-body pnames rest ct-env))
-                (body-ir (check-seq benv ct-env pe-rest ret-t ()))
-                (drops (own-pop-scope! pnames))
-                (full-body (wrap-drops body-ir drops)))
-          (ref-set! st-eff-ctx ())
-          (ref-set! st-abort-target false)
-          (ref-set! st-fn-irs
-                    (cons (list fnm cnm pnames ptypes ret-t effs full-body)
-                          (deref st-fn-irs)))))))
+      ($let ((prev-mut (deref st-mut-vars)))
+        (ref-set! st-own (dict))
+        (ref-set! st-mut-vars (dict))
+        (ref-set! st-loop-locked (dict))
+        (ref-set! st-active-borrows ())
+        (ref-set! st-eff-ctx effs)
+        (ref-set! st-abort-target ($if abort-eff (list 'fn ret-t abort-eff) false))
+        ($let ((benv (env-new tenv)))
+          ($loop bind-ps ((ps pnames) (ts ptypes))
+            ($when (pair? ps)
+              (assert-runtime-type! (string-append "param '" (sym->string (car ps)) "'") (car ts))
+              (env-def! benv (car ps) (car ts))
+              (own-bind! (car ps) (car ts))
+              (bind-ps (cdr ps) (cdr ts))))
+          ($let* ((pe-rest (peval-fn-body pnames rest ct-env))
+                  (body-ir (check-seq benv ct-env pe-rest ret-t ()))
+                  (drops (own-pop-scope! pnames))
+                  (full-body (wrap-drops body-ir drops)))
+            (ref-set! st-eff-ctx ())
+            (ref-set! st-abort-target false)
+            (ref-set! st-mut-vars prev-mut)
+            (ref-set! st-fn-irs
+                      (cons (list fnm cnm pnames ptypes ret-t effs full-body)
+                            (deref st-fn-irs))))))))
 
   ;; Process ($impl Trait TargetType ($def! (m self ...) body...) ...)
   ($define! (process-impl! raw-trait-sym target-expr defs tenv ct-env)
@@ -2240,7 +2282,7 @@
                   (process-forall! (cadr f) (cdr (cdr f)) tenv ct-env)))
               (p-forall (cdr fs))))
 
-          ;; Pass 1.5: Top-level $impl! and $default-handle blocks (before function bodies run!)
+          ;; Pass 1.5: Top-level $impl!, $default-handle, and global mutability registration
           ($loop p-impl ((fs forms))
             ($when (pair? fs)
               ($let ((f (car fs)))
@@ -2250,14 +2292,22 @@
                      (process-impl! (cadr f) (caddr f) (cdr (cdr (cdr f))) tenv ct-env))
                     ((= (car f) '$default-handle)
                      (process-default-handle! (cadr f) (cdr (cdr f)) tenv ct-env))
+                    (($and (= (car f) '$def-mut!) (sym? (cadr f)))
+                     ($begin
+                       (dict-set! (deref st-globals) (cadr f) true)
+                       (dict-set! (deref st-mut-globals) (cadr f) true)))
+                    (($and (= (car f) '$def!) ($and (sym? (cadr f))
+                           (not ($or (env-get-local ct-env (cadr f))
+                                     ($or (is-type-def-rhs? (caddr f)) (is-mod-gen-call? (caddr f)))))))
+                     (dict-set! (deref st-globals) (cadr f) true))
                     (true ()))))
               (p-impl (cdr fs))))
 
-          ;; Pass 2: Type-check + ownership-check top-level runtime $def! functions and globals
+          ;; Pass 2: Type-check + ownership-check top-level runtime $def! / $def-mut! functions and globals
           ($loop p2 ((fs forms))
             ($when (pair? fs)
               ($let ((f (car fs)))
-                ($when ($and (pair? f) (= (car f) '$def!))
+                ($when ($and (pair? f) ($or (= (car f) '$def!) (= (car f) '$def-mut!)))
                   ($let ((lhs (cadr f))
                          (rest (cdr (cdr f))))
                     ($cond

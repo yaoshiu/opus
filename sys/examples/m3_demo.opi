@@ -71,7 +71,7 @@ $def! (main)
   print-usize! (sizeof (Box (dyn Display)))
 
   ;; 1. Zero-overhead static trait dispatch on concrete Point & Parameterized Module Stacks
-  $let ((p (Point 3.0 4.0)) (s1 (is/new 0)) (s2 (fs/new 0.0)))
+  $let ((p (Point 3.0 4.0)) (mut s1 (is/new 0)) (mut s2 (fs/new 0.0)))
     is/push! (mut s1) 10
     is/push! (mut s1) 20
     fs/push! (mut s2) 3.14

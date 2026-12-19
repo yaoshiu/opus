@@ -100,6 +100,9 @@
     ($define! st-unsafe-depth   (ref 0))       ;; > 0 inside ($unsafe ...) blocks
     ($define! st-default-effs   (ref (dict)))  ;; eff-sym -> true (ambient default handler registered)
     ($define! st-default-ev-defs (ref ()))     ;; list of (eff-sym h-cnms) for global default evidence
+    ($define! st-mut-vars       (ref (dict)))  ;; local var sym -> true if declared mutable via (mut x init)
+    ($define! st-globals        (ref (dict)))  ;; global sym -> true
+    ($define! st-mut-globals    (ref (dict)))  ;; global sym -> true if declared via $def-mut!
 
     ;; Forward hooks set by sys/check.op & sys/opus-sys.op so lower layers stay acyclic
     ($define! hook-eval-gen-type (ref false))
@@ -166,7 +169,10 @@
       (ref-set! st-load-cache (dict))
       (ref-set! st-unsafe-depth 0)
       (ref-set! st-default-effs (dict))
-      (ref-set! st-default-ev-defs ()))
+      (ref-set! st-default-ev-defs ())
+      (ref-set! st-mut-vars (dict))
+      (ref-set! st-globals (dict))
+      (ref-set! st-mut-globals (dict)))
 
     ($define! (register-drop-type! t)
       ($when (needs-drop? t)

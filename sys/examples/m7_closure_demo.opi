@@ -43,8 +43,8 @@ $def! (main)
       print-i64! (apply-twice (ref add-off) 10)
 
   ;; 3. Mutable $lambda (captures acc as (Mut i64) -> FnMut, non-Independent)
-  $let ((acc 0))
-    $let ((add-acc ($lambda ((x i64)) (set! acc (+ acc x)))))
+  $let ((mut acc 0))
+    $let ((mut add-acc ($lambda ((x i64)) (set! acc (+ acc x)))))
       call-three (mut add-acc)
     print-str! "borrowing FnMut acc after 10+20+30 (expect 60):"
     print-i64! acc

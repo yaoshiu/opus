@@ -95,17 +95,17 @@ $def! (sum-bytes s)
     $loop go ((i (cast 0 usize)) (acc 0))
       $if (< i n) (go (+ i (cast 1 usize)) (+ acc (cast (slice-get s i) i64))) acc
 
-;; Global counters for our custom Tracking Allocator handler
+;; Mutable global counters for our custom Tracking Allocator handler (requires $def-mut! + $unsafe!)
 $: g-allocs i64
-$def! g-allocs 0
+$def-mut! g-allocs 0
 $: g-frees i64
-$def! g-frees 0
+$def-mut! g-frees 0
 
 ;; Allocator-polymorphic workload using BOTH VecI64 and Str/String!
 $eff (Alloc)
   $: run-workload (fn () i64)
   $def! (run-workload)
-    $let ((v (VecI64/new)))
+    $let ((mut v (VecI64/new)))
       $loop push-go ((i 1))
         $when (<= i 10)
           VecI64/push! (mut v) i
@@ -115,7 +115,7 @@ $eff (Alloc)
         $let ((first (VecI64/get (ref v) (cast 0 usize))))
           $let ((vlen (cast (VecI64/len (ref v)) i64)))
             VecI64/free! (mut v)
-            $let ((s (Str/new)))
+            $let-mut ((s (Str/new)))
               Str/push-str! (mut s) "Hello, "
               Str/push-str! (mut s) "Opus-Sys"
               Str/push-byte! (mut s) (cast 33 u8)
@@ -129,13 +129,13 @@ $: main (fn () i32)
 $def! (main)
   LibC/puts "=== Opus-Sys Milestone 10: Slices, $unsafe, Ambient Alloc, Vec & String ==="
   ;; 1. Ambient default Allocator: Str/String works directly in main with ZERO $handle!
-  $let ((greet (Str/new)))
+  $let ((mut greet (Str/new)))
     Str/push-str! (mut greet) "[Ambient Default Alloc] Works with zero $handle!"
     LibC/puts (Str/as-cstr (ref greet))
     Str/free! (mut greet)
 
   ;; 2. Stack array -> (MutSlice i64) -> (Slice i64) -> subslice
-  $let ((arr (array-fill i64 5 0)))
+  $let ((mut arr (array-fill i64 5 0)))
     array-set! arr 0 10
     array-set! arr 1 20
     array-set! arr 2 30
@@ -152,10 +152,11 @@ $def! (main)
           print-str! "str-as-bytes \"ABC\" sum (expect 198):"
           print-i64! abc-sum
           ;; 3. Override ambient Alloc with custom Tracking Allocator ($handle Alloc)
-          $let ((work-res ($handle (run-workload) ((Alloc/alloc sz) (set! g-allocs (+ g-allocs 1)) (Sys/malloc sz)) ((Alloc/realloc p sz) (Sys/realloc p sz)) ((Alloc/free p) (set! g-frees (+ g-frees 1)) (Sys/free p)))))
-            print-str! "Vec + String workload score (expect 135):"
-            print-i64! work-res
-            print-str! "Tracking Allocator allocs / frees (expect 2 / 2, zero leaks!):"
-            print-i64! g-allocs
-            print-i64! g-frees
-            $if ($and (= full-sum 300) (= mid-sum 180) (= abc-sum 198) (= work-res 135) (= g-allocs 2) (= g-frees 2)) 0 1
+          $let ((work-res ($handle (run-workload) ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz)) ((Alloc/realloc p sz) (Sys/realloc p sz)) ((Alloc/free p) ($unsafe (set! g-frees (+ g-frees 1))) (Sys/free p)))))
+            $let ((na ($unsafe g-allocs)) (nf ($unsafe g-frees)))
+              print-str! "Vec + String workload score (expect 135):"
+              print-i64! work-res
+              print-str! "Tracking Allocator allocs / frees (expect 2 / 2, zero leaks!):"
+              print-i64! na
+              print-i64! nf
+              $if ($and (= full-sum 300) (= mid-sum 180) (= abc-sum 198) (= work-res 135) (= na 2) (= nf 2)) 0 1
