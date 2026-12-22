@@ -19,7 +19,7 @@
      array-type? box-type? dyn-type? box-dyn?
      borrow-type? strip-borrow dyn-trait-name independent?
      array-elem array-len array-cname box-elem make-array-type
-     is-copy? needs-drop? drop-fn-name ty-drop-impls dyn-cname vtable-cname
+     is-copy? needs-drop? drop-fn-name ty-drop-impls resolve-type dyn-cname vtable-cname
      comptime-only-type? int-prim? float-prim? numeric-prim?
      comptime-int? comptime-float? int-fits?
      type-size type-align make-struct-type make-enum-type
@@ -631,7 +631,7 @@
                  (inner ($cond ((borrow-type? bt) (strip-borrow bt))
                                ((box-type? bt)    (box-elem bt))
                                (true bt)))
-                 (st ($if (box-type? inner) (box-elem inner) inner))
+                 (st (resolve-type ($if (box-type? inner) (box-elem inner) inner)))
                  (eff-base ($if ($and (borrow-type? bt) (box-type? inner))
                                 (list 'deref-ptr inner base-ir)
                                 base-ir))
@@ -840,10 +840,16 @@
          (infer-seq tenv ct-env (cdr exprs) (cons e-ir acc))))))
 
   ($define! (check-match tenv ct-env scrut-expr arms expected)
-    ($let* ((s-ir (infer-place tenv ct-env scrut-expr))
-            (st-raw (ir-type s-ir))
-            (is-ptr (borrow-type? st-raw))
-            (et (strip-borrow st-raw)))
+    ($let* ((s-ir-raw (infer-place tenv ct-env scrut-expr))
+            (st-raw (ir-type s-ir-raw))
+            (is-mut-scrut (mut-type? st-raw))
+            (stripped (strip-borrow st-raw))
+            (is-boxed (box-type? stripped))
+            (s-ir ($if ($and (borrow-type? st-raw) is-boxed)
+                       (list 'deref-ptr stripped s-ir-raw)
+                       s-ir-raw))
+            (is-ptr ($or (borrow-type? st-raw) is-boxed))
+            (et (resolve-type ($if is-boxed (box-elem stripped) stripped))))
       ($unless (enum-type? et)
         (error! (string-append "TypeError: $match expects an $enum type, got '" (type->string st-raw) "'")))
       ($let ((seen (dict))
@@ -880,7 +886,11 @@
                                   ($loop bind-f ((bs bnames) (fs ftypes))
                                     ($when (pair? bs)
                                       ($when (!= (car bs) '_)
-                                        (env-def! sub (car bs) (car fs)))
+                                        ($let* ((ft (resolve-type (car fs)))
+                                                (bt ($if ($and is-ptr (not (is-copy? ft)))
+                                                         (list ($if is-mut-scrut 'mut 'ref) ft)
+                                                         ft)))
+                                          (env-def! sub (car bs) bt)))
                                       (bind-f (cdr bs) (cdr fs))))
                                   ($let ((b-ir ($if (deref res-ty)
                                                     (check-seq sub ct-env body-exprs (deref res-ty) ())
@@ -898,7 +908,7 @@
                                            (sym->string (enum-name et))
                                            "': missing variant '" (sym->string vn) "'"))))
                 (chk-all (cdr vs)))))
-          (list 'match (deref res-ty) s-ir is-ptr arm-irs)))))
+          (list 'match (deref res-ty) s-ir is-ptr arm-irs is-mut-scrut)))))
 
   ($define! (check-loop tenv ct-env loop-name bindings body-exprs expected)
     ($let ((sub (env-new tenv))
@@ -1302,10 +1312,33 @@
                     (bt (strip-borrow bt-raw)))
               ($unless (box-type? bt)
                 (error! (string-append "TypeError: box-val expects (Box T), got '" (type->string bt-raw) "'")))
-              ($let ((et (box-elem bt)))
+              ($let ((et (resolve-type (box-elem bt))))
                 ($unless (is-copy? et)
-                  (error! (string-append "OwnershipError: cannot copy non-Copy value '" (type->string et) "' out of Box")))
+                  (error! (string-append "OwnershipError: cannot copy non-Copy value '" (type->string et) "' out of Box (use box-ref)")))
                 (list 'box-val et b-ir is-ptr))))
+
+           ((= hd 'box-ref)
+            ($let* ((b-ir (infer-place tenv ct-env (car args)))
+                    (bt-raw (ir-type b-ir))
+                    (is-ptr (borrow-type? bt-raw))
+                    (bt (strip-borrow bt-raw)))
+              ($unless (box-type? bt)
+                (error! (string-append "TypeError: box-ref expects (Box T), got '" (type->string bt-raw) "'")))
+              ($let ((et (resolve-type (box-elem bt))))
+                (list 'box-borrow (list 'ref et) b-ir is-ptr))))
+
+           ((= hd 'box-mut)
+            ($let* ((b-ir (infer-place tenv ct-env (car args)))
+                    (bt-raw (ir-type b-ir))
+                    (is-ptr (borrow-type? bt-raw))
+                    (bt (strip-borrow bt-raw)))
+              ($unless (box-type? bt)
+                (error! (string-append "TypeError: box-mut expects (Box T), got '" (type->string bt-raw) "'")))
+              ($when (ref-type? bt-raw)
+                (error! "BorrowError: cannot take box-mut through immutable (ref (Box T))"))
+              (assert-place-mutable! "box-mut" tenv (car args))
+              ($let ((et (resolve-type (box-elem bt))))
+                (list 'box-borrow (list 'mut et) b-ir is-ptr))))
 
            ((= hd 'box-set!)
             ($let* ((b-ir (infer-place tenv ct-env (car args)))
@@ -2048,6 +2081,32 @@
           (ref-set! st-extern-fns
                     (cons (list c-name (cadr ft) (caddr ft)) (deref st-extern-fns)))))))
 
+  ;; Pre-bind all $struct / $enum names in a scope as ('rec qnm cnm) for self & mutual recursion
+  ($define! (prebind-named-types! forms ct-env mod-name)
+    ($loop go ((fs forms))
+      ($when (pair? fs)
+        ($let ((f (car fs)))
+          ($when (pair? f)
+            ($cond
+              (($or (= (car f) '$begin) (= (car f) '$pub))
+               (prebind-named-types! (cdr f) ct-env mod-name))
+              (($and (= (car f) '$def!)
+                     ($and (pair? (cdr f))
+                           ($and (sym? (cadr f))
+                                 ($and (pair? (cdr (cdr f)))
+                                       ($and (pair? (caddr f))
+                                             ($or (= (car (caddr f)) '$struct)
+                                                  (= (car (caddr f)) '$enum)))))))
+               ($let* ((nm (cadr f))
+                       (qnm ($if mod-name
+                                 (string->sym (string-append (sym->string mod-name) "/" (sym->string nm)))
+                                 nm))
+                       (cnm (string-append "os_" (mangle-sym qnm))))
+                 ($unless (env-get-local ct-env nm)
+                   (env-def! ct-env nm (list 'rec qnm cnm)))))
+              (true ()))))
+        (go (cdr fs)))))
+
   ;; Pending Pass-2 forms per active module scope (keyed by mod-name)
   ($define! st-scope-p2 (ref (dict)))
 
@@ -2060,6 +2119,7 @@
             (pub-set   (ct-scope-pub scope)))
       ($unless (dict-has? (deref st-scope-p2) mod-name)
         (dict-set! (deref st-scope-p2) mod-name (ref ())))
+      (prebind-named-types! raw-forms m-ct mod-name)
       ($let ((p2-rev (dict-get (deref st-scope-p2) mod-name)))
         ;; Pass 1: expand $vau (including $pub, $import & $extern's local $:!), register types, nested modules, and $:
         ($loop mp1 ((fs raw-forms))
@@ -2219,6 +2279,9 @@
                                    ($and (pair? (car body)) (= (car (car body)) '$module))))))
                     (dict-set! (deref st-fn-defs) (car lhs) (list (cdr lhs) body))))))
             (p0 (cdr fs))))
+
+        ;; Pass 0.5: Pre-bind top-level $struct/$enum names for self & mutual recursion
+        (prebind-named-types! init-forms ct-env false)
 
         ;; Pass 1: Comptime $vau expansion (including $import, $module & $extern!), value defs, and $:
         ($loop p1 ((fs init-forms))

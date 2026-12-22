@@ -8,8 +8,8 @@
     (prim-type? struct-type? enum-type? array-type? box-type? dyn-type? box-dyn?
      slice-type? mut-slice-type? slice-elem slice-cname
      borrow-type? strip-borrow dyn-trait-name ev-cname res-cname
-     array-elem array-len array-cname box-elem needs-drop? drop-fn-name
-     has-custom-drop? custom-drop-cnm
+     array-elem array-len array-cname box-elem is-copy? needs-drop? drop-fn-name
+     has-custom-drop? custom-drop-cnm resolve-type
      dyn-cname vtable-cname struct-cname struct-fields enum-cname enum-variants
      type->c type->string mangle-sym))
 
@@ -101,6 +101,12 @@
              "} " cnm ";\n\n")
            (string-append
              "typedef struct " cnm " { uint8_t tag; } " cnm ";\n\n"))))
+
+  ($define! (emit-type-fwd t)
+    ($cond
+      ((struct-type? t) (string-append "typedef struct " (struct-cname t) " " (struct-cname t) ";\n"))
+      ((enum-type? t)   (string-append "typedef struct " (enum-cname t) " " (enum-cname t) ";\n"))
+      (true "")))
 
   ($define! (emit-type-def t)
     ($cond
@@ -200,6 +206,11 @@
         "};\n\n")))
 
   ;; Emit deterministic RAII drop function for any non-Copy type
+  ($define! (emit-drop-proto t)
+    ($let ((dfn (drop-fn-name t))
+           (ct  (type->c t)))
+      (string-append "static void " dfn "(" ct " *p);\n")))
+
   ($define! (emit-drop-fn t)
     ($let ((dfn (drop-fn-name t))
            (ct  (type->c t)))
@@ -435,6 +446,11 @@
          ($let ((b-c (emit-expr (caddr ir)))
                 (is-ptr (car (cdr (cdr (cdr ir))))))
            ($if is-ptr (string-append "(**(" b-c "))") (string-append "(*(" b-c "))"))))
+
+        ((= tag 'box-borrow)
+         ($let ((b-c (emit-expr (caddr ir)))
+                (is-ptr (car (cdr (cdr (cdr ir))))))
+           ($if is-ptr (string-append "(*(" b-c "))") (string-append "(" b-c ")"))))
 
         ((= tag 'box-set!)
          ($let ((b-c (emit-expr (caddr ir)))
@@ -766,11 +782,16 @@
          ($let* ((s-ir (caddr ir))
                  (is-ptr (car (cdr (cdr (cdr ir)))))
                  (arms (car (cdr (cdr (cdr (cdr ir))))))
+                 (is-mut-scrut ($if (pair? (cdr (cdr (cdr (cdr (cdr ir))))))
+                                    (car (cdr (cdr (cdr (cdr (cdr ir))))))
+                                    false))
                  (scrut-t (cadr s-ir))
                  (tmp (fresh-tmp))
                  (res-tmp (fresh-tmp))
                  (is-v (void-type? ty))
-                 (op-acc ($if is-ptr "->" ".")))
+                 (op-acc ($if is-ptr "->" "."))
+                 (stripped (strip-borrow scrut-t))
+                 (et (resolve-type ($if (box-type? stripped) (box-elem stripped) stripped))))
            (string-append "({\n"
              "  " (type->c scrut-t) " " tmp " = " (emit-expr s-ir) ";\n"
              ($if is-v "" (string-append "  " (type->c ty) " " res-tmp ";\n"))
@@ -781,7 +802,6 @@
                               (tag-idx (cadr arm))
                               (bnames (caddr arm))
                               (b-ir (car (cdr (cdr (cdr arm)))))
-                              (et (strip-borrow scrut-t))
                               (vinfo ($if (= vname '_) false
                                           ($loop fv ((vs (enum-variants et)))
                                             ($if (null? vs) false
@@ -794,8 +814,11 @@
                             ($if (null? bs) acc
                                  (bind-c (cdr bs) (cdr fs) (+ i 1)
                                          ($if (= (car bs) '_) acc
-                                              (string-append acc "    " (type->c (car fs)) " v_" (mangle-sym (car bs))
-                                                             " = " tmp op-acc "u." (mangle-sym vname) "._" (show i) ";\n")))))
+                                              ($let* ((ft (resolve-type (car fs)))
+                                                      (borrow-fld ($and is-ptr (not (is-copy? ft))))
+                                                      (bty ($if borrow-fld (list ($if is-mut-scrut 'mut 'ref) ft) ft)))
+                                                (string-append acc "    " (type->c bty) " v_" (mangle-sym (car bs))
+                                                               " = " ($if borrow-fld "&" "") tmp op-acc "u." (mangle-sym vname) "._" (show i) ";\n"))))))
                           ($if ($or is-v (void-type? (cadr b-ir)))
                                (string-append "    " (emit-expr b-ir) ";\n")
                                (string-append "    " res-tmp " = " (emit-expr b-ir) ";\n"))
@@ -1006,7 +1029,9 @@
           "#include <string.h>\n"
           "#include <math.h>\n\n"
           "__attribute__((unused)) static int64_t os_live_boxes = 0;\n\n"
-          "/* 1. Flat C-ABI Struct, Array & Enum Definitions */\n"
+          "/* 1. Flat C-ABI Struct, Array & Enum Definitions (with forward typedefs for recursion) */\n"
+          (string-join "" (map emit-type-fwd type-defs))
+          "\n"
           (string-join "" (map emit-type-def type-defs))
           "/* 2. Dynamic Trait VTable & 16B Fat Pointer Definitions */\n"
           (string-join "" (map emit-dyn-trait-typedef dyn-traits))
@@ -1025,6 +1050,8 @@
           (string-join ""
             (map ($lambda (f) (string-append (emit-fn-sig f) ";\n")) fn-irs))
           "\n/* 6.5. Auto-Generated Deterministic RAII Drop Functions */\n"
+          (string-join "" (map emit-drop-proto drop-types))
+          "\n"
           (string-join "" (map emit-drop-fn drop-types))
           "\n/* 7. Static Const VTables & Thunks */\n"
           (string-join "" (map ($lambda (vt) (emit-vtable-def vt dyn-traits)) vtables))

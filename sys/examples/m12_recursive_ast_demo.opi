@@ -1,0 +1,68 @@
+;; sys/examples/m12_recursive_ast_demo.opi - Milestone 12 Demo:
+;;   1. Self-recursive $enum (Expr with (Box Expr) & (Box Self))
+;;   2. Mutually recursive $enum (Stmt <-> Expr)
+;;   3. Self-recursive $struct (IntList via (Box Self) / linked list)
+;;   4. Zero-copy recursive $match with borrowed non-Copy payloads + box-ref
+;;   5. Automatic deep recursive RAII drop of entire trees (live-boxes == 0!)
+
+$def! LibC
+  $extern "C"
+    $: puts (fn (str) i32)
+
+;; 1. Mutually recursive AST: Stmt mentions (Box Expr) BEFORE Expr is defined,
+;;    and Expr mentions (Box Stmt) and (Box Self)!
+$def! Stmt
+  $enum
+    Ret (Box Expr)
+    Seq (Box Self) (Box Self)
+
+$def! Expr
+  $enum
+    Lit i64
+    Neg (Box Self)
+    Add (Box Expr) (Box Expr)
+    Mul (Box Expr) (Box Expr)
+    Block (Box Stmt)
+
+;; 2. Self-recursive $struct (intrusive linked node via raw MutPtr Self)
+$def! ListNode
+  $struct
+    $: val  i64
+    $: next (MutPtr Self)
+
+;; Forward declarations for mutually recursive evaluators
+$: eval-expr (fn ((Ref Expr)) i64)
+$: eval-stmt (fn ((Ref Stmt)) i64)
+
+$def! (eval-expr e)
+  $match e
+    (Lit n) n
+    (Neg a) (- 0 (eval-expr (box-ref a)))
+    (Add a b) (+ (eval-expr (box-ref a)) (eval-expr (box-ref b)))
+    (Mul a b) (* (eval-expr (box-ref a)) (eval-expr (box-ref b)))
+    (Block s) (eval-stmt (box-ref s))
+
+$def! (eval-stmt s)
+  $match s
+    (Ret e) (eval-expr (box-ref e))
+    (Seq a b) ($begin (eval-stmt (box-ref a)) (eval-stmt (box-ref b)))
+
+$: main (fn () i32)
+$def! (main)
+  LibC/puts "=== Opus-Sys Milestone 12: Self & Mutually Recursive $struct/$enum AST ==="
+  ;; Build AST: ((10 + (3 * 4)) + -(Block (Seq (Ret 1) (Ret 5)))) = (10 + 12) - 5 = 17
+  $let ((ast (Add (box-new (Add (box-new (Lit 10)) (box-new (Mul (box-new (Lit 3)) (box-new (Lit 4)))))) (box-new (Neg (box-new (Block (box-new (Seq (box-new (Ret (box-new (Lit 1)))) (box-new (Ret (box-new (Lit 5)))))))))))))
+    $let ((val (eval-expr (ref ast))) (lb-in (live-boxes)))
+      print-str! "eval(ast) (expect 17):"
+      print-i64! val
+      print-str! "live-boxes while AST alive (expect 12):"
+      print-i64! lb-in
+      $let ((n (ListNode 42 (mut-ptr-null ListNode))))
+        print-str! "recursive struct ListNode.val (expect 42):"
+        print-i64! (. n val)
+
+  ;; When `ast` exits scope above, os_drop_Expr recursively frees ALL 12 Boxes across Expr <-> Stmt!
+  $let ((lb-out (live-boxes)))
+    print-str! "live-boxes after AST deep RAII drop (expect 0):"
+    print-i64! lb-out
+    $if (= lb-out 0) 0 1
