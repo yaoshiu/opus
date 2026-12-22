@@ -1,0 +1,73 @@
+;; sys/examples/m13_std_generics_demo.opi - Milestone 13 Demo:
+;;   1. Module-scoped $forall + cross-file $load/$import (sys/std/vec.opi & sys/std/option.opi)
+;;   2. Automatic Blanket ($impl! Drop Vec): ZERO manual free! even for nested {V/Vec Str/String}!
+;;   3. Element-wise drop-in-place! verified via custom ($impl! Drop TrackedItem) inside {V/Vec TrackedItem}
+;;   4. Coexisting generic enum instantiations ({Option i64} & {Option f64}) with zero variant collision
+
+$def! LibC
+  $extern "C"
+    $: puts (fn (str) i32)
+
+$def! Str ($load "sys/std/string.opi")
+$def! V   ($load "sys/std/vec.opi")
+$import "sys/std/option.opi" (Option some none is-some? is-none? unwrap-or)
+
+;; Custom RAII element type to prove Vec's Blanket Drop calls drop-in-place! on every remaining element
+$: g-item-drops i64
+$def-mut! g-item-drops 0
+
+$def! TrackedItem
+  $struct
+    $: id i64
+
+$impl! Drop TrackedItem
+  $def! (drop! self)
+    $unsafe
+      set! g-item-drops (+ g-item-drops (. self id))
+
+$: run-raii-vecs (fn () i64)
+$def! (run-raii-vecs)
+  ;; 1. Generic {V/Vec i64}: inferred V/push!, V/get, V/pop! + automatic Blanket Drop
+  $let ((mut nums ({V/new i64})))
+    V/push! (mut nums) 10
+    V/push! (mut nums) 20
+    V/push! (mut nums) 30
+    $let ((top (V/pop! (mut nums))) (first (V/get (ref nums) (cast 0 usize))))
+      ;; 2. Nested owned {V/Vec Str/String}: moves 2 Strings into Vec -> BOTH Strings + Vec buffer auto-drop!
+      $let ((mut words ({V/new Str/String})))
+        $let ((mut w1 (Str/new)))
+          Str/push-str! (mut w1) "Opus-Sys"
+          V/push! (mut words) w1
+        $let ((mut w2 (Str/new)))
+          Str/push-str! (mut w2) "RAII-Vec"
+          V/push! (mut words) w2
+        ;; 3. {V/Vec TrackedItem}: push id=100, 200, 300; pop 300 (drops at inner scope); 100+200 drop via Vec!
+        $let ((mut items ({V/new TrackedItem})))
+          V/push! (mut items) (TrackedItem 100)
+          V/push! (mut items) (TrackedItem 200)
+          V/push! (mut items) (TrackedItem 300)
+          $let ((popped (V/pop! (mut items))))
+            $let ((wlen (cast (V/len (ref words)) i64)))
+              ;; top=30, first=10, wlen=2 -> 42; popped (300) drops here, then items (100+200), words (2 Strings), nums!
+              + (+ top first) wlen
+
+$: main (fn () i32)
+$def! (main)
+  LibC/puts "=== Opus-Sys Milestone 13: Module $forall, Blanket Drop Vec & Option ==="
+  $let ((score (run-raii-vecs)))
+    $let ((dropped-sum ($unsafe g-item-drops)))
+      ;; 4. Generic Option(i64) & Option(f64) coexisting cleanly!
+      $let ((o1 (some 100)) (o2 ({none i64})) (o3 (some 3.5)) (o4 ({none f64})))
+        $let ((s1 (is-some? (ref o1))) (n2 (is-none? (ref o2))))
+          $let ((v1 (unwrap-or o1 0)) (v2 (unwrap-or o2 77)) (v3 (unwrap-or o3 0.0)) (v4 (unwrap-or o4 1.5)))
+            print-str! "RAII Vec score (expect 42):"
+            print-i64! score
+            print-str! "TrackedItem drop-in-place! ID sum (100+200+300, expect 600):"
+            print-i64! dropped-sum
+            print-str! "Option<i64> unwrap-or (expect 100, 77):"
+            print-i64! v1
+            print-i64! v2
+            print-str! "Option<f64> unwrap-or (expect 3.5, 1.5):"
+            print-f64! v3
+            print-f64! v4
+            $if ($and (= score 42) ($and (= dropped-sum 600) ($and s1 ($and n2 ($and (= v1 100) (= v2 77)))))) 0 1

@@ -1,0 +1,73 @@
+;; sys/std/vec.opi - Generic Allocator-Polymorphic RAII Vec(T) Module (Milestone 13)
+;; File-as-expression: evaluates to a first-class Module exporting $forall-quantified Vec & methods,
+;; with automatic Blanket ($impl! Drop Vec) that drops every element in place and frees the buffer!
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+
+  $pub
+    $forall (T)
+      $: Vec Type
+      $def! Vec
+        $struct
+          $: data (MutPtr T)
+          $: len  usize
+          $: cap  usize
+
+      $: new (fn () Vec)
+      $def! (new)
+        Vec (mut-ptr-null T) (cast 0 usize) (cast 0 usize)
+
+      $: len (fn ((Ref Vec)) usize)
+      $def! (len v)
+        . v len
+
+      $: cap (fn ((Ref Vec)) usize)
+      $def! (cap v)
+        . v cap
+
+      $: get (fn ((Ref Vec) usize) T)
+      $def! (get v i)
+        $unsafe
+          slice-get (slice-from-raw (. v data) (. v len)) i
+
+      $: set! (fn ((Mut Vec) usize T) void)
+      $def! (set! v i val)
+        $unsafe
+          slice-set! (mut-slice-from-raw (. v data) (. v len)) i val
+
+      $: pop! (fn ((Mut Vec)) T)
+      $def! (pop! v)
+        $let ((new-len (- (. v len) (cast 1 usize))))
+          set! (. v len) new-len
+          $unsafe
+            ptr-read (ptr-add (. v data) new-len)
+
+      $eff (Alloc)
+        $: push! (fn ((Mut Vec) T) void)
+        $def! (push! v val)
+          $when (= (. v len) (. v cap))
+            $let ((new-cap ($if (= (. v cap) (cast 0 usize)) (cast 4 usize) (* (. v cap) (cast 2 usize)))))
+              $let ((bytes (* new-cap (sizeof T))))
+                $let ((raw ($if (ptr-null? (. v data)) (Alloc/alloc bytes) (Alloc/realloc (cast (. v data) (MutPtr void)) bytes))))
+                  set! (. v data) (cast raw (MutPtr T))
+                  set! (. v cap) new-cap
+          $let ((idx (. v len)))
+            $unsafe
+              ptr-write! (ptr-add (. v data) idx) val
+            set! (. v len) (+ idx (cast 1 usize))
+
+      ;; Automatic Blanket RAII Drop: drops all live elements in place, then frees backing buffer!
+      $impl! Drop Vec
+        $def! (drop! self)
+          $unless (ptr-null? (. self data))
+            $let ((n (. self len)))
+              $loop drop-go ((i (cast 0 usize)))
+                $when (< i n)
+                  $unsafe
+                    drop-in-place! (ptr-add (. self data) i)
+                  drop-go (+ i (cast 1 usize))
+            Alloc/free (cast (. self data) (MutPtr void))
+            set! (. self data) (mut-ptr-null T)
+            set! (. self len) (cast 0 usize)
+            set! (. self cap) (cast 0 usize)

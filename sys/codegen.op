@@ -558,6 +558,13 @@
                         (emit-expr (car (cdr (cdr (cdr ir))))) "), ("
                         (emit-expr (car (cdr (cdr (cdr (cdr ir)))))) ")), (void)0)"))
 
+        ((= tag 'drop-in-place!)
+         ($let ((et (caddr ir))
+                (p-c (emit-expr (car (cdr (cdr (cdr ir)))))))
+           ($if (needs-drop? et)
+                (string-append "(" (drop-fn-name et) "(" p-c "), (void)0)")
+                (string-append "((void)(" p-c "))"))))
+
         ((= tag 'slice-of)
          ($let ((a-c (emit-expr (caddr ir)))
                 (is-ptr (car (cdr (cdr (cdr ir)))))

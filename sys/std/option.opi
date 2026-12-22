@@ -1,0 +1,37 @@
+;; sys/std/option.opi - Generic Option(T) Module (Milestone 13)
+;; File-as-expression: exports $forall-quantified Option enum & combinators.
+
+$module
+  $pub
+    $forall (T)
+      $: Option Type
+      $def! Option
+        $enum
+          None
+          Some T
+
+      $: none (fn () Option)
+      $def! (none)
+        None
+
+      $: some (fn (T) Option)
+      $def! (some x)
+        Some x
+
+      $: is-some? (fn ((Ref Option)) bool)
+      $def! (is-some? o)
+        $match o
+          None false
+          (Some _) true
+
+      $: is-none? (fn ((Ref Option)) bool)
+      $def! (is-none? o)
+        $match o
+          None true
+          (Some _) false
+
+      $: unwrap-or (fn (Option T) T)
+      $def! (unwrap-or o fallback)
+        $match o
+          None fallback
+          (Some v) v

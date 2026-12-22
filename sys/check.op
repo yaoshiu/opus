@@ -13,6 +13,7 @@
      sig-val? sig-val-name sig-val-msigs sig-val-impls
      module-val? module-val-name module-val-ct module-val-val module-val-cnames
      ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env
+     gen-type-ref? gen-fn-ref?
      never-type? void-type? ev-cname res-cname
      ref-type? mut-type? ptr-type? cptr-type? raw-ptr-type?
      slice-type? mut-slice-type? any-slice-type? slice-elem slice-cname
@@ -75,6 +76,29 @@
   ;; ============================================================================
   ;; $forall Generics: Injective Pattern Matching, Blanket $impl!, Monomorphization
   ;; ============================================================================
+  ($define! (resolve-gen-type-key ct-env sym)
+    ($if (not (sym? sym))
+         false
+         ($let ((v (resolve-ct-path ct-env sym)))
+           ($cond
+             (($and v (gen-type-ref? v)) (cadr v))
+             (($and (not (split-slash-path sym)) (dict-has? (deref st-gen-types) sym)) sym)
+             (true false)))))
+
+  ($define! (resolve-gen-fn-key ct-env sym)
+    ($if (not (sym? sym))
+         false
+         ($let ((v (resolve-ct-path ct-env sym)))
+           ($cond
+             (($and v (gen-fn-ref? v)) (cadr v))
+             (($and (not (split-slash-path sym)) (dict-has? (deref st-gen-fns) sym)) sym)
+             (true false)))))
+
+  ($define! (unwrap-fn-ast ast)
+    ($if ($and (pair? ast) (= (car ast) 'eff))
+         (unwrap-fn-ast (caddr ast))
+         ast))
+
   ($define! (eval-gen-type-vals! tnm eval-args)
     ($unless (dict-has? (deref st-gen-types) tnm)
       (error! (string-append "TypeError: unknown quantified type '" (sym->string tnm) "' in { ... }")))
@@ -111,10 +135,17 @@
                    (dict-set! (deref st-type-origins) (struct-cname res) (cons tnm eval-args)))
                  ($when (enum-type? res)
                    (dict-set! (deref st-type-origins) (enum-cname res) (cons tnm eval-args)))
+                 ;; Auto-apply any Blanket ($impl! Drop ...) rule for this instantiated generic type!
+                 ($when ($and ($or (struct-type? res) (enum-type? res))
+                              (dict-has? (deref st-traits) 'Drop))
+                   (resolve-impl-for! 'Drop res 0))
                  res))))))
 
-  ($define! (eval-gen-type! tnm raw-targs ct-env)
-    (eval-gen-type-vals! tnm (map ($lambda (a) (eval-type-expr ct-env a false)) raw-targs)))
+  ($define! (eval-gen-type! raw-tnm raw-targs ct-env)
+    ($let ((tnm (resolve-gen-type-key ct-env raw-tnm)))
+      ($unless tnm
+        (error! (string-append "TypeError: unknown quantified type '" (sym->string raw-tnm) "' in { ... }")))
+      (eval-gen-type-vals! tnm (map ($lambda (a) (eval-type-expr ct-env a false)) raw-targs))))
 
   ($define! (parse-forall-binders raw-bs ct-env)
     (map ($lambda (b)
@@ -137,6 +168,16 @@
              (true (error! (string-append "TypeError: invalid $forall binder " (show b))))))
          raw-bs))
 
+  ;; 4-arg helper (different arity from 5-arg match-type-pattern) to match type argument lists
+  ($define! (match-type-list env-tv subst pats concs)
+    ($let ((ct-env (car env-tv))
+           (tvar-set (cdr env-tv)))
+      ($loop go ((ps pats) (as concs))
+        ($if (null? ps)
+             true
+             ($and (match-type-pattern ct-env tvar-set (car ps) (car as) subst)
+                   (go (cdr ps) (cdr as)))))))
+
   ($define! (match-type-pattern ct-env tvar-set pat-ast conc-t subst)
     ($cond
       (($and (sym? pat-ast) (dict-has? tvar-set pat-ast))
@@ -146,19 +187,16 @@
               ($begin
                 (dict-set! subst pat-ast dt)
                 true))))
-      ;; Bare $forall-scoped type name inside its own $forall block (e.g. Stack -> {Stack T})
-      (($and (sym? pat-ast) ($and (dict-has? (deref st-gen-types) pat-ast) ($or (struct-type? conc-t) (enum-type? conc-t))))
-       ($let* ((gtinfo (dict-get (deref st-gen-types) pat-ast))
+      ;; Bare $forall-scoped type name inside its own $forall block (e.g. Vec -> {vec/Vec T})
+      (($and (sym? pat-ast) ($and (resolve-gen-type-key ct-env pat-ast) ($or (struct-type? conc-t) (enum-type? conc-t))))
+       ($let* ((gtkey (resolve-gen-type-key ct-env pat-ast))
+               (gtinfo (dict-get (deref st-gen-types) gtkey))
                (gbinders (car gtinfo))
                (cnm ($if (struct-type? conc-t) (struct-cname conc-t) (enum-cname conc-t))))
          ($if (dict-has? (deref st-type-origins) cnm)
               ($let ((orig (dict-get (deref st-type-origins) cnm)))
-                ($if ($and (= (car orig) pat-ast) (= (length (cdr orig)) (length gbinders)))
-                     ($loop m-gb ((ps gbinders) (as (cdr orig)))
-                       ($if (null? ps)
-                            true
-                            ($and (match-type-pattern ct-env tvar-set (car (car ps)) (car as) subst)
-                                  (m-gb (cdr ps) (cdr as)))))
+                ($if ($and (= (car orig) gtkey) (= (length (cdr orig)) (length gbinders)))
+                     (match-type-list (cons ct-env tvar-set) subst (map car gbinders) (cdr orig))
                      false))
               false)))
       (($and (pair? pat-ast) (= (car pat-ast) 'Ref))
@@ -167,25 +205,28 @@
        ($and (mut-type? conc-t) (match-type-pattern ct-env tvar-set (cadr pat-ast) (cadr conc-t) subst)))
       (($and (pair? pat-ast) (= (car pat-ast) 'Box))
        ($and (box-type? conc-t) (match-type-pattern ct-env tvar-set (cadr pat-ast) (box-elem conc-t) subst)))
-      (($and (pair? pat-ast) (= (car pat-ast) '*))
+      (($and (pair? pat-ast) ($or (= (car pat-ast) '*) (= (car pat-ast) 'MutPtr)))
        ($and (ptr-type? conc-t) (match-type-pattern ct-env tvar-set (cadr pat-ast) (cadr conc-t) subst)))
+      (($and (pair? pat-ast) (= (car pat-ast) 'Ptr))
+       ($and (cptr-type? conc-t) (match-type-pattern ct-env tvar-set (cadr pat-ast) (cadr conc-t) subst)))
+      (($and (pair? pat-ast) (= (car pat-ast) 'Slice))
+       ($and (slice-type? conc-t) (match-type-pattern ct-env tvar-set (cadr pat-ast) (slice-elem conc-t) subst)))
+      (($and (pair? pat-ast) (= (car pat-ast) 'MutSlice))
+       ($and (mut-slice-type? conc-t) (match-type-pattern ct-env tvar-set (cadr pat-ast) (slice-elem conc-t) subst)))
       (($and (pair? pat-ast) (= (car pat-ast) 'array))
        ($and (array-type? conc-t)
              ($and (= (caddr pat-ast) (array-len conc-t))
                    (match-type-pattern ct-env tvar-set (cadr pat-ast) (array-elem conc-t) subst))))
       ;; Explicit {Name T1 T2} / ($inst Name T1 T2) pattern
       (($and (pair? pat-ast) ($and (= (car pat-ast) '$inst) ($and (pair? (cdr pat-ast)) ($or (struct-type? conc-t) (enum-type? conc-t)))))
-       ($let ((cnm ($if (struct-type? conc-t) (struct-cname conc-t) (enum-cname conc-t)))
-              (ctor (cadr pat-ast))
-              (pargs (cdr (cdr pat-ast))))
+       ($let* ((cnm ($if (struct-type? conc-t) (struct-cname conc-t) (enum-cname conc-t)))
+               (raw-ctor (cadr pat-ast))
+               (ctor ($let ((k (resolve-gen-type-key ct-env raw-ctor))) ($if k k raw-ctor)))
+               (pargs (cdr (cdr pat-ast))))
          ($if (dict-has? (deref st-type-origins) cnm)
               ($let ((orig (dict-get (deref st-type-origins) cnm)))
                 ($if ($and (= (car orig) ctor) (= (length (cdr orig)) (length pargs)))
-                     ($loop m-iargs ((ps pargs) (as (cdr orig)))
-                       ($if (null? ps)
-                            true
-                            ($and (match-type-pattern ct-env tvar-set (car ps) (car as) subst)
-                                  (m-iargs (cdr ps) (cdr as)))))
+                     (match-type-list (cons ct-env tvar-set) subst pargs (cdr orig))
                      false))
               false)))
       (($and (pair? pat-ast) ($and (sym? (car pat-ast)) ($or (struct-type? conc-t) (enum-type? conc-t))))
@@ -193,11 +234,7 @@
          ($if (dict-has? (deref st-type-origins) cnm)
               ($let ((orig (dict-get (deref st-type-origins) cnm)))
                 ($if ($and (= (car orig) (car pat-ast)) (= (length (cdr orig)) (length (cdr pat-ast))))
-                     ($loop m-args ((ps (cdr pat-ast)) (as (cdr orig)))
-                       ($if (null? ps)
-                            true
-                            ($and (match-type-pattern ct-env tvar-set (car ps) (car as) subst)
-                                  (m-args (cdr ps) (cdr as)))))
+                     (match-type-list (cons ct-env tvar-set) subst (cdr pat-ast) (cdr orig))
                      false))
               false)))
       (true
@@ -262,9 +299,10 @@
                                     (bind-inst (cdr bs))))
                                 ($loop bind-gt ((gts local-gtypes))
                                   ($when (pair? gts)
-                                    (env-def! inst-ct (car gts)
-                                              (eval-gen-type-vals! (car gts)
-                                                (map ($lambda (b) (dict-get subst (car b))) binders)))
+                                    ($let ((gt (car gts)))
+                                      (env-def! inst-ct (car gt)
+                                                (eval-gen-type-vals! (cdr gt)
+                                                  (map ($lambda (b) (dict-get subst (car b))) binders))))
                                     (bind-gt (cdr gts))))
                                 (process-impl! trait-sym target-ast defs r-tenv inst-ct)
                                 (ref-set! st-own prev-own)
@@ -288,7 +326,7 @@
             (def-tenv (car (cdr (cdr (cdr (cdr ginfo))))))
             (def-ct-env (car (cdr (cdr (cdr (cdr (cdr ginfo)))))))
             (local-gtypes (car (cdr (cdr (cdr (cdr (cdr (cdr ginfo))))))))
-            (raw-ps (cadr raw-fn-ast)))
+            (raw-ps (cadr (unwrap-fn-ast raw-fn-ast))))
       ($when (!= (length args) (length raw-ps))
         (error! (string-append "TypeError: generic function '" (sym->string fnm)
                                "' expects " (show (length raw-ps)) " args, got " (show (length args)))))
@@ -357,9 +395,10 @@
                   (bind-inst (cdr bs))))
               ($loop bind-gt ((gts local-gtypes))
                 ($when (pair? gts)
-                  (env-def! inst-ct (car gts)
-                            (eval-gen-type-vals! (car gts)
-                              (map ($lambda (b) (dict-get subst (car b))) binders)))
+                  ($let ((gt (car gts)))
+                    (env-def! inst-ct (car gt)
+                              (eval-gen-type-vals! (cdr gt)
+                                (map ($lambda (b) (dict-get subst (car b))) binders))))
                   (bind-gt (cdr gts))))
               ($let ((concrete-ft (eval-type-expr inst-ct raw-fn-ast false)))
                 (dict-set! (deref st-gen-fn-cache) mkey (cons concrete-ft mcnm))
@@ -372,8 +411,8 @@
               (ref-set! st-cur-loop prev-loop)))
           (dict-get (deref st-gen-fn-cache) mkey)))))
 
-  ;; Process ($forall (binders...) body-forms...) quantified declaration scope
-  ($define! (process-forall! raw-binders body-forms tenv ct-env)
+  ;; Process ($forall (binders...) body-forms...) quantified declaration scope (top-level OR inside $module!)
+  ($define! (process-forall! raw-binders body-forms tenv ct-env mod-name pub-set mark-pub?)
     ($let* ((binders (parse-forall-binders raw-binders ct-env))
             (expanded (ct-expand-list ct-env body-forms))
             (sig-map (dict))
@@ -392,9 +431,15 @@
             ($when ($and (pair? f) (= (car f) '$def!))
               ($let ((args (cdr f)))
                 ($when ($and (sym? (car args)) (is-type-def-rhs? (cadr args)))
-                  ($let ((tnm (car args)) (rhs (cadr args)))
-                    (dict-set! (deref st-gen-types) tnm (list binders rhs ct-env))
-                    (ref-set! local-gtypes-rev (cons tnm (deref local-gtypes-rev))))))))
+                  ($let* ((tnm (car args))
+                          (canon ($if mod-name
+                                      (string->sym (string-append (sym->string mod-name) "/" (sym->string tnm)))
+                                      tnm))
+                          (rhs (cadr args)))
+                    (dict-set! (deref st-gen-types) canon (list binders rhs ct-env))
+                    (env-def! ct-env tnm (list 'gen-type-ref canon))
+                    ($when ($and mark-pub? pub-set) (dict-set! pub-set tnm true))
+                    (ref-set! local-gtypes-rev (cons (cons tnm canon) (deref local-gtypes-rev))))))))
           (fp15 (cdr fs))))
       ($let ((local-gtypes (reverse (deref local-gtypes-rev))))
         ;; Sub-pass 2: register generic $def! functions and generic/blanket $impl! rules
@@ -407,13 +452,18 @@
                     (($and (= hd '$def!) (pair? (car args)))
                      ($let* ((lhs (car args))
                              (fnm (car lhs))
+                             (canon ($if mod-name
+                                         (string->sym (string-append (sym->string mod-name) "/" (sym->string fnm)))
+                                         fnm))
                              (pnames (cdr lhs))
                              (fbody (cdr args)))
                        ($unless (dict-has? sig-map fnm)
                          (error! (string-append "TypeError: generic function '" (sym->string fnm)
                                                 "' inside $forall requires a $: signature")))
-                       (dict-set! (deref st-gen-fns) fnm
-                                  (list binders (dict-get sig-map fnm) pnames fbody tenv ct-env local-gtypes))))
+                       (dict-set! (deref st-gen-fns) canon
+                                  (list binders (dict-get sig-map fnm) pnames fbody tenv ct-env local-gtypes))
+                       (env-def! ct-env fnm (list 'gen-fn-ref canon))
+                       ($when ($and mark-pub? pub-set) (dict-set! pub-set fnm true))))
                     ((= hd '$impl!)
                      ($let* ((raw-tsym (car args))
                              (tsym (resolve-trait-sym ct-env raw-tsym))
@@ -698,6 +748,36 @@
                  (list 'lit-flt '(ct ComptimeFloat) expr)
                  (error! (string-append "TypeError: expected '" (type->string expected)
                                         "', got float literal " (show expr))))))
+
+      ;; Expected-enum unit variant (disambiguates generic enums like {Option i64} vs {Option f64}!)
+      (($and (sym? expr) ($and (enum-type? (resolve-type expected))
+             ($and (not (env-get tenv expr)) (enum-find-variant (resolve-type expected) expr))))
+       ($let* ((et (resolve-type expected))
+               (vinfo (enum-find-variant et expr))
+               (tag-idx (cadr vinfo))
+               (ftypes (caddr vinfo)))
+         ($when (pair? ftypes)
+           (error! (string-append "TypeError: variant '" (sym->string expr) "' requires " (show (length ftypes)) " args")))
+         (list 'enum-init et expr tag-idx ())))
+
+      ;; Expected-enum payload variant call: (Some x) checked against expected {Option T}
+      (($and (pair? expr) ($and (sym? (car expr)) ($and (enum-type? (resolve-type expected))
+             (enum-find-variant (resolve-type expected) (car expr)))))
+       ($let* ((et (resolve-type expected))
+               (vname (car expr))
+               (vargs (cdr expr))
+               (vinfo (enum-find-variant et vname))
+               (tag-idx (cadr vinfo))
+               (ftypes (caddr vinfo)))
+         ($when (!= (length vargs) (length ftypes))
+           (error! (string-append "TypeError: variant '" (sym->string vname)
+                                  "' expects " (show (length ftypes)) " args, got " (show (length vargs)))))
+         ($let ((p-irs
+                 ($loop chk-p ((as vargs) (fs ftypes) (acc ()))
+                   ($if (null? as) (reverse acc)
+                        (chk-p (cdr as) (cdr fs)
+                               (cons (check-expr tenv ct-env (car as) (car fs)) acc))))))
+           (list 'enum-init et vname tag-idx p-irs))))
 
       (($and (pair? expr) (= (car expr) '$if))
        ($let* ((args (cdr expr))
@@ -1551,6 +1631,17 @@
                   (error! (string-append "TypeError: memcpy! src expects Ptr/MutPtr, got '" (type->string (ir-type src-ir)) "'")))
                 (list 'memcpy! '(prim void) dst-ir src-ir n-ir))))
 
+           ((= hd 'drop-in-place!)
+            ($begin
+              (assert-unsafe! "drop-in-place!")
+              ($let* ((p-ir (infer-expr tenv ct-env (car args)))
+                      (pt (ir-type p-ir)))
+                ($unless (ptr-type? pt)
+                  (error! (string-append "TypeError: drop-in-place! expects MutPtr, got '" (type->string pt) "'")))
+                ($let ((et (resolve-type (cadr pt))))
+                  (register-drop-type! et)
+                  (list 'drop-in-place! '(prim void) et p-ir)))))
+
            ;; Slice construction & operations (non-Independent 16B fat pointers)
            ((= hd 'slice-of)
             ($let* ((a-ir (infer-expr tenv ct-env (car args)))
@@ -1789,22 +1880,25 @@
 
            ;; Explicit/partial $forall instantiation call: ({target T1 _ ...} args...) == (($inst target T1 _ ...) args...)
            (($and (pair? hd) ($and (= (car hd) '$inst) (pair? (cdr hd))))
-            ($let ((target (cadr hd))
-                   (targs (cdr (cdr hd))))
+            ($let* ((target (cadr hd))
+                    (targs (cdr (cdr hd)))
+                    (gtkey (resolve-gen-type-key ct-env target))
+                    (gfkey (resolve-gen-fn-key ct-env target)))
               ($cond
-                ((dict-has? (deref st-gen-types) target)
+                (gtkey
                  ($let ((st (eval-gen-type! target targs ct-env)))
                    ($unless (struct-type? st)
                      (error! (string-append "TypeError: expected struct type, got " (type->string st))))
                    (check-struct-init tenv ct-env st args)))
-                ((dict-has? (deref st-gen-fns) target)
-                 ($let ((inst (instantiate-gen-fn! target targs args tenv ct-env)))
+                (gfkey
+                 ($let ((inst (instantiate-gen-fn! gfkey targs args tenv ct-env)))
                    (check-fn-call tenv ct-env (sym->string target) (car inst) (cdr inst) args)))
                 (true (error! (string-append "TypeError: unknown $forall target '" (sym->string target) "' in { ... }"))))))
 
-           ;; Generic $forall function call (infer type args & monomorphize on demand!)
-           (($and (sym? hd) (dict-has? (deref st-gen-fns) hd))
-            ($let ((inst (instantiate-gen-fn! hd false args tenv ct-env)))
+           ;; Generic $forall function call (supports top-level, Mod/fn, and imported generic fns!)
+           (($and (sym? hd) (resolve-gen-fn-key ct-env hd))
+            ($let* ((gfkey (resolve-gen-fn-key ct-env hd))
+                    (inst (instantiate-gen-fn! gfkey false args tenv ct-env)))
               (check-fn-call tenv ct-env (sym->string hd) (car inst) (cdr inst) args)))
 
            ;; Direct call syntax on closure values / (Ref Closure) / (Mut Closure) / (Box (dyn (Fn ...)))
@@ -2173,6 +2267,8 @@
                             (dict-set! fn-cnames nm cnm)
                             (dict-set! (deref st-fn-cnames) nm cnm)
                             ($when mark-pub? (dict-set! pub-set nm true))))
+                         ((= hd '$forall)
+                          (process-forall! (car args) (cdr args) m-tenv m-ct mod-name pub-set mark-pub?))
                          (true ()))))
                    (mp1 (cdr fs))))))))
         ;; Pass 2 (runs once at end of outer $module body, after ALL private & $pub Pass 1 decls!)
@@ -2360,7 +2456,7 @@
             ($when (pair? fs)
               ($let ((f (car fs)))
                 ($when ($and (pair? f) (= (car f) '$forall))
-                  (process-forall! (cadr f) (cdr (cdr f)) tenv ct-env)))
+                  (process-forall! (cadr f) (cdr (cdr f)) tenv ct-env false false false)))
               (p-forall (cdr fs))))
 
           ;; Pass 1.5: Top-level $impl!, $default-handle, and global mutability registration

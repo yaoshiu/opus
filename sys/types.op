@@ -113,12 +113,20 @@
     ($define! (strip-borrow t)
       ($if (borrow-type? t) (cadr t) t))
 
+    ($define! (gen-type-ref? t)
+      ($and (pair? t) (= (car t) 'gen-type-ref)))
+
+    ($define! (gen-fn-ref? t)
+      ($and (pair? t) (= (car t) 'gen-fn-ref)))
+
     ($define! (comptime-only-type? t)
       ($cond
         ((ct-type? t) true)
         ((sig-val? t) true)
         ((module-val? t) true)
         ((ct-vau? t) true)
+        ((gen-type-ref? t) true)
+        ((gen-fn-ref? t) true)
         (true false)))
 
     ($define! (int-prim? t)
