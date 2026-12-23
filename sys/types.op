@@ -59,8 +59,18 @@
     ($define! (ct-vau-sig t)
       ($let ((rest (cdr (cdr (cdr (cdr (cdr t)))))))
         ($if (pair? rest) (car rest) false)))
-    ($define! (ct-vau-with-sig v sig)
-      (list 'ct-vau (ct-vau-params v) (ct-vau-eparam v) (ct-vau-body v) (ct-vau-env v) sig))
+    ($define! (ct-vau-tenv t)
+      ($let ((rest (cdr (cdr (cdr (cdr (cdr t)))))))
+        ($if ($and (pair? rest) (pair? (cdr rest))) (cadr rest) false)))
+    ($define! (ct-vau-with-sig v sig def-tenv)
+      (list 'ct-vau (ct-vau-params v) (ct-vau-eparam v) (ct-vau-body v) (ct-vau-env v) sig def-tenv))
+
+    ;; First-class hygienic function reference embedded in ASTs: ('fn-ref sym fn-type cname)
+    ($define! (fn-ref? t)
+      ($and (pair? t) (= (car t) 'fn-ref)))
+    ($define! (fn-ref-sym t)   (cadr t))
+    ($define! (fn-ref-type t)  (caddr t))
+    ($define! (fn-ref-cname t) (car (cdr (cdr (cdr t)))))
 
     ($define! (expr-type? t)
       ($and (pair? t) (= (car t) 'expr)))
@@ -152,6 +162,7 @@
         ((expr-type? t) true)
         ((vau-type? t) true)
         ((ct-val? t) true)
+        ((fn-ref? t) true)
         ((sig-val? t) true)
         ((module-val? t) true)
         ((ct-vau? t) true)
@@ -467,6 +478,17 @@
            (null? ys)
            ($and (type-eq? (car xs) (car ys))
                  (type-list-eq? (cdr xs) (cdr ys)))))
+
+    ($define! (unify-pair-types a b)
+      ($cond
+        ((type-eq? a b) a)
+        (($and (comptime-int? a) (int-prim? b)) b)
+        (($and (int-prim? a) (comptime-int? b)) a)
+        (($and (comptime-float? a) (float-prim? b)) b)
+        (($and (float-prim? a) (comptime-float? b)) a)
+        (($and (prim-type? a) (= (cadr a) 'never)) b)
+        (($and (prim-type? b) (= (cadr b) 'never)) a)
+        (true false)))
 
     ($define! (type->string t)
       ($cond

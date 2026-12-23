@@ -8,10 +8,10 @@
 
 ($module
   ($import sys/types
-    (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig
-     ct-val? ct-val-val type-size))
+    (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig ct-vau-tenv
+     ct-val? ct-val-val fn-type? type-size))
   ($import sys/state
-    (env-new env-def! env-get resolve-ct-path st-fn-defs))
+    (env-new env-def! env-get resolve-ct-path resolve-val-path st-fn-defs))
   ($import sys/teval
     (eval-type-expr))
 
@@ -64,8 +64,8 @@
       (true false)))
 
   ;; Check if a $let binding `nm` is safe to propagate as Static into `forms`
-  ;; (False if mutated, borrowed via ref/mut, or captured inside a closure!)
-  ($define! (pe-can-inline-let? nm forms)
+  ;; (False if mutated, borrowed via ref/mut, or referenced inside deferred forms/closures/typed $vau!)
+  ($define! (pe-can-inline-let? nm forms ct-env)
     ($define! (ok? e)
       ($cond
         ((not (pair? e)) true)
@@ -77,7 +77,11 @@
                      ($and (pair? (car args)) ($and (= (car (car args)) '.) (= (cadr (car args)) nm)))))
                    false
                    (all? ok? args)))
-             (($or (= hd '$lambda) (= hd '$move-lambda))
+             (($or (= hd '$lambda) ($or (= hd '$move-lambda) ($or (= hd '$match)
+              ($or (= hd '$handle) ($or (= hd '$with-ref) ($or (= hd '$with-mut) (= hd '$unsafe)))))))
+              (not (pe-mentions? nm args)))
+             (($and (sym? hd) ($and (resolve-ct-path ct-env hd)
+                    ($and (ct-vau? (resolve-ct-path ct-env hd)) (ct-vau-sig (resolve-ct-path ct-env hd)))))
               (not (pe-mentions? nm args)))
              (true (all? ok? e)))))))
     (all? ok? forms))
@@ -202,9 +206,14 @@
             ($if v
                  v
                  ($let ((cv (resolve-ct-path ct-env expr)))
-                   ($if ($and cv (ct-val? cv))
-                        (list 'static (ct-val-val cv))
-                        (list 'dynamic expr))))))))
+                   ($cond
+                     (($and cv (ct-val? cv)) (list 'static (ct-val-val cv)))
+                     (($and (pair? in-vau?) (car in-vau?))
+                      ($let ((vp (resolve-val-path (car in-vau?) (cdr in-vau?) expr)))
+                        ($if ($and vp (fn-type? (car vp)))
+                             (list 'static (list 'fn-ref expr (car vp) (cdr vp)))
+                             (list 'dynamic expr))))
+                     (true (list 'dynamic expr)))))))))
       ((pair? expr)
        ($let ((hd (car expr)) (args (cdr expr)))
          ($cond
@@ -267,7 +276,16 @@
                           (rv (pe-eval rhs sub ct-env fuel in-vau?)))
                     ($cond
                       ((pe-bail? rv) (ref-set! bailed true))
-                      (($and (not is-mut) ($or in-vau? ($and (pe-static-scalar? rv) (pe-can-inline-let? nm body))))
+                      ;; Private $vau $let: static & simple-sym bind directly; complex dynamic exprs hoist to fresh _pe_N!
+                      (($and in-vau? (not is-mut))
+                       ($cond
+                         ((pe-static? rv) (env-def! sub nm rv))
+                         (($and (= (car rv) 'dynamic) (sym? (cadr rv))) (env-def! sub nm rv))
+                         (true
+                          ($let ((tmp (pe-fresh-sym)))
+                            (env-def! sub nm (list 'dynamic tmp))
+                            (ref-set! kept-rev (cons (list tmp (pe-residualize rv)) (deref kept-rev)))))))
+                      (($and (not is-mut) ($and (pe-static-scalar? rv) (pe-can-inline-let? nm (append (cdr bs) body) ct-env)))
                        (env-def! sub nm rv))
                       (true
                        ($begin
@@ -413,17 +431,18 @@
                    (pe-run-loop lnm pnames pargs lbody lenv ct-env fuel in-vau?))))
 
            ;; Mixed-stage $vau operative call!
-           ;; Typed $vau (with $: (vau ...)) is deferred to check.op so Sym / (Expr T) contracts are verified BEFORE expansion!
+           ;; Typed $vau (with $: (vau ...)) is deferred to expr.op so Sym / (Expr T) contracts are verified BEFORE expansion!
            (($and (sym? hd) ($and (resolve-ct-path ct-env hd) (ct-vau? (resolve-ct-path ct-env hd))))
             ($let ((vau-val (resolve-ct-path ct-env hd)))
               ($if (ct-vau-sig vau-val)
                    (list 'dynamic expr)
-                   ($let ((sub (env-new pe-env))
-                          (ep (ct-vau-eparam vau-val)))
+                   ($let* ((sub (env-new ()))
+                           (ep (ct-vau-eparam vau-val))
+                           (vau-ctx (cons (ct-vau-tenv vau-val) (ct-vau-env vau-val))))
                      (pe-bind-vau-params! sub (ct-vau-params vau-val) args)
                      ($when ($and (sym? ep) (!= ep '_))
                        (env-def! sub ep (list 'static (cons pe-env ct-env))))
-                     ($let ((res (pe-eval-seq (ct-vau-body vau-val) sub ct-env (- fuel 1) true)))
+                     ($let ((res (pe-eval-seq (ct-vau-body vau-val) sub (ct-vau-env vau-val) (- fuel 1) vau-ctx)))
                        ($cond
                          ((pe-bail? res) '(pe-bail))
                          ;; If $vau returned a quoted AST list/sym (M5 macro style), PE the generated AST!
@@ -432,7 +451,7 @@
                          (true res)))))))
 
            ;; Mixed-stage pure function specialization & CTFE!
-           (($and (sym? hd) (dict-has? (deref st-fn-defs) hd))
+           (($and (sym? hd) ($and (not (pair? in-vau?)) (dict-has? (deref st-fn-defs) hd)))
             ($let* ((pargs (map ($lambda (a) (pe-eval a pe-env ct-env fuel in-vau?)) args))
                     (has-static (any? pe-static-scalar? pargs))
                     (has-borrow (any? ($lambda (v)
@@ -469,12 +488,18 @@
                         (list 'dynamic (cons hd (map pe-residualize pargs))))))
                 (true (list 'dynamic (cons hd (map pe-residualize pargs)))))))
 
-           ;; General call: partially evaluate arguments, keep call residual
+           ;; General call: partially evaluate arguments; inside $vau embed lexical fn-ref for definition-site hygiene!
            (true
-            ($let ((pargs (map ($lambda (a) (pe-eval a pe-env ct-env fuel in-vau?)) args)))
+            ($let* ((pargs (map ($lambda (a) (pe-eval a pe-env ct-env fuel in-vau?)) args))
+                    (hyg-hd ($if ($and (pair? in-vau?) ($and (car in-vau?) (sym? hd)))
+                                 ($let ((vp (resolve-val-path (car in-vau?) (cdr in-vau?) hd)))
+                                   ($if ($and vp (fn-type? (car vp)))
+                                        (list 'fn-ref hd (car vp) (cdr vp))
+                                        hd))
+                                 hd)))
               ($if (any? pe-bail? pargs)
                    '(pe-bail)
-                   (list 'dynamic (cons hd (map pe-residualize pargs)))))))))
+                   (list 'dynamic (cons hyg-hd (map pe-residualize pargs)))))))))
       (true (list 'dynamic expr))))
 
   ($pub
@@ -490,19 +515,21 @@
                  ($if (pe-bail? r) e (pe-residualize r))))
              body-forms)))
 
-    ;; Expand a typed $vau call via online peval (handles both quoted-AST macros and mixed-stage eval!)
-    ($define! (peval-expand-vau vau-val args ct-env)
-      ($let* ((pe-env (env-new ()))
-              (sub (env-new pe-env))
-              (ep (ct-vau-eparam vau-val)))
+    ;; Expand a typed $vau call via online peval with strict definition-site lexical hygiene!
+    ($define! (peval-expand-vau vau-val args caller-ct-env)
+      ($let* ((caller-pe (env-new ()))
+              (sub (env-new ()))
+              (ep (ct-vau-eparam vau-val))
+              (def-ct (ct-vau-env vau-val))
+              (vau-ctx (cons (ct-vau-tenv vau-val) def-ct)))
         (pe-bind-vau-params! sub (ct-vau-params vau-val) args)
         ($when ($and (sym? ep) (!= ep '_))
-          (env-def! sub ep (list 'static (cons pe-env ct-env))))
-        ($let ((res (pe-eval-seq (ct-vau-body vau-val) sub ct-env 64 true)))
+          (env-def! sub ep (list 'static (cons caller-pe caller-ct-env))))
+        ($let ((res (pe-eval-seq (ct-vau-body vau-val) sub def-ct 64 vau-ctx)))
           ($cond
             ((pe-bail? res) (error! "ComptimeError: typed $vau expansion exceeded fuel"))
             (($and (pe-static? res) ($or (pair? (cadr res)) (sym? (cadr res))))
-             (pe-residualize (pe-eval (cadr res) pe-env ct-env 64 false)))
+             (pe-residualize (pe-eval (cadr res) caller-pe caller-ct-env 64 false)))
             (true (pe-residualize res))))))
 
     ;; Evaluate a compile-time scalar expression (int/bool/str) -> ('ok val) or false

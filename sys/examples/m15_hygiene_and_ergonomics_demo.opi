@@ -1,0 +1,88 @@
+;; sys/examples/m15_hygiene_and_ergonomics_demo.opi - Milestone 15 Demo:
+;;   1. Pure vau-calculus definition-site typed $vau (eval : (Expr T) Env -> T)
+;;   2. Private $vau $let isolation (ZERO gensym, single evaluation, immune to caller var `tmp`)
+;;   3. First-class lexical hygiene (`fn-ref` embedding):
+;;      - Two modules with identically named PRIVATE helpers (`secret-op`)
+;;      - Caller locally shadows `secret-op` -> ZERO collision, ZERO accidental capture!
+;;      - Works in BOTH value-returning mixed-stage $vau AND AST-returning $vau (`(list secret-op x)`)!
+;;   4. Numeric literal suffixes (`0usize`, `255_u8`, `1_000u64`, `3.5f32`) + automatic $let/$loop inference
+
+;; === 1. Pure Vau-Calculus Definition-Site Checked Operatives ===
+$: g-calls i64
+$def-mut! g-calls 0
+
+$: bump-and-get (fn () i64)
+$def! (bump-and-get)
+  $unsafe
+    set! g-calls (+ g-calls 1)
+    : g-calls i64
+
+;; Evaluates `x` ONCE in caller's `env`, binds in $vau's private lexical scope (NO gensym!)
+$: double-once (vau ((Expr i64)) i64)
+$def! double-once
+  $vau (x) env
+    $let ((tmp (eval x env)))
+      + tmp tmp
+
+;; === 2. Cross-Module First-Class Lexical Hygiene (Identical Private Helpers!) ===
+$def! ModA
+  $module
+    $: secret-op (fn (i64) i64)
+    $def! (secret-op n) (* n 10)
+
+    $pub
+      $: apply-a (vau ((Expr i64)) i64)
+      $def! apply-a
+        $vau (x) env
+          secret-op (eval x env)
+
+$def! ModB
+  $module
+    ;; Same private helper name `secret-op`, totally different implementation!
+    $: secret-op (fn (i64) i64)
+    $def! (secret-op n) (+ n 7)
+
+    $pub
+      $: apply-b (vau ((Expr i64)) i64)
+      $def! apply-b
+        $vau (x) env
+          secret-op (eval x env)
+
+      ;; AST-returning $vau embedding unquoted first-class `fn-ref` directly in the AST!
+      $: ast-b (vau ((Expr i64)) AST)
+      $def! ast-b
+        $vau (x) _
+          list secret-op x
+
+;; === 3. Numeric Literal Suffixes + Zero-Cast Loop Inference ===
+$: sum-array (fn ((Ref (array i64 4))) i64)
+$def! (sum-array arr)
+  $loop go ((i 0) (acc 0))
+    $if (< i (array-len arr)) (go (+ i 1) (+ acc (array-get arr i))) acc
+
+$: main (fn () i32)
+$def! (main)
+  print-str! "=== Opus-Sys Milestone 15: Vau-Calculus Hygiene & Numeric Ergonomics ==="
+  ;; Caller deliberately shadows BOTH `tmp` and `secret-op`!
+  $let ((tmp 100) (secret-op 999) (u8v 255_u8) (u64v 1_000u64) (f32v 3.5f32) (idx 0usize))
+    $let ((d1 (double-once (bump-and-get))) (d2 (double-once (+ tmp 5))) (ra (ModA/apply-a 5)) (rb (ModB/apply-b 5)) (rc (ModB/ast-b 5)))
+      $let ((calls ($unsafe g-calls)) (mut arr (array-fill i64 4 0)))
+        array-set! arr idx 10
+        array-set! arr 1 20
+        array-set! arr 2 30
+        array-set! arr 3 40
+        $let ((total (sum-array (ref arr))))
+          print-str! "double-once(bump-and-get) (expect 2) & call count (expect 1, NOT 2!):"
+          print-i64! d1
+          print-i64! calls
+          print-str! "double-once(+ tmp 5) with caller tmp=100 (expect 210):"
+          print-i64! d2
+          print-str! "Hygienic ModA/apply-a(5)=50, ModB/apply-b(5)=12, ModB/ast-b(5)=12 (caller secret-op=999 ignored!):"
+          print-i64! ra
+          print-i64! rb
+          print-i64! rc
+          print-str! "Numeric suffixes & zero-cast loop sum (expect 255, 1000, 100):"
+          print-i64! (cast u8v i64)
+          print-i64! (cast u64v i64)
+          print-i64! total
+          $if ($and (= d1 2) ($and (= calls 1) ($and (= d2 210) ($and (= ra 50) ($and (= rb 12) ($and (= rc 12) ($and (= total 100) ($and (= u8v 255u8) ($and (= secret-op 999) (= f32v 3.5f32)))))))))) 0 1

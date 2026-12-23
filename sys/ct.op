@@ -3,11 +3,11 @@
 
 ($module
   ($import sys/types
-    (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig
-     vau-params ct-type?
+    (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig ct-vau-tenv
+     vau-params ct-type? fn-type?
      module-val? module-val-name module-val-ct module-val-val module-val-cnames))
   ($import sys/state
-    (env-new env-def! env-get-local resolve-ct-path st-fn-cnames st-type-id st-mod-hint
+    (env-new env-def! env-get env-get-local resolve-ct-path resolve-val-path st-fn-cnames st-type-id st-mod-hint
      st-load-cache hook-parse-file
      make-ct-scope ct-scope? ct-scope-prefix ct-scope-ct ct-scope-tenv ct-scope-cnames ct-scope-pub
      hook-scope-eval! hook-extern-decl!))
@@ -66,10 +66,13 @@
                                            " expects raw Sym, got " (show (car as))))))
                 (chk-s (cdr as) (cdr ps) (+ idx 1)))))))
       ($let ((sub (env-new (ct-vau-env vau-val)))
-             (ep (ct-vau-eparam vau-val)))
+             (ep (ct-vau-eparam vau-val))
+             (dte (ct-vau-tenv vau-val)))
         (ct-bind-params! sub (ct-vau-params vau-val) raw-args)
         ($when ($and (sym? ep) (!= ep '_))
           (env-def! sub ep call-env))
+        ($when dte
+          (env-def! sub '__vau_def_tenv dte))
         (ct-eval-seq (ct-vau-body vau-val) sub)))
 
     ($define! (ct-apply-fn fn-val eval-args)
@@ -91,7 +94,11 @@
            (true
             ($let ((v (resolve-ct-path env expr)))
               ($if v v
-                   (error! (string-append "ComptimeError: unbound symbol '" (sym->string expr) "'")))))))
+                   ($let* ((dte (env-get env '__vau_def_tenv))
+                           (vp ($if dte (resolve-val-path dte env expr) false)))
+                     ($if ($and vp (fn-type? (car vp)))
+                          (list 'fn-ref expr (car vp) (cdr vp))
+                          (error! (string-append "ComptimeError: unbound symbol '" (sym->string expr) "'")))))))))
         ((pair? expr)
          ($let ((hd (car expr))
                 (args (cdr expr)))

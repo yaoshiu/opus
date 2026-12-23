@@ -107,13 +107,21 @@
     ($define! st-vau-sigs       (ref (dict)))  ;; sym -> ('vau param-tys ret-ty) for typed $vau declarations
 
     ;; Forward hooks set by sys/check.op & sys/opus-sys.op so lower layers stay acyclic
-    ($define! hook-eval-gen-type (ref false))
-    ($define! hook-peval-ct-int  (ref false))
-    ($define! hook-peval-ct-val  (ref false))
-    ($define! hook-scope-eval!   (ref false))
-    ($define! hook-extern-decl!  (ref false))
-    ($define! hook-parse-file    (ref false))
-    ($define! st-mod-hint        (ref false))
+    ($define! hook-eval-gen-type   (ref false))
+    ($define! hook-peval-ct-int    (ref false))
+    ($define! hook-peval-ct-val    (ref false))
+    ($define! hook-scope-eval!     (ref false))
+    ($define! hook-extern-decl!    (ref false))
+    ($define! hook-parse-file      (ref false))
+    ($define! hook-infer-expr      (ref false))
+    ($define! hook-check-expr      (ref false))
+    ($define! hook-check-seq       (ref false))
+    ($define! hook-infer-seq       (ref false))
+    ($define! hook-coerce-ir       (ref false))
+    ($define! hook-check-fn-def!   (ref false))
+    ($define! hook-process-impl!   (ref false))
+    ($define! hook-is-type-def-rhs? (ref false))
+    ($define! st-mod-hint          (ref false))
 
     ;; First-class compile-time scope: ('ct-scope prefix ct-env tenv cnames pub-set)
     ($define! (make-ct-scope prefix ct-env tenv cnames pub-set)
@@ -278,9 +286,11 @@
     ($define! (resolve-val-path tenv ct-env sym)
       ($let ((direct (env-get tenv sym)))
         ($if direct
-             (cons direct ($if (dict-has? (deref st-fn-cnames) sym)
-                               (dict-get (deref st-fn-cnames) sym)
-                               (mangle-sym sym)))
+             ($let ((mc (env-get tenv '__mod_cnames)))
+               (cons direct ($cond
+                              (($and mc (dict-has? mc sym)) (dict-get mc sym))
+                              ((dict-has? (deref st-fn-cnames) sym) (dict-get (deref st-fn-cnames) sym))
+                              (true (mangle-sym sym)))))
              ($let ((segs (split-slash-path sym)))
                ($if segs
                     ($let ((first (env-get ct-env (car segs))))

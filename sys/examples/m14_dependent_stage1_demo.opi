@@ -1,21 +1,21 @@
-;; sys/examples/m14_dependent_stage1_demo.opi - Milestone 14 Demo:
-;;   1. Honest Typed $vau with Sym, AST, and (Expr T) contracts (checked BEFORE expansion)
+;; sys/examples/m14_dependent_stage1_demo.opi - Milestone 14 Demo (updated for M15):
+;;   1. True vau-calculus typed $vau (definition-site checked via eval) & AST-returning $vau
 ;;   2. Value-parameterized $forall const generics: array dot & concat -> (array T (+ M N))
-;;   3. Compile-time dimension-checked flat Matrix(M, K) * Matrix(K, N) -> Matrix(M, N) (zero heap!)
+;;   3. Compile-time dimension-checked flat Matrix(M, K) * Matrix(K, N) -> Matrix(M, N) (ZERO cast!)
 ;;   4. Stage-1 dependent return type via type-level ($if B i64 f64) + peval dead-branch pruning
 
-;; === 1. Honest Typed $vau Operatives (Sym vs (Expr T)) ===
+;; === 1. Honest Typed $vau Operatives (True Vau-Calculus vs AST Syntax Operative) ===
 $: safe-and (vau ((Expr bool) (Expr bool)) bool)
 $def! safe-and
-  $vau (a b) _
-    list '$if a b 'false
+  $vau (a b) env
+    $if (eval a env) (eval b env) false
 
 $: def-field (vau (Sym (Expr Type)) AST)
 $def! def-field
   $vau (nm ty) _
     list '$: nm ty
 
-$: bind-add (vau (Sym (Expr i64) (Expr i64)) i64)
+$: bind-add (vau (Sym (Expr i64) (Expr i64)) AST)
 $def! bind-add
   $vau (nm lhs rhs) _
     list '$let (list (list nm lhs)) (list '+ nm rhs)
@@ -25,28 +25,28 @@ $def! Pair2D
     def-field x i64
     def-field y i64
 
-;; === 2. Value-Parameterized $forall: Fixed-Size Array Dot & Dependent Concat ===
+;; === 2. Value-Parameterized $forall: Fixed-Size Array Dot & Dependent Concat (ZERO cast!) ===
 $forall ((N usize))
   $: dot-i64 (fn ((Ref (array i64 N)) (Ref (array i64 N))) i64)
   $def! (dot-i64 a b)
-    $loop go ((i (cast 0 usize)) (acc 0))
-      $if (< i N) (go (+ i (cast 1 usize)) (+ acc (* (array-get a i) (array-get b i)))) acc
+    $loop go ((i 0) (acc 0))
+      $if (< i N) (go (+ i 1) (+ acc (* (array-get a i) (array-get b i)))) acc
 
 $forall (T (M usize) (N usize))
   $: arr-concat (fn ((Ref (array T M)) (Ref (array T N)) T) (array T (+ M N)))
   $def! (arr-concat a b zero)
     $let ((mut out (array-fill T (+ M N) zero)))
-      $loop c1 ((i (cast 0 usize)))
+      $loop c1 ((i 0))
         $when (< i M)
           array-set! out i (array-get a i)
-          c1 (+ i (cast 1 usize))
-      $loop c2 ((j (cast 0 usize)))
+          c1 (+ i 1)
+      $loop c2 ((j 0))
         $when (< j N)
           array-set! out (+ M j) (array-get b j)
-          c2 (+ j (cast 1 usize))
+          c2 (+ j 1)
       : out (array T (+ M N))
 
-;; === 3. Compile-Time Dimension-Checked Flat Matrix Multiplication (Zero Heap!) ===
+;; === 3. Compile-Time Dimension-Checked Flat Matrix Multiplication (Zero Heap, ZERO cast!) ===
 $forall (T (R usize) (C usize))
   $: Matrix Type
   $def! Matrix
@@ -65,14 +65,14 @@ $forall ((M usize) (K usize) (N usize))
   $: matmul-f64 (fn ((Ref {Matrix f64 M K}) (Ref {Matrix f64 K N})) {Matrix f64 M N})
   $def! (matmul-f64 a b)
     $let ((mut out ({Matrix f64 M N} (array-fill f64 (* M N) 0.0))))
-      $loop ri ((i (cast 0 usize)))
+      $loop ri ((i 0))
         $when (< i M)
-          $loop cj ((j (cast 0 usize)))
+          $loop cj ((j 0))
             $when (< j N)
-              $let ((sum ($loop kk ((k (cast 0 usize)) (acc 0.0)) ($if (< k K) (kk (+ k (cast 1 usize)) (+ acc (* (mat-get a i k) (mat-get b k j)))) acc))))
+              $let ((sum ($loop kk ((k 0) (acc 0.0)) ($if (< k K) (kk (+ k 1) (+ acc (* (mat-get a i k) (mat-get b k j)))) acc))))
                 mat-set! (mut out) i j sum
-              cj (+ j (cast 1 usize))
-          ri (+ i (cast 1 usize))
+              cj (+ j 1)
+          ri (+ i 1)
       : out {Matrix f64 M N}
 
 ;; === 4. Stage-1 Dependent Return Type via Type-Level $if ===
@@ -91,11 +91,11 @@ $def! (main)
   $let ((p (Pair2D 10 20)) (ok-and (safe-and (> 5 2) (< 3 9))) (added (bind-add tmp 17 25)))
     ;; 2. Const-generic dot & dependent concat (2 + 3 -> array of len 5!)
     $let ((mut a (array-fill i64 2 0)) (mut b (array-fill i64 3 0)))
-      array-set! a (cast 0 usize) 1
-      array-set! a (cast 1 usize) 2
-      array-set! b (cast 0 usize) 3
-      array-set! b (cast 1 usize) 4
-      array-set! b (cast 2 usize) 5
+      array-set! a 0 1
+      array-set! a 1 2
+      array-set! b 0 3
+      array-set! b 1 4
+      array-set! b 2 5
       $let ((cat (arr-concat (ref a) (ref b) 0)))
         $let ((dp (dot-i64 (ref cat) (ref cat))))
           ;; 1^2 + 2^2 + 3^2 + 4^2 + 5^2 = 55!
@@ -103,20 +103,20 @@ $def! (main)
           ;; A = [[1, 2, 3], [4, 5, 6]], B = [[7, 8], [9, 10], [11, 12]]
           ;; A * B = [[58, 64], [139, 154]]
           $let ((mut ma ({Matrix f64 2 3} (array-fill f64 6 0.0))) (mut mb ({Matrix f64 3 2} (array-fill f64 6 0.0))))
-            mat-set! (mut ma) (cast 0 usize) (cast 0 usize) 1.0
-            mat-set! (mut ma) (cast 0 usize) (cast 1 usize) 2.0
-            mat-set! (mut ma) (cast 0 usize) (cast 2 usize) 3.0
-            mat-set! (mut ma) (cast 1 usize) (cast 0 usize) 4.0
-            mat-set! (mut ma) (cast 1 usize) (cast 1 usize) 5.0
-            mat-set! (mut ma) (cast 1 usize) (cast 2 usize) 6.0
-            mat-set! (mut mb) (cast 0 usize) (cast 0 usize) 7.0
-            mat-set! (mut mb) (cast 0 usize) (cast 1 usize) 8.0
-            mat-set! (mut mb) (cast 1 usize) (cast 0 usize) 9.0
-            mat-set! (mut mb) (cast 1 usize) (cast 1 usize) 10.0
-            mat-set! (mut mb) (cast 2 usize) (cast 0 usize) 11.0
-            mat-set! (mut mb) (cast 2 usize) (cast 1 usize) 12.0
+            mat-set! (mut ma) 0 0 1.0
+            mat-set! (mut ma) 0 1 2.0
+            mat-set! (mut ma) 0 2 3.0
+            mat-set! (mut ma) 1 0 4.0
+            mat-set! (mut ma) 1 1 5.0
+            mat-set! (mut ma) 1 2 6.0
+            mat-set! (mut mb) 0 0 7.0
+            mat-set! (mut mb) 0 1 8.0
+            mat-set! (mut mb) 1 0 9.0
+            mat-set! (mut mb) 1 1 10.0
+            mat-set! (mut mb) 2 0 11.0
+            mat-set! (mut mb) 2 1 12.0
             $let ((mc (matmul-f64 (ref ma) (ref mb))))
-              $let ((c00 (mat-get (ref mc) (cast 0 usize) (cast 0 usize))) (c01 (mat-get (ref mc) (cast 0 usize) (cast 1 usize))) (c10 (mat-get (ref mc) (cast 1 usize) (cast 0 usize))) (c11 (mat-get (ref mc) (cast 1 usize) (cast 1 usize))) (pi ({pick true})) (pf ({pick false})))
+              $let ((c00 (mat-get (ref mc) 0 0)) (c01 (mat-get (ref mc) 0 1)) (c10 (mat-get (ref mc) 1 0)) (c11 (mat-get (ref mc) 1 1)) (pi ({pick true})) (pf ({pick false})))
                 print-str! "Typed $vau Pair2D x+y (expect 30) & bind-add (expect 42):"
                 print-i64! (+ (. p x) (. p y))
                 print-i64! added
