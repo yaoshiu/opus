@@ -6,7 +6,7 @@
     (struct-type? enum-type? fn-type? fn-effs never-type? res-cname
      dyn-type? array-cname make-array-type
      slice-cname make-slice-type make-mut-slice-type
-     vau-param-type?
+     vau-param-type? syn-var? syn-var-elem
      sig-val? sig-val-name module-val? module-val-name module-val-ct
      make-struct-type make-enum-type struct-cname enum-cname
      type->string mangle-sym))
@@ -248,14 +248,24 @@
                ((= hd 'vau)
                 ($let* ((raw-ps (car args))
                         (raw-ret (cadr args))
-                        (ps (map ($lambda (p)
-                                   ($let ((pt (eval-type-expr ct-env p false)))
-                                     ($unless (vau-param-type? pt)
-                                       (error! (string-append "TypeError: operative parameter type '" (type->string pt)
-                                                              "' must be an unevaluated syntax type (Sym, AST, Env, or (Expr "
-                                                              (type->string pt) "))")))
-                                     pt))
-                                 raw-ps))
+                        (ps ($loop chk-ps ((xs raw-ps) (acc ()))
+                              ($if (null? xs)
+                                   (reverse acc)
+                                   ($let ((pt (eval-type-expr ct-env (car xs) false))
+                                          (is-last (null? (cdr xs))))
+                                     ($if (syn-var? pt)
+                                          ($begin
+                                            ($unless is-last
+                                              (error! "TypeError: (Variadic ...) may only appear as the last parameter of (vau ...)"))
+                                            ($unless (vau-param-type? (syn-var-elem pt))
+                                              (error! (string-append "TypeError: operative Variadic element type '"
+                                                                     (type->string (syn-var-elem pt))
+                                                                     "' must be an unevaluated syntax type"))))
+                                          ($unless (vau-param-type? pt)
+                                            (error! (string-append "TypeError: operative parameter type '" (type->string pt)
+                                                                   "' must be an unevaluated syntax type (Sym, AST, Env, (Expr "
+                                                                   (type->string pt) "), Tuple, Pair, List, Union)"))))
+                                     (chk-ps (cdr xs) (cons pt acc))))))
                         (rt (eval-type-expr ct-env raw-ret false)))
                   (list 'vau ps rt)))
                ((= hd '$if)
@@ -450,5 +460,17 @@
                            ($when (enum-type? res)
                              (dict-set! (deref st-type-origins) (enum-cname res) (cons hd eval-args)))
                            res)))))
+               ((= hd 'Tuple)
+                (list 'syn-tuple (map ($lambda (p) (eval-type-expr ct-env p false)) args)))
+               ((= hd 'Pair)
+                (list 'syn-pair
+                      (eval-type-expr ct-env (car args) false)
+                      (eval-type-expr ct-env (cadr args) false)))
+               ((= hd 'List)
+                (list 'syn-list (eval-type-expr ct-env (car args) false)))
+               ((= hd 'Union)
+                (list 'syn-union (map ($lambda (p) (eval-type-expr ct-env p false)) args)))
+               ((= hd 'Variadic)
+                (list 'syn-var (eval-type-expr ct-env (car args) false)))
                (true (error! (string-append "TypeError: invalid type expression " (show expr)))))))
           (true (error! (string-append "TypeError: invalid type expression " (show expr)))))))))

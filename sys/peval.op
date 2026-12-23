@@ -42,8 +42,8 @@
       (($and (pair? pv) (= (car pv) 'dynamic)) (cadr pv))
       (true pv)))
 
-  ;; Conservative purity check: only pure functions may be unfolded/specialized in peval
-  ($define! (pe-pure-expr? expr)
+  ;; Conservative purity check: only pure functions without deferred forms / typed $vau may be unfolded/specialized in peval
+  ($define! (pe-pure-expr? expr ct-env)
     ($cond
       ((not (pair? expr)) true)
       (true
@@ -51,11 +51,15 @@
          ($cond
            (($or (= hd 'set!) ($or (= hd 'mut) ($or (= hd 'box-new) ($or (= hd 'array-set!)
             ($or (= hd '$perform!) ($or (= hd '$handle) ($or (= hd 'live-boxes)
-            ($or (= hd '$lambda) ($or (= hd '$move-lambda)
+            ($or (= hd '$lambda) ($or (= hd '$move-lambda) ($or (= hd '$match)
+            ($or (= hd '$unsafe) ($or (= hd '$with-ref) ($or (= hd '$with-mut)
             ($or (= hd 'print-i64!) ($or (= hd 'print-usize!) ($or (= hd 'print-f64!)
-            ($or (= hd 'print-bool!) (= hd 'print-str!))))))))))))))
+            ($or (= hd 'print-bool!) (= hd 'print-str!))))))))))))))))))
             false)
-           (true (all? pe-pure-expr? (cdr expr))))))))
+           (($and (sym? hd) ($and (resolve-ct-path ct-env hd)
+                  ($and (ct-vau? (resolve-ct-path ct-env hd)) (ct-vau-sig (resolve-ct-path ct-env hd)))))
+            false)
+           (true (all? ($lambda (e) (pe-pure-expr? e ct-env)) (cdr expr))))))))
 
   ($define! (pe-mentions? nm x)
     ($cond
@@ -316,7 +320,7 @@
               ($cond
                 ((any? pe-bail? init-pvs) '(pe-bail))
                 ;; Unroll loop inside $vau or when all loop vars are Static (CTFE)
-                (($or in-vau? ($and (all? pe-static? init-pvs) (pe-pure-expr? (cons '$begin body))))
+                (($or in-vau? ($and (all? pe-static? init-pvs) (pe-pure-expr? (cons '$begin body) ct-env)))
                  ($let ((res (pe-run-loop lnm pnames init-pvs body pe-env ct-env fuel in-vau?)))
                    ($if (pe-bail? res)
                         ($if in-vau?
@@ -464,7 +468,7 @@
                  ($let* ((finfo (dict-get (deref st-fn-defs) hd))
                          (pnames (car finfo))
                          (fbody (cadr finfo)))
-                   ($if ($and (= (length pnames) (length pargs)) (pe-pure-expr? (cons '$begin fbody)))
+                   ($if ($and (= (length pnames) (length pargs)) (pe-pure-expr? (cons '$begin fbody) ct-env))
                         ($let ((sub (env-new ()))
                                (hoist-rev (ref ())))
                           ($loop bind-p ((ps pnames) (vs pargs))

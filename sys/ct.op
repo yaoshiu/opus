@@ -4,7 +4,9 @@
 ($module
   ($import sys/types
     (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig ct-vau-tenv
-     vau-params ct-type? fn-type?
+     vau-params ct-type? fn-type? type->string
+     syn-tuple? syn-tuple-elems syn-pair? syn-pair-car syn-pair-cdr
+     syn-list? syn-list-elem syn-union? syn-union-alts proper-list? split-vau-params
      module-val? module-val-name module-val-ct module-val-val module-val-cnames))
   ($import sys/state
     (env-new env-def! env-get env-get-local resolve-ct-path resolve-val-path st-fn-cnames st-type-id st-mod-hint
@@ -23,6 +25,59 @@
       ($if (null? (cdr cur))
            (cons (reverse acc) (car cur))
            (go (cdr cur) (cons (car cur) acc)))))
+
+  ;; Recursive structural syntax validation for comptime-only $vau calls (Sym/Tuple/Pair/List/Union)
+  ($define! (ct-validate-syntax arg pt)
+    ($cond
+      (($and (ct-type? pt) (= (cadr pt) 'Sym))
+       ($if (sym? arg)
+            true
+            (list 'err (string-append "expects raw Sym, got " (show arg)))))
+      (($and (ct-type? pt) ($or (= (cadr pt) 'AST) (= (cadr pt) 'Env)))
+       true)
+      ((syn-tuple? pt)
+       ($let ((elems (syn-tuple-elems pt)))
+         ($cond
+           ((not (proper-list? arg))
+            (list 'err (string-append "expects " (type->string pt) " (proper list of length " (show (length elems)) "), got " (show arg))))
+           ((!= (length arg) (length elems))
+            (list 'err (string-append "expects " (type->string pt) " (length " (show (length elems)) "), got length " (show (length arg)) ": " (show arg))))
+           (true
+            ($loop chk-t ((as arg) (es elems) (i 1))
+              ($if (null? as)
+                   true
+                   ($let ((r (ct-validate-syntax (car as) (car es))))
+                     ($if (= r true)
+                          (chk-t (cdr as) (cdr es) (+ i 1))
+                          (list 'err (string-append "Tuple element " (show i) " " (cadr r)))))))))))
+      ((syn-pair? pt)
+       ($if (not (pair? arg))
+            (list 'err (string-append "expects " (type->string pt) " (pair), got " (show arg)))
+            ($let ((r1 (ct-validate-syntax (car arg) (syn-pair-car pt))))
+              ($if (!= r1 true)
+                   (list 'err (string-append "Pair car " (cadr r1)))
+                   ($let ((r2 (ct-validate-syntax (cdr arg) (syn-pair-cdr pt))))
+                     ($if (!= r2 true)
+                          (list 'err (string-append "Pair cdr " (cadr r2)))
+                          true))))))
+      ((syn-list? pt)
+       ($if (not (proper-list? arg))
+            (list 'err (string-append "expects " (type->string pt) " (proper list), got " (show arg)))
+            ($let ((et (syn-list-elem pt)))
+              ($loop chk-l ((as arg) (i 1))
+                ($if (null? as)
+                     true
+                     ($let ((r (ct-validate-syntax (car as) et)))
+                       ($if (= r true)
+                            (chk-l (cdr as) (+ i 1))
+                            (list 'err (string-append "List element " (show i) " " (cadr r))))))))))
+      ((syn-union? pt)
+       ($loop chk-u ((alts (syn-union-alts pt)))
+         ($if (null? alts)
+              (list 'err (string-append "does not match any alternative of " (type->string pt) ": " (show arg)))
+              ($let ((r (ct-validate-syntax arg (car alts))))
+                ($if (= r true) true (chk-u (cdr alts)))))))
+      (true true)))
 
   ($pub
     ($define! (ct-bind-params! env ps args)
@@ -54,17 +109,25 @@
     ($define! (ct-apply-vau vau-val raw-args call-env)
       ($let ((sig (ct-vau-sig vau-val)))
         ($when sig
-          ($let ((ptys (vau-params sig)))
-            ($when (!= (length raw-args) (length ptys))
-              (error! (string-append "TypeError: typed operative expects " (show (length ptys))
-                                     " args, got " (show (length raw-args)))))
-            ($loop chk-s ((as raw-args) (ps ptys) (idx 1))
+          ($let* ((sp (split-vau-params (vau-params sig)))
+                  (fixed (car sp))
+                  (var-pt (cdr sp))
+                  (nfixed (length fixed))
+                  (nargs (length raw-args)))
+            ($if var-pt
+                 ($when (< nargs nfixed)
+                   (error! (string-append "TypeError: typed operative expects at least " (show nfixed)
+                                          " args, got " (show nargs))))
+                 ($when (!= nargs nfixed)
+                   (error! (string-append "TypeError: typed operative expects " (show nfixed)
+                                          " args, got " (show nargs)))))
+            ($loop chk-s ((as raw-args) (ps fixed) (idx 1))
               ($when (pair? as)
-                ($when ($and (ct-type? (car ps)) (= (cadr (car ps)) 'Sym))
-                  ($unless (sym? (car as))
-                    (error! (string-append "TypeError: operative parameter " (show idx)
-                                           " expects raw Sym, got " (show (car as))))))
-                (chk-s (cdr as) (cdr ps) (+ idx 1)))))))
+                ($let* ((pt ($if (pair? ps) (car ps) var-pt))
+                        (res (ct-validate-syntax (car as) pt)))
+                  ($when (!= res true)
+                    (error! (string-append "TypeError: operative parameter " (show idx) " " (cadr res)))))
+                (chk-s (cdr as) ($if (pair? ps) (cdr ps) ()) (+ idx 1)))))))
       ($let ((sub (env-new (ct-vau-env vau-val)))
              (ep (ct-vau-eparam vau-val))
              (dte (ct-vau-tenv vau-val)))
@@ -116,6 +179,16 @@
                     (env-def! sub (car (car bs)) (ct-eval (cadr (car bs)) sub))
                     (go (cdr bs))))
                 (ct-eval-seq (cdr args) sub)))
+             ((= hd '$loop)
+              ($let* ((lnm (car args))
+                      (bs (cadr args))
+                      (lbody (cdr (cdr args)))
+                      (pnames (map car bs))
+                      (inits (map ($lambda (b) (ct-eval (cadr b) env)) bs))
+                      (sub (env-new env))
+                      (lfn (list 'ct-fn pnames lbody sub)))
+                (env-def! sub lnm lfn)
+                (ct-apply-fn lfn inits)))
              ((= hd '$vau)
               (list 'ct-vau (car args) (cadr args) (cdr (cdr args)) env))
              ((= hd '$lambda)

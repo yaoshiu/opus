@@ -9,6 +9,9 @@
      ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig ct-vau-with-sig
      fn-ref? fn-ref-sym fn-ref-type fn-ref-cname
      expr-type? expr-inner vau-type? vau-params vau-ret ct-val? ct-val-type ct-val-val
+     syn-tuple? syn-tuple-elems syn-pair? syn-pair-car syn-pair-cdr
+     syn-list? syn-list-elem syn-union? syn-union-alts syn-var? syn-var-elem syn-type?
+     proper-list? split-vau-params
      gen-type-ref? gen-fn-ref?
      never-type? void-type? ev-cname res-cname
      ref-type? mut-type? ptr-type? cptr-type? raw-ptr-type?
@@ -62,6 +65,8 @@
      eval-gen-type! instantiate-gen-fn!))
   ($import sys/effects
     (check-trait-call eff-available? check-perform check-handle))
+
+  ($define! st-in-vau-check (ref false))
 
   ($pub
     ;; Zero-GC Closures: check-lambda-expr (AST helpers live in sys/clos.op)
@@ -517,37 +522,95 @@
                                          "' (declare with $def-mut! and access inside $unsafe)"))))
             (true ())))))
 
-    ;; Validate Sym / AST / (Expr T) contracts on a typed $vau call BEFORE expansion!
+    ;; Recursive structural syntax validation for typed $vau arguments (returns true or ('err msg))
+    ($define! (validate-syntax-arg tenv ct-env arg pt)
+      ($cond
+        (($and (ct-type? pt) (= (cadr pt) 'Sym))
+         ($if (sym? arg)
+              true
+              (list 'err (string-append "expects raw Sym, got " (show arg)))))
+        (($and (ct-type? pt) ($or (= (cadr pt) 'AST) (= (cadr pt) 'Env)))
+         true)
+        ((expr-type? pt)
+         ($let ((inner (expr-inner pt)))
+           ($cond
+             (($and (ct-type? inner) (= (cadr inner) 'Type))
+              ($begin (eval-type-expr ct-env arg false) true))
+             ((comptime-only-type? inner)
+              true)
+             (tenv
+              ;; Non-mutating static type-check of unevaluated (Expr T) arg BEFORE expansion!
+              ($let ((pre-own (own-snapshot)))
+                (check-expr tenv ct-env arg inner)
+                (ref-set! st-own pre-own)
+                true))
+             (true true))))
+        ((syn-tuple? pt)
+         ($let ((elems (syn-tuple-elems pt)))
+           ($cond
+             ((not (proper-list? arg))
+              (list 'err (string-append "expects " (type->string pt) " (proper list of length " (show (length elems)) "), got " (show arg))))
+             ((!= (length arg) (length elems))
+              (list 'err (string-append "expects " (type->string pt) " (length " (show (length elems)) "), got length " (show (length arg)) ": " (show arg))))
+             (true
+              ($loop chk-t ((as arg) (es elems) (i 1))
+                ($if (null? as)
+                     true
+                     ($let ((r (validate-syntax-arg tenv ct-env (car as) (car es))))
+                       ($if (= r true)
+                            (chk-t (cdr as) (cdr es) (+ i 1))
+                            (list 'err (string-append "Tuple element " (show i) " " (cadr r)))))))))))
+        ((syn-pair? pt)
+         ($if (not (pair? arg))
+              (list 'err (string-append "expects " (type->string pt) " (pair), got " (show arg)))
+              ($let ((r1 (validate-syntax-arg tenv ct-env (car arg) (syn-pair-car pt))))
+                ($if (!= r1 true)
+                     (list 'err (string-append "Pair car " (cadr r1)))
+                     ($let ((r2 (validate-syntax-arg tenv ct-env (cdr arg) (syn-pair-cdr pt))))
+                       ($if (!= r2 true)
+                            (list 'err (string-append "Pair cdr " (cadr r2)))
+                            true))))))
+        ((syn-list? pt)
+         ($if (not (proper-list? arg))
+              (list 'err (string-append "expects " (type->string pt) " (proper list), got " (show arg)))
+              ($let ((et (syn-list-elem pt)))
+                ($loop chk-l ((as arg) (i 1))
+                  ($if (null? as)
+                       true
+                       ($let ((r (validate-syntax-arg tenv ct-env (car as) et)))
+                         ($if (= r true)
+                              (chk-l (cdr as) (+ i 1))
+                              (list 'err (string-append "List element " (show i) " " (cadr r))))))))))
+        ((syn-union? pt)
+         ($loop chk-u ((alts (syn-union-alts pt)))
+           ($if (null? alts)
+                (list 'err (string-append "does not match any alternative of " (type->string pt) ": " (show arg)))
+                ($let ((r (validate-syntax-arg tenv ct-env arg (car alts))))
+                  ($if (= r true) true (chk-u (cdr alts)))))))
+        (true true)))
+
+    ;; Validate composable Sym / AST / (Expr T) / Tuple / Pair / List / Union / Variadic contracts BEFORE expansion!
     ($define! (check-vau-args! tenv ct-env op-name vau-sig args)
-      ($let ((ptys (vau-params vau-sig)))
-        ($when (!= (length args) (length ptys))
-          (error! (string-append "TypeError: operative '" (sym->string op-name)
-                                 "' expects " (show (length ptys)) " args, got " (show (length args)))))
-        ($loop chk ((as args) (ps ptys) (idx 1))
+      ($let* ((sp (split-vau-params (vau-params vau-sig)))
+              (fixed (car sp))
+              (var-pt (cdr sp))
+              (nfixed (length fixed))
+              (nargs (length args)))
+        ($if var-pt
+             ($when (< nargs nfixed)
+               (error! (string-append "TypeError: operative '" (sym->string op-name)
+                                      "' expects at least " (show nfixed) " args, got " (show nargs))))
+             ($when (!= nargs nfixed)
+               (error! (string-append "TypeError: operative '" (sym->string op-name)
+                                      "' expects " (show nfixed) " args, got " (show nargs)))))
+        ($loop chk ((as args) (ps fixed) (idx 1))
           ($when (pair? as)
-            ($let ((a (car as)) (pt (car ps)))
-              ($cond
-                (($and (ct-type? pt) (= (cadr pt) 'Sym))
-                 ($unless (sym? a)
-                   (error! (string-append "TypeError: operative '" (sym->string op-name)
-                                          "' parameter " (show idx) " expects raw Sym, got " (show a)))))
-                (($and (ct-type? pt) ($or (= (cadr pt) 'AST) (= (cadr pt) 'Env)))
-                 ())
-                ((expr-type? pt)
-                 ($let ((inner (expr-inner pt)))
-                   ($cond
-                     (($and (ct-type? inner) (= (cadr inner) 'Type))
-                      (eval-type-expr ct-env a false))
-                     ((comptime-only-type? inner)
-                      ())
-                     (tenv
-                      ;; Non-mutating static type-check of unevaluated (Expr T) arg BEFORE expansion!
-                      ($let ((pre-own (own-snapshot)))
-                        (check-expr tenv ct-env a inner)
-                        (ref-set! st-own pre-own)))
-                     (true ()))))
-                (true ())))
-            (chk (cdr as) (cdr ps) (+ idx 1))))))
+            ($let* ((pt ($if (pair? ps) (car ps) var-pt))
+                    (res (validate-syntax-arg tenv ct-env (car as) pt)))
+              ($when (!= res true)
+                (error! (string-append "TypeError: operative '" (sym->string op-name)
+                                       "' parameter " (show idx) " " (cadr res)))))
+            (chk (cdr as) ($if (pair? ps) (cdr ps) ()) (+ idx 1))))))
 
     ;; Bidirectional CHECK
     ($define! (check-expr tenv ct-env expr expected)
@@ -704,7 +767,7 @@
                                                     (rt ($if hint hint (default-runtime-type raw-t))))
                                               (coerce-ir raw rt))))
                                (vt (ir-type rhs-ir)))
-                         ($unless (closure-struct? vt)
+                         ($unless ($or (closure-struct? vt) ($and (deref st-in-vau-check) (comptime-only-type? vt)))
                            (assert-independent! (string-append "local variable '" (sym->string nm) "'") vt))
                          (env-def! sub nm vt)
                          (own-bind! nm vt)
@@ -860,7 +923,8 @@
                                        (true false)))
                                (vt ($if hint hint (default-runtime-type raw-t)))
                                (rhs-ir (coerce-ir raw vt)))
-                         (assert-independent! (string-append "$loop var '" (sym->string nm) "'") vt)
+                         ($unless ($and (deref st-in-vau-check) (comptime-only-type? vt))
+                           (assert-independent! (string-append "$loop var '" (sym->string nm) "'") vt))
                          (env-def! sub nm vt)
                          (go (cdr bs) (cons (list nm vt rhs-ir) acc)))))))
           ($let ((prev-loop (deref st-cur-loop))
@@ -962,6 +1026,95 @@
                   ($unless ($and (ct-type? env-t) (= (cadr env-t) 'Env))
                     (error! (string-append "TypeError: eval second argument expects Env, got '" (type->string env-t) "'")))
                   (list 'vau-eval (expr-inner et)))))
+
+             ;; Comptime syntax list/tuple/pair primitives (only during definition-site $vau checking)
+             (($and (deref st-in-vau-check) (= hd 'null?))
+              ($begin
+                ($when (!= (length args) 1)
+                  (error! (string-append "TypeError: null? expects 1 arg, got " (show (length args)))))
+                ($let ((t (ir-type (infer-expr tenv ct-env (car args)))))
+                  ($unless ($or (syn-type? t) ($and (ct-type? t) (= (cadr t) 'AST)))
+                    (error! (string-append "TypeError: null? expects a syntax list/tuple/pair/AST, got '" (type->string t) "'")))
+                  '(lit-bool (prim bool) false))))
+
+             (($and (deref st-in-vau-check) (= hd 'pair?))
+              ($begin
+                ($when (!= (length args) 1)
+                  (error! (string-append "TypeError: pair? expects 1 arg, got " (show (length args)))))
+                (infer-expr tenv ct-env (car args))
+                '(lit-bool (prim bool) true)))
+
+             (($and (deref st-in-vau-check) (= hd 'car))
+              ($begin
+                ($when (!= (length args) 1)
+                  (error! (string-append "TypeError: car expects 1 arg, got " (show (length args)))))
+                ($let ((t (ir-type (infer-expr tenv ct-env (car args)))))
+                  ($cond
+                    ((syn-list? t)  (list 'vau-syn (syn-list-elem t)))
+                    ((syn-pair? t)  (list 'vau-syn (syn-pair-car t)))
+                    ((syn-tuple? t)
+                     ($begin
+                       ($unless (pair? (syn-tuple-elems t))
+                         (error! "TypeError: car on empty (Tuple)"))
+                       (list 'vau-syn (car (syn-tuple-elems t)))))
+                    (($and (ct-type? t) (= (cadr t) 'AST))
+                     '(vau-syn (ct AST)))
+                    (true (error! (string-append "TypeError: car expects (List _), (Pair _ _), (Tuple ...), or AST, got '" (type->string t) "'")))))))
+
+             (($and (deref st-in-vau-check) (= hd 'cdr))
+              ($begin
+                ($when (!= (length args) 1)
+                  (error! (string-append "TypeError: cdr expects 1 arg, got " (show (length args)))))
+                ($let ((t (ir-type (infer-expr tenv ct-env (car args)))))
+                  ($cond
+                    ((syn-list? t)  (list 'vau-syn t))
+                    ((syn-pair? t)  (list 'vau-syn (syn-pair-cdr t)))
+                    ((syn-tuple? t)
+                     ($begin
+                       ($unless (pair? (syn-tuple-elems t))
+                         (error! "TypeError: cdr on empty (Tuple)"))
+                       (list 'vau-syn (list 'syn-tuple (cdr (syn-tuple-elems t))))))
+                    (($and (ct-type? t) (= (cadr t) 'AST))
+                     '(vau-syn (ct AST)))
+                    (true (error! (string-append "TypeError: cdr expects (List _), (Pair _ _), (Tuple ...), or AST, got '" (type->string t) "'")))))))
+
+             (($and (deref st-in-vau-check) (= hd 'cadr))
+              ($begin
+                ($when (!= (length args) 1)
+                  (error! (string-append "TypeError: cadr expects 1 arg, got " (show (length args)))))
+                ($let ((t (ir-type (infer-expr tenv ct-env (car args)))))
+                  ($cond
+                    ((syn-list? t)  (list 'vau-syn (syn-list-elem t)))
+                    ((syn-tuple? t)
+                     ($begin
+                       ($when (< (length (syn-tuple-elems t)) 2)
+                         (error! (string-append "TypeError: cadr on '" (type->string t) "' (fewer than 2 elements)")))
+                       (list 'vau-syn (cadr (syn-tuple-elems t)))))
+                    (($and (syn-pair? t) (syn-list? (syn-pair-cdr t)))
+                     (list 'vau-syn (syn-list-elem (syn-pair-cdr t))))
+                    (($and (syn-pair? t) (syn-pair? (syn-pair-cdr t)))
+                     (list 'vau-syn (syn-pair-car (syn-pair-cdr t))))
+                    (($and (syn-pair? t) ($and (syn-tuple? (syn-pair-cdr t)) (pair? (syn-tuple-elems (syn-pair-cdr t)))))
+                     (list 'vau-syn (car (syn-tuple-elems (syn-pair-cdr t)))))
+                    (($and (ct-type? t) (= (cadr t) 'AST))
+                     '(vau-syn (ct AST)))
+                    (true (error! (string-append "TypeError: cadr expects (List _), (Tuple _ _ ...), or AST, got '" (type->string t) "'")))))))
+
+             (($and (deref st-in-vau-check) (= hd 'caddr))
+              ($begin
+                ($when (!= (length args) 1)
+                  (error! (string-append "TypeError: caddr expects 1 arg, got " (show (length args)))))
+                ($let ((t (ir-type (infer-expr tenv ct-env (car args)))))
+                  ($cond
+                    ((syn-list? t)  (list 'vau-syn (syn-list-elem t)))
+                    ((syn-tuple? t)
+                     ($begin
+                       ($when (< (length (syn-tuple-elems t)) 3)
+                         (error! (string-append "TypeError: caddr on '" (type->string t) "' (fewer than 3 elements)")))
+                       (list 'vau-syn (caddr (syn-tuple-elems t)))))
+                    (($and (ct-type? t) (= (cadr t) 'AST))
+                     '(vau-syn (ct AST)))
+                    (true (error! (string-append "TypeError: caddr expects (List _), (Tuple _ _ _ ...), or AST, got '" (type->string t) "'")))))))
 
              ;; Built-in second-class borrow operators (ref place) / (mut place):
              ;; Produce non-Independent (ref T)/(mut T), so they can ONLY flow into borrow parameters!
@@ -1612,8 +1765,8 @@
           (list 'struct-init st f-irs))))
 
     ;; Definition-site static type check for value-returning typed $vau:
-    ;; Binds each param to its syntax type (Sym / AST / (Expr T)) and eparam to Env,
-    ;; and verifies the $vau body statically produces return type R via (eval (Expr T) Env) -> T!
+    ;; Binds each param to its syntax type (Sym / AST / (Expr T) / Tuple / Pair / List / Union / Variadic)
+    ;; and eparam to Env, and verifies the $vau body statically produces return type R!
     ($define! (check-vau-def! nm vau-val sig def-tenv def-ct-env)
       ($let ((ret-t (vau-ret sig)))
         ($unless (comptime-only-type? ret-t)
@@ -1624,6 +1777,7 @@
                  (prev-target (deref st-abort-target))
                  (prev-loop (deref st-cur-loop))
                  (prev-mut (dict-clone (deref st-mut-vars)))
+                 (prev-vau-chk (deref st-in-vau-check))
                  (v-tenv (env-new def-tenv))
                  (ps (ct-vau-params vau-val))
                  (ptys (vau-params sig))
@@ -1635,11 +1789,24 @@
             (ref-set! st-abort-target false)
             (ref-set! st-cur-loop false)
             (ref-set! st-mut-vars (dict))
+            (ref-set! st-in-vau-check true)
             ($loop bind-vp ((p ps) (pt ptys))
-              ($when ($and (pair? p) (pair? pt))
-                ($unless (= (car p) '_)
-                  (env-def! v-tenv (car p) (car pt)))
-                (bind-vp (cdr p) (cdr pt))))
+              ($cond
+                ((null? p) ())
+                ((sym? p)
+                 ($unless (= p '_)
+                   ($if ($and (pair? pt) ($and (null? (cdr pt)) (syn-var? (car pt))))
+                        (env-def! v-tenv p (list 'syn-list (syn-var-elem (car pt))))
+                        (env-def! v-tenv p (list 'syn-tuple pt)))))
+                (($and (pair? p) (pair? pt))
+                 ($begin
+                   ($when (syn-var? (car pt))
+                     (error! (string-append "TypeError: operative '" (sym->string nm)
+                                            "' declares (Variadic ...), so $vau must use a rest symbol (e.g. $vau args env or $vau (a . rest) env)")))
+                   ($unless (= (car p) '_)
+                     (env-def! v-tenv (car p) (car pt)))
+                   (bind-vp (cdr p) (cdr pt))))
+                (true ())))
             ($when ($and (sym? ep) (!= ep '_))
               (env-def! v-tenv ep '(ct Env)))
             (check-seq v-tenv def-ct-env (ct-vau-body vau-val) ret-t ())
@@ -1649,6 +1816,7 @@
             (ref-set! st-eff-ctx prev-eff)
             (ref-set! st-abort-target prev-target)
             (ref-set! st-cur-loop prev-loop)
-            (ref-set! st-mut-vars prev-mut)))))
+            (ref-set! st-mut-vars prev-mut)
+            (ref-set! st-in-vau-check prev-vau-chk)))))
 
   ))
