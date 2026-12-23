@@ -6,6 +6,7 @@
     (struct-type? enum-type? fn-type? fn-effs never-type? res-cname
      dyn-type? array-cname make-array-type
      slice-cname make-slice-type make-mut-slice-type
+     vau-param-type?
      sig-val? sig-val-name module-val? module-val-name module-val-ct
      make-struct-type make-enum-type struct-cname enum-cname
      type->string mangle-sym))
@@ -14,7 +15,7 @@
      register-drop-type! register-type-def! assert-independent!
      st-type-cache st-type-id st-ct-fns st-traits st-dyn-traits st-dyn-seen
      st-effects st-ev-defs st-res-defs st-res-seen st-type-origins st-fn-sig-info
-     hook-eval-gen-type hook-peval-ct-int))
+     hook-eval-gen-type hook-peval-ct-int hook-peval-ct-val))
   ($import sys/ct
     (ct-expand-one ct-expand-list))
 
@@ -241,6 +242,31 @@
                 (car args))
                ((= hd '$vau)
                 (list 'ct-vau (car args) (cadr args) (cdr (cdr args)) ct-env))
+               ((= hd 'Expr)
+                ($let ((inner (eval-type-expr ct-env (car args) false)))
+                  (list 'expr inner)))
+               ((= hd 'vau)
+                ($let* ((raw-ps (car args))
+                        (raw-ret (cadr args))
+                        (ps (map ($lambda (p)
+                                   ($let ((pt (eval-type-expr ct-env p false)))
+                                     ($unless (vau-param-type? pt)
+                                       (error! (string-append "TypeError: operative parameter type '" (type->string pt)
+                                                              "' must be an unevaluated syntax type (Sym, AST, Env, or (Expr "
+                                                              (type->string pt) "))")))
+                                     pt))
+                                 raw-ps))
+                        (rt (eval-type-expr ct-env raw-ret false)))
+                  (list 'vau ps rt)))
+               ((= hd '$if)
+                ($let ((c-res ($if (deref hook-peval-ct-val)
+                                   ((deref hook-peval-ct-val) ct-env (car args))
+                                   false)))
+                  ($unless ($and c-res (bool? (cadr c-res)))
+                    (error! (string-append "TypeError: type-level $if condition must evaluate to a comptime bool, got " (show (car args)))))
+                  ($if (cadr c-res)
+                       (eval-type-expr ct-env (cadr args) hint-name)
+                       (eval-type-expr ct-env (caddr args) hint-name))))
                (($or (= hd '*) (= hd 'MutPtr))
                 ($let ((inner (eval-type-expr ct-env (car args) false)))
                   (assert-independent! "MutPtr target" inner)

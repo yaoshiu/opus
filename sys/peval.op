@@ -8,7 +8,8 @@
 
 ($module
   ($import sys/types
-    (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env type-size))
+    (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig
+     ct-val? ct-val-val type-size))
   ($import sys/state
     (env-new env-def! env-get resolve-ct-path st-fn-defs))
   ($import sys/teval
@@ -198,7 +199,12 @@
          ((= expr 'false) '(static false))
          (true
           ($let ((v (env-get pe-env expr)))
-            ($if v v (list 'dynamic expr))))))
+            ($if v
+                 v
+                 ($let ((cv (resolve-ct-path ct-env expr)))
+                   ($if ($and cv (ct-val? cv))
+                        (list 'static (ct-val-val cv))
+                        (list 'dynamic expr))))))))
       ((pair? expr)
        ($let ((hd (car expr)) (args (cdr expr)))
          ($cond
@@ -407,20 +413,23 @@
                    (pe-run-loop lnm pnames pargs lbody lenv ct-env fuel in-vau?))))
 
            ;; Mixed-stage $vau operative call!
+           ;; Typed $vau (with $: (vau ...)) is deferred to check.op so Sym / (Expr T) contracts are verified BEFORE expansion!
            (($and (sym? hd) ($and (resolve-ct-path ct-env hd) (ct-vau? (resolve-ct-path ct-env hd))))
-            ($let* ((vau-val (resolve-ct-path ct-env hd))
-                    (sub (env-new pe-env))
-                    (ep (ct-vau-eparam vau-val)))
-              (pe-bind-vau-params! sub (ct-vau-params vau-val) args)
-              ($when ($and (sym? ep) (!= ep '_))
-                (env-def! sub ep (list 'static (cons pe-env ct-env))))
-              ($let ((res (pe-eval-seq (ct-vau-body vau-val) sub ct-env (- fuel 1) true)))
-                ($cond
-                  ((pe-bail? res) '(pe-bail))
-                  ;; If $vau returned a quoted AST list/sym (M5 macro style), PE the generated AST!
-                  (($and (pe-static? res) ($or (pair? (cadr res)) (sym? (cadr res))))
-                   (pe-eval (cadr res) pe-env ct-env (- fuel 1) false))
-                  (true res)))))
+            ($let ((vau-val (resolve-ct-path ct-env hd)))
+              ($if (ct-vau-sig vau-val)
+                   (list 'dynamic expr)
+                   ($let ((sub (env-new pe-env))
+                          (ep (ct-vau-eparam vau-val)))
+                     (pe-bind-vau-params! sub (ct-vau-params vau-val) args)
+                     ($when ($and (sym? ep) (!= ep '_))
+                       (env-def! sub ep (list 'static (cons pe-env ct-env))))
+                     ($let ((res (pe-eval-seq (ct-vau-body vau-val) sub ct-env (- fuel 1) true)))
+                       ($cond
+                         ((pe-bail? res) '(pe-bail))
+                         ;; If $vau returned a quoted AST list/sym (M5 macro style), PE the generated AST!
+                         (($and (pe-static? res) ($or (pair? (cadr res)) (sym? (cadr res))))
+                          (pe-eval (cadr res) pe-env ct-env (- fuel 1) false))
+                         (true res)))))))
 
            ;; Mixed-stage pure function specialization & CTFE!
            (($and (sym? hd) (dict-has? (deref st-fn-defs) hd))
@@ -480,6 +489,28 @@
                ($let ((r (pe-eval e pe-env ct-env 64 false)))
                  ($if (pe-bail? r) e (pe-residualize r))))
              body-forms)))
+
+    ;; Expand a typed $vau call via online peval (handles both quoted-AST macros and mixed-stage eval!)
+    ($define! (peval-expand-vau vau-val args ct-env)
+      ($let* ((pe-env (env-new ()))
+              (sub (env-new pe-env))
+              (ep (ct-vau-eparam vau-val)))
+        (pe-bind-vau-params! sub (ct-vau-params vau-val) args)
+        ($when ($and (sym? ep) (!= ep '_))
+          (env-def! sub ep (list 'static (cons pe-env ct-env))))
+        ($let ((res (pe-eval-seq (ct-vau-body vau-val) sub ct-env 64 true)))
+          ($cond
+            ((pe-bail? res) (error! "ComptimeError: typed $vau expansion exceeded fuel"))
+            (($and (pe-static? res) ($or (pair? (cadr res)) (sym? (cadr res))))
+             (pe-residualize (pe-eval (cadr res) pe-env ct-env 64 false)))
+            (true (pe-residualize res))))))
+
+    ;; Evaluate a compile-time scalar expression (int/bool/str) -> ('ok val) or false
+    ($define! (peval-ct-val ct-env expr)
+      ($let ((r (pe-eval expr (env-new ()) ct-env 128 false)))
+        ($if ($and (pe-static? r) (pe-scalar? (cadr r)))
+             (list 'ok (cadr r))
+             false)))
 
     ;; Evaluate a compile-time integer expression (CTFE) for array lengths, etc.
     ($define! (peval-ct-int ct-env expr)

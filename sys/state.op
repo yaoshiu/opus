@@ -104,10 +104,12 @@
     ($define! st-mut-vars       (ref (dict)))  ;; local var sym -> true if declared mutable via (mut x init)
     ($define! st-globals        (ref (dict)))  ;; global sym -> true
     ($define! st-mut-globals    (ref (dict)))  ;; global sym -> true if declared via $def-mut!
+    ($define! st-vau-sigs       (ref (dict)))  ;; sym -> ('vau param-tys ret-ty) for typed $vau declarations
 
     ;; Forward hooks set by sys/check.op & sys/opus-sys.op so lower layers stay acyclic
     ($define! hook-eval-gen-type (ref false))
     ($define! hook-peval-ct-int  (ref false))
+    ($define! hook-peval-ct-val  (ref false))
     ($define! hook-scope-eval!   (ref false))
     ($define! hook-extern-decl!  (ref false))
     ($define! hook-parse-file    (ref false))
@@ -174,6 +176,7 @@
       (ref-set! st-mut-vars (dict))
       (ref-set! st-globals (dict))
       (ref-set! st-mut-globals (dict))
+      (ref-set! st-vau-sigs (dict))
       (ref-set! ty-drop-impls (dict))
       (ref-set! ty-named-defs (dict)))
 

@@ -56,6 +56,33 @@
     ($define! (ct-vau-eparam t) (caddr t))
     ($define! (ct-vau-body t)   (car (cdr (cdr (cdr t)))))
     ($define! (ct-vau-env t)    (car (cdr (cdr (cdr (cdr t))))))
+    ($define! (ct-vau-sig t)
+      ($let ((rest (cdr (cdr (cdr (cdr (cdr t)))))))
+        ($if (pair? rest) (car rest) false)))
+    ($define! (ct-vau-with-sig v sig)
+      (list 'ct-vau (ct-vau-params v) (ct-vau-eparam v) (ct-vau-body v) (ct-vau-env v) sig))
+
+    ($define! (expr-type? t)
+      ($and (pair? t) (= (car t) 'expr)))
+    ($define! (expr-inner t) (cadr t))
+
+    ($define! (vau-type? t)
+      ($and (pair? t) (= (car t) 'vau)))
+    ($define! (vau-params t) (cadr t))
+    ($define! (vau-ret t)    (caddr t))
+
+    ;; Honest operative parameter rule: every parameter of (vau ...) MUST be an unevaluated syntax type!
+    ($define! (vau-param-type? t)
+      ($cond
+        ((expr-type? t) true)
+        (($and (ct-type? t) ($or (= (cadr t) 'Sym) ($or (= (cadr t) 'AST) (= (cadr t) 'Env)))) true)
+        (true false)))
+
+    ;; First-class compile-time scalar constant value bound in ct-env (for $forall const/value generics)
+    ($define! (ct-val? t)
+      ($and (pair? t) (= (car t) 'ct-val)))
+    ($define! (ct-val-type t) (cadr t))
+    ($define! (ct-val-val t)  (caddr t))
 
     ($define! (struct-type? t)
       ($and (pair? t) (= (car t) 'struct)))
@@ -122,6 +149,9 @@
     ($define! (comptime-only-type? t)
       ($cond
         ((ct-type? t) true)
+        ((expr-type? t) true)
+        ((vau-type? t) true)
+        ((ct-val? t) true)
         ((sig-val? t) true)
         ((module-val? t) true)
         ((ct-vau? t) true)
@@ -406,6 +436,14 @@
       ($cond
         (($and (prim-type? a) (prim-type? b)) (= (cadr a) (cadr b)))
         (($and (ct-type? a) (ct-type? b)) (= (cadr a) (cadr b)))
+        (($and (expr-type? a) (expr-type? b)) (type-eq? (expr-inner a) (expr-inner b)))
+        (($and (vau-type? a) (vau-type? b))
+         ($and (= (length (vau-params a)) (length (vau-params b)))
+               ($and (type-list-eq? (vau-params a) (vau-params b))
+                     (type-eq? (vau-ret a) (vau-ret b)))))
+        (($and (ct-val? a) (ct-val? b))
+         ($and (type-eq? (ct-val-type a) (ct-val-type b))
+               (= (ct-val-val a) (ct-val-val b))))
         (($and (ptr-type? a) (ptr-type? b)) (type-eq? (cadr a) (cadr b)))
         (($and (cptr-type? a) (cptr-type? b)) (type-eq? (cadr a) (cadr b)))
         (($and (slice-type? a) (slice-type? b)) (type-eq? (slice-elem a) (slice-elem b)))
@@ -434,6 +472,15 @@
       ($cond
         ((prim-type? t)      (sym->string (cadr t)))
         ((ct-type? t)        (sym->string (cadr t)))
+        ((expr-type? t)      (string-append "(Expr " (type->string (expr-inner t)) ")"))
+        ((vau-type? t)
+         (string-append "(vau (" (string-join " " (map type->string (vau-params t))) ") " (type->string (vau-ret t)) ")"))
+        ((ct-val? t)
+         ($let ((v (ct-val-val t)))
+           ($cond
+             ((bool? v) ($if v "true" "false"))
+             ((string? v) v)
+             (true (show v)))))
         ((cptr-type? t)      (string-append "(Ptr " (type->string (cadr t)) ")"))
         ((ptr-type? t)       (string-append "(MutPtr " (type->string (cadr t)) ")"))
         ((slice-type? t)     (string-append "(Slice " (type->string (slice-elem t)) ")"))

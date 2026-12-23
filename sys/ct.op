@@ -3,7 +3,8 @@
 
 ($module
   ($import sys/types
-    (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env
+    (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig
+     vau-params ct-type?
      module-val? module-val-name module-val-ct module-val-val module-val-cnames))
   ($import sys/state
     (env-new env-def! env-get-local resolve-ct-path st-fn-cnames st-type-id st-mod-hint
@@ -51,6 +52,19 @@
            (ct-eval-seq (cdr exprs) env)))))
 
     ($define! (ct-apply-vau vau-val raw-args call-env)
+      ($let ((sig (ct-vau-sig vau-val)))
+        ($when sig
+          ($let ((ptys (vau-params sig)))
+            ($when (!= (length raw-args) (length ptys))
+              (error! (string-append "TypeError: typed operative expects " (show (length ptys))
+                                     " args, got " (show (length raw-args)))))
+            ($loop chk-s ((as raw-args) (ps ptys) (idx 1))
+              ($when (pair? as)
+                ($when ($and (ct-type? (car ps)) (= (cadr (car ps)) 'Sym))
+                  ($unless (sym? (car as))
+                    (error! (string-append "TypeError: operative parameter " (show idx)
+                                           " expects raw Sym, got " (show (car as))))))
+                (chk-s (cdr as) (cdr ps) (+ idx 1)))))))
       ($let ((sub (env-new (ct-vau-env vau-val)))
              (ep (ct-vau-eparam vau-val)))
         (ct-bind-params! sub (ct-vau-params vau-val) raw-args)

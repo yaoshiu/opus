@@ -24,12 +24,12 @@ Every runtime type has a statically known `(size, align)`:
 - `Type` — first-class type descriptors (`Type : Type`, recording structural `origin` metadata for injective type inference)
 - `Sig` — first-class abstract signature values (`$sig`), unifying traits and algebraic effects
 - `Module` — first-class static environment values (`$module`), completely erased at compile time
-- `Sym`, `AST`, `Env` — unevaluated syntax and compile-time lexical environments
-- `vau` — first-class operative type (matching `$vau`), with S-expr shape notation for syntactic parameters (e.g. `$: $: (vau (Sym Type) void)`). Applicative type constructors (`Box`, `Ref`, `Mut`, `fn`, `vau`) are compile-time `fn`s that evaluate their `Type` arguments.
+- `Sym`, `AST`, `Env`, `(Expr T)` — unevaluated syntax, compile-time lexical environments, and typed unevaluated expressions (`(Expr T)` guarantees an unevaluated AST evaluates to `T` in the caller's `Env`)
+- `vau` — first-class operative type `(vau (P1 P2 ...) R)` (matching `$vau`), where every parameter `Pi` **must** be an unevaluated syntax type (`Sym`, `AST`, `Env`, or `(Expr T)` — e.g. `$: $: (vau (Sym (Expr Type)) void)`, `$: safe-and (vau ((Expr bool) (Expr bool)) bool)`). Applicative type constructors (`Box`, `Ref`, `Mut`, `fn`, `vau`, `Expr`) are compile-time `fn`s that evaluate their `Type` arguments.
 - `ComptimeInt`, `ComptimeFloat`, `ComptimeStr` — compile-time literals narrowed safely into concrete runtime types via bidirectional `check`
 
 ### 1.3 Phase Isolation Rule
-No Comptime-Only value (`Type`, `Sig`, `Module`, `vau`, `Sym`, etc.) may escape into runtime memory, runtime structs, or runtime function return values. Violations fail at compile time with `PhaseError`.
+No Comptime-Only value (`Type`, `Sig`, `Module`, `vau`, `Expr`, `Sym`, etc.) may escape into runtime memory, runtime structs, or runtime function return values. Violations fail at compile time with `PhaseError`.
 
 ---
 
@@ -39,7 +39,7 @@ Zero infix operators (`:` / `->`), zero `<T>` angle brackets, 100% pure prefix S
 
 ### 2.1 Orthogonal `$def!` + Standalone Signatures (`$:`)
 - **Every named entity** (`$struct`, `$enum`, `$sig`, `$module`, `$vau`, runtime functions, globals, and type/sig aliases) is bound via `$def!`.
-- `$:` is a built-in compile-time operative of type `(vau (Sym Type) void)`:
+- `$:` is a built-in compile-time operative of type `(vau (Sym (Expr Type)) void)`:
   - Registers the expected type of `sym` in the current compile-time type environment.
   - Emits no runtime value or C code.
   - Duplicate conflicting `$:` in the same scope or dangling `$:` without `$def!` is a compile-time error.
@@ -215,4 +215,6 @@ Compiler driver: [`sys/opus-sys.op`](../sys/opus-sys.op) (`opus-sys 0.1.0`), typ
 | **M11 — Custom RAII `Drop` & Mutability Safety** | Built-in `Drop` `$sig` (`$impl! Drop T` → Move-only + deterministic LIFO `os_drop_*` on scope exit & `Err` abort, automatic RAII `String`), default-immutable `$let` / `(mut x init)` / `$let-mut` (`MutabilityError`), and `$unsafe`-gated `$def-mut!` globals (`SafetyError`) | [`sys/examples/m11_drop_demo.opi`](../sys/examples/m11_drop_demo.opi) |
 | **M12 — Recursive & Mutually Recursive Types** | Scope pre-bound `('rec Name cname)` placeholders for self-recursive (`Self`/name) & mutually recursive `$struct`/`$enum`, infinite-size by-value cycle rejection, `box-ref`/`box-mut` + zero-copy `$match` borrowing non-`Copy` payloads, C11 forward typedefs & deep recursive RAII `os_drop_*` | [`sys/examples/m12_recursive_ast_demo.opi`](../sys/examples/m12_recursive_ast_demo.opi) |
 | **M13 — Module-Scoped `$forall`, Blanket `Drop`, Generic `Vec` & `Option`** | `$forall` inside `$module`/`$pub` exporting first-class `gen-type-ref`/`gen-fn-ref` across `$load`/`$import` (`Mod/fn`, `{Mod/Type T}`) while enforcing `$pub` visibility, automatic Blanket `$impl! Drop` + `$unsafe` `drop-in-place!`, expected-enum variant disambiguation for coexisting `{Option i64}`/`{Option f64}`, stdlib [`sys/std/vec.opi`](../sys/std/vec.opi) & [`sys/std/option.opi`](../sys/std/option.opi) | [`sys/examples/m13_std_generics_demo.opi`](../sys/examples/m13_std_generics_demo.opi) |
+| **M14 — Stage-1 Comptime Dependent Types & Honest Typed `$vau`** | `(Expr T)` & `(vau (P...) R)` enforcing unevaluated syntax params (`Sym`/`AST`/`Env`/`(Expr T)`) and pre-expansion static checking (catches dead-branch type errors!), value-parameterized `$forall (T (N usize) (B bool))` const generics with injective inference (`arr-concat` -> `(array T (+ M N))`, dimension-checked `Matrix(M,K) * Matrix(K,N)`), and type-level `($if B T1 T2)` dependent return types with `peval` dead-branch pruning | [`sys/examples/m14_dependent_stage1_demo.opi`](../sys/examples/m14_dependent_stage1_demo.opi) |
+
 
