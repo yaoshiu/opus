@@ -51,6 +51,12 @@ $module
         $: cname    Str/String
         $: variants {Vec/Vec VariantDef}
 
+    $def! ResultTyDef
+      $struct
+        $: cname  Str/String
+        $: ok-ty  Ty
+        $: err-ty Ty
+
     $def! TypeRegistry
       $struct
         $: structs      {Map/HashMap Str/String StructDef}
@@ -59,8 +65,13 @@ $module
         $: enum-order   {Vec/Vec Str/String}
         $: slice-types  {Vec/Vec Ty}
         $: slice-seen   {Map/HashMap Str/String bool}
+        $: array-types  {Vec/Vec Ty}
+        $: array-seen   {Map/HashMap Str/String bool}
+        $: res-types    {Vec/Vec ResultTyDef}
+        $: res-seen     {Map/HashMap Str/String bool}
         $: drop-types   {Vec/Vec Ty}
         $: drop-seen    {Map/HashMap Str/String bool}
+        $: custom-drops {Map/HashMap Str/String Str/String}
 
     $eff (Alloc)
       $: new-registry (fn () TypeRegistry)
@@ -71,9 +82,14 @@ $module
               (eo ({Vec/new Str/String}))
               (st ({Vec/new Ty}))
               (ss ({Map/new Str/String bool}))
+              (at ({Vec/new Ty}))
+              (as ({Map/new Str/String bool}))
+              (rt ({Vec/new ResultTyDef}))
+              (rs ({Map/new Str/String bool}))
               (dt ({Vec/new Ty}))
-              (ds ({Map/new Str/String bool})))
-          TypeRegistry s so e eo st ss dt ds
+              (ds ({Map/new Str/String bool}))
+              (cd ({Map/new Str/String Str/String})))
+          TypeRegistry s so e eo st ss at as rt rs dt ds cd
 
       $: t-ref (fn (Ty) Ty)
       $def! (t-ref inner) (TRef (box-new inner))
@@ -471,8 +487,8 @@ $module
           (TSlice _) false
           (TMutSlice _) false
           (TArray inner _) (ty-needs-drop-d? reg (box-ref inner) (- depth 1))
-          (TStruct nm) ($let ((slot (Map/find-slot (ref (. reg structs)) nm))) ($if (< slot (. (. reg structs) cap)) ($unsafe (struct-needs-drop? reg (ptr-as-ref (ptr-add (. (. reg structs) vals) slot)) (- depth 1))) false))
-          (TEnum nm) ($let ((slot (Map/find-slot (ref (. reg enums)) nm))) ($if (< slot (. (. reg enums) cap)) ($unsafe (enum-needs-drop? reg (ptr-as-ref (ptr-add (. (. reg enums) vals) slot)) (- depth 1))) false))
+          (TStruct nm) ($if (Map/contains? (ref (. reg custom-drops)) nm) true ($let ((slot (Map/find-slot (ref (. reg structs)) nm))) ($if (< slot (. (. reg structs) cap)) ($unsafe (struct-needs-drop? reg (ptr-as-ref (ptr-add (. (. reg structs) vals) slot)) (- depth 1))) false)))
+          (TEnum nm) ($if (Map/contains? (ref (. reg custom-drops)) nm) true ($let ((slot (Map/find-slot (ref (. reg enums)) nm))) ($if (< slot (. (. reg enums) cap)) ($unsafe (enum-needs-drop? reg (ptr-as-ref (ptr-add (. (. reg enums) vals) slot)) (- depth 1))) false)))
           (TFn _ _) false
 
     $: struct-needs-drop? (fn ((Ref TypeRegistry) (Ref StructDef) i32) bool)
@@ -723,6 +739,70 @@ $module
           (TEnum _) (Str/from-str "os_slice_err")
           (TFn _ _) (Str/from-str "os_slice_err")
 
+      $: is-array? (fn ((Ref Ty)) bool)
+      $def! (is-array? t)
+        $match t
+          (TArray _ _) true
+          (TPrim _) false
+          TComptimeInt false
+          TComptimeFlt false
+          (TRef _) false
+          (TMut _) false
+          (TPtr _) false
+          (TMutPtr _) false
+          (TBox _) false
+          (TSlice _) false
+          (TMutSlice _) false
+          (TStruct _) false
+          (TEnum _) false
+          (TFn _ _) false
+
+      $: array-len (fn ((Ref Ty)) usize)
+      $def! (array-len t)
+        $match t
+          (TArray _ n) n
+          (TPrim _) (cast 0 usize)
+          TComptimeInt (cast 0 usize)
+          TComptimeFlt (cast 0 usize)
+          (TRef _) (cast 0 usize)
+          (TMut _) (cast 0 usize)
+          (TPtr _) (cast 0 usize)
+          (TMutPtr _) (cast 0 usize)
+          (TBox _) (cast 0 usize)
+          (TSlice _) (cast 0 usize)
+          (TMutSlice _) (cast 0 usize)
+          (TStruct _) (cast 0 usize)
+          (TEnum _) (cast 0 usize)
+          (TFn _ _) (cast 0 usize)
+
+      $: array-cname (fn ((Ref Ty)) Str/String)
+      $def! (array-cname t)
+        $match t
+          (TArray inner n) ($let ((mut out (Str/from-str "os_arr_")) (is (ty-to-string (box-ref inner)))) (push-mangled! (mut out) (ref is)) (Str/push-byte! (mut out) (cast 95 u8)) (Str/push-usize! (mut out) n) out)
+          (TPrim _) (Str/from-str "os_arr_err")
+          TComptimeInt (Str/from-str "os_arr_err")
+          TComptimeFlt (Str/from-str "os_arr_err")
+          (TRef _) (Str/from-str "os_arr_err")
+          (TMut _) (Str/from-str "os_arr_err")
+          (TPtr _) (Str/from-str "os_arr_err")
+          (TMutPtr _) (Str/from-str "os_arr_err")
+          (TBox _) (Str/from-str "os_arr_err")
+          (TSlice _) (Str/from-str "os_arr_err")
+          (TMutSlice _) (Str/from-str "os_arr_err")
+          (TStruct _) (Str/from-str "os_arr_err")
+          (TEnum _) (Str/from-str "os_arr_err")
+          (TFn _ _) (Str/from-str "os_arr_err")
+
+      $: result-cname (fn ((Ref Ty) (Ref Ty)) Str/String)
+      $def! (result-cname ok-ty err-ty)
+        $let ((mut out (Str/from-str "os_res_"))
+              (os (ty-to-string ok-ty))
+              (es (ty-to-string err-ty)))
+          push-mangled! (mut out) (ref os)
+          Str/push-str! (mut out) "__E__"
+          push-mangled! (mut out) (ref es)
+          $begin out
+
       $: drop-fn-name (fn ((Ref Ty)) Str/String)
       $def! (drop-fn-name t)
         $let ((mut out (Str/from-str "os_drop_"))
@@ -744,7 +824,7 @@ $module
           (TBox i) ($let ((mut s (ty-to-c reg (box-ref i)))) (Str/push-str! (mut s) " *") s)
           (TSlice _) (slice-cname t)
           (TMutSlice _) (slice-cname t)
-          (TArray _ _) (Str/from-str "void")
+          (TArray _ _) (array-cname t)
           (TStruct nm) ($let ((mut out (Str/from-str "os_"))) (push-mangled! (mut out) nm) out)
           (TEnum nm) ($let ((mut out (Str/from-str "os_"))) (push-mangled! (mut out) nm) out)
           (TFn _ _) (Str/from-str "void")
@@ -755,6 +835,21 @@ $module
           $unless (Map/contains? (ref (. reg slice-seen)) (ref key))
             Map/insert! (mut (. reg slice-seen)) key true
             Vec/push! (mut (. reg slice-types)) (ty-clone t)
+
+      $: register-array! (fn ((Mut TypeRegistry) (Ref Ty)) void)
+      $def! (register-array! reg t)
+        $let ((key (array-cname t)))
+          $unless (Map/contains? (ref (. reg array-seen)) (ref key))
+            Map/insert! (mut (. reg array-seen)) key true
+            Vec/push! (mut (. reg array-types)) (ty-clone t)
+
+      $: register-result! (fn ((Mut TypeRegistry) (Ref Ty) (Ref Ty)) Str/String)
+      $def! (register-result! reg ok-ty err-ty)
+        $let ((key (result-cname ok-ty err-ty)))
+          $unless (Map/contains? (ref (. reg res-seen)) (ref key))
+            Map/insert! (mut (. reg res-seen)) (Str/clone (ref key)) true
+            Vec/push! (mut (. reg res-types)) (ResultTyDef (Str/clone (ref key)) (ty-clone ok-ty) (ty-clone err-ty))
+          $begin key
 
       $: register-drop! (fn ((Mut TypeRegistry) (Ref Ty)) void)
       $def! (register-drop! reg t)

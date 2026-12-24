@@ -1,5 +1,6 @@
-;; sys/selfhost/ir.opi - Self-Hosted Strongly-Typed Flat IR for C11 Code Generation
-;; Every IR node is owned, zero-GC, and carries its resolved Ty directly.
+;; sys/selfhost/ir.opi - Self-Hosted Strongly-Typed Flat IR for Zero-GC C11 Codegen (Phase 3)
+;; Supports modules, monomorphized generics, custom Drop, fixed arrays,
+;; Tier-1 Result-propagated abort effects, and Tier-2 zero-fnptr monomorphized effects!
 
 $module
   $import "sys/std/alloc.opi" (Alloc)
@@ -51,7 +52,12 @@ $module
         IRIf         (Box ExprIR) (Box ExprIR) (Box ExprIR) Ty/Ty
         IRLoop       {Vec/Vec LetBind} (Box ExprIR) Ty/Ty
         IRRecur      {Vec/Vec ExprIR} {Vec/Vec DropItem} Ty/Ty
-        IRCall       Str/String {Vec/Vec ExprIR} Ty/Ty
+        IRCall       Str/String {Vec/Vec ExprIR} bool Ty/Ty
+        IRCallT1     Str/String {Vec/Vec ExprIR} Str/String Ty/Ty {Vec/Vec DropItem} bool Ty/Ty
+        IRAbort      Str/String (Box ExprIR) {Vec/Vec DropItem}
+        IRHandleT1   Str/String (Box ExprIR) Str/String Ty/Ty (Box ExprIR) Ty/Ty
+        IRPerform    Str/String Str/String {Vec/Vec ExprIR} Ty/Ty
+        IRHandleT2   Str/String (Box ExprIR) Ty/Ty
         IRPrint      i32 (Box ExprIR)
         IRStructInit Str/String {Vec/Vec ExprIR} Ty/Ty
         IREnumInit   Str/String Str/String usize {Vec/Vec ExprIR} Ty/Ty
@@ -60,6 +66,9 @@ $module
         IRSizeof     Ty/Ty
         IRSliceFrom  (Box ExprIR) (Box ExprIR) Ty/Ty
         IRSliceSet   (Box ExprIR) (Box ExprIR) (Box ExprIR)
+        IRArrayFill  (Box ExprIR) usize Ty/Ty
+        IRArrayGet   (Box ExprIR) (Box ExprIR) Ty/Ty
+        IRSliceOf    (Box ExprIR) bool usize Ty/Ty
         IRSysArgc
         IRSysArgvAt  (Box ExprIR)
 
@@ -70,11 +79,27 @@ $module
 
     $def! FnIR
       $struct
-        $: name   Str/String
-        $: cname  Str/String
-        $: params {Vec/Vec ParamDef}
-        $: ret-ty Ty/Ty
-        $: body   ExprIR
+        $: name      Str/String
+        $: cname     Str/String
+        $: params    {Vec/Vec ParamDef}
+        $: ret-ty    Ty/Ty
+        $: abort-eff Str/String
+        $: abort-ty  Ty/Ty
+        $: uses-t2   bool
+        $: body      ExprIR
+
+    $def! HandlerOpIR
+      $struct
+        $: op-name Str/String
+        $: params  {Vec/Vec ParamDef}
+        $: ret-ty  Ty/Ty
+        $: body    (Box ExprIR)
+
+    $def! HandlerT2Def
+      $struct
+        $: hid      Str/String
+        $: eff-name Str/String
+        $: ops      {Vec/Vec HandlerOpIR}
 
     $def! GlobalIR
       $struct
@@ -91,10 +116,11 @@ $module
 
     $def! ProgramIR
       $struct
-        $: reg     Ty/TypeRegistry
-        $: externs {Vec/Vec ExternFnIR}
-        $: globals {Vec/Vec GlobalIR}
-        $: fns     {Vec/Vec FnIR}
+        $: reg      Ty/TypeRegistry
+        $: externs  {Vec/Vec ExternFnIR}
+        $: globals  {Vec/Vec GlobalIR}
+        $: handlers {Vec/Vec HandlerT2Def}
+        $: fns      {Vec/Vec FnIR}
 
     ;; Public pure ExprIR constructors
     $: mk-void (fn () ExprIR)
@@ -113,8 +139,12 @@ $module
     $def! (mk-begin es t) (IRBegin es t)
     $: mk-recur (fn ({Vec/Vec ExprIR} {Vec/Vec DropItem} Ty/Ty) ExprIR)
     $def! (mk-recur args drops t) (IRRecur args drops t)
-    $: mk-call (fn (Str/String {Vec/Vec ExprIR} Ty/Ty) ExprIR)
-    $def! (mk-call cnm args t) (IRCall cnm args t)
+    $: mk-call (fn (Str/String {Vec/Vec ExprIR} bool Ty/Ty) ExprIR)
+    $def! (mk-call cnm args uses-t2 t) (IRCall cnm args uses-t2 t)
+    $: mk-call-t1 (fn (Str/String {Vec/Vec ExprIR} Str/String Ty/Ty {Vec/Vec DropItem} bool Ty/Ty) ExprIR)
+    $def! (mk-call-t1 cnm args aeff aty drops uses-t2 ok-ty) (IRCallT1 cnm args aeff aty drops uses-t2 ok-ty)
+    $: mk-perform (fn (Str/String Str/String {Vec/Vec ExprIR} Ty/Ty) ExprIR)
+    $def! (mk-perform eff op args t) (IRPerform eff op args t)
     $: mk-struct-init (fn (Str/String {Vec/Vec ExprIR} Ty/Ty) ExprIR)
     $def! (mk-struct-init cnm fs t) (IRStructInit cnm fs t)
     $: mk-enum-init (fn (Str/String Str/String usize {Vec/Vec ExprIR} Ty/Ty) ExprIR)
@@ -143,6 +173,12 @@ $module
       $def! (mk-if c a b t) (IRIf (box-new c) (box-new a) (box-new b) t)
       $: mk-loop (fn ({Vec/Vec LetBind} ExprIR Ty/Ty) ExprIR)
       $def! (mk-loop bs body t) (IRLoop bs (box-new body) t)
+      $: mk-abort (fn (Str/String ExprIR {Vec/Vec DropItem}) ExprIR)
+      $def! (mk-abort eff payload drops) (IRAbort eff (box-new payload) drops)
+      $: mk-handle-t1 (fn (Str/String ExprIR Str/String Ty/Ty ExprIR Ty/Ty) ExprIR)
+      $def! (mk-handle-t1 eff body err-cn err-ty hbody res-ty) (IRHandleT1 eff (box-new body) err-cn err-ty (box-new hbody) res-ty)
+      $: mk-handle-t2 (fn (Str/String ExprIR Ty/Ty) ExprIR)
+      $def! (mk-handle-t2 hid body res-ty) (IRHandleT2 hid (box-new body) res-ty)
       $: mk-print (fn (i32 ExprIR) ExprIR)
       $def! (mk-print k e) (IRPrint k (box-new e))
       $: mk-match (fn (ExprIR bool bool {Vec/Vec MatchArm} Ty/Ty) ExprIR)
@@ -151,12 +187,20 @@ $module
       $def! (mk-slice-from p n t) (IRSliceFrom (box-new p) (box-new n) t)
       $: mk-slice-set (fn (ExprIR ExprIR ExprIR) ExprIR)
       $def! (mk-slice-set s i v) (IRSliceSet (box-new s) (box-new i) (box-new v))
+      $: mk-array-fill (fn (ExprIR usize Ty/Ty) ExprIR)
+      $def! (mk-array-fill val n t) (IRArrayFill (box-new val) n t)
+      $: mk-array-get (fn (ExprIR ExprIR Ty/Ty) ExprIR)
+      $def! (mk-array-get arr idx t) (IRArrayGet (box-new arr) (box-new idx) t)
+      $: mk-slice-of (fn (ExprIR bool usize Ty/Ty) ExprIR)
+      $def! (mk-slice-of arr is-ptr n t) (IRSliceOf (box-new arr) is-ptr n t)
       $: mk-sys-argv-at (fn (ExprIR) ExprIR)
       $def! (mk-sys-argv-at i) (IRSysArgvAt (box-new i))
       $: mk-let-bind (fn (Str/String Ty/Ty ExprIR) LetBind)
       $def! (mk-let-bind nm t rhs) (LetBind nm t (box-new rhs))
       $: mk-match-arm (fn (Str/String usize {Vec/Vec Str/String} ExprIR) MatchArm)
       $def! (mk-match-arm vn tag bs body) (MatchArm vn tag bs (box-new body))
+      $: mk-handler-op (fn (Str/String {Vec/Vec ParamDef} Ty/Ty ExprIR) HandlerOpIR)
+      $def! (mk-handler-op nm ps rt body) (HandlerOpIR nm ps rt (box-new body))
 
       $: expr-ty (fn ((Ref ExprIR)) Ty/Ty)
       $def! (expr-ty e)
@@ -177,7 +221,12 @@ $module
           (IRIf _ _ _ t) (Ty/ty-clone t)
           (IRLoop _ _ t) (Ty/ty-clone t)
           (IRRecur _ _ t) (Ty/ty-clone t)
-          (IRCall _ _ t) (Ty/ty-clone t)
+          (IRCall _ _ _ t) (Ty/ty-clone t)
+          (IRCallT1 _ _ _ _ _ _ t) (Ty/ty-clone t)
+          (IRAbort _ _ _) (Ty/t-never)
+          (IRHandleT1 _ _ _ _ _ t) (Ty/ty-clone t)
+          (IRPerform _ _ _ t) (Ty/ty-clone t)
+          (IRHandleT2 _ _ t) (Ty/ty-clone t)
           (IRPrint _ _) (Ty/t-void)
           (IRStructInit _ _ t) (Ty/ty-clone t)
           (IREnumInit _ _ _ _ t) (Ty/ty-clone t)
@@ -186,6 +235,9 @@ $module
           (IRSizeof _) (Ty/t-usize)
           (IRSliceFrom _ _ t) (Ty/ty-clone t)
           (IRSliceSet _ _ _) (Ty/t-void)
+          (IRArrayFill _ _ t) (Ty/ty-clone t)
+          (IRArrayGet _ _ t) (Ty/ty-clone t)
+          (IRSliceOf _ _ _ t) (Ty/ty-clone t)
           IRSysArgc (Ty/t-i32)
           (IRSysArgvAt _) (Ty/t-str)
 
@@ -208,7 +260,12 @@ $module
           (IRIf _ _ _ _) false
           (IRLoop _ _ _) false
           (IRRecur _ _ _) false
-          (IRCall _ _ _) false
+          (IRCall _ _ _ _) false
+          (IRCallT1 _ _ _ _ _ _ _) false
+          (IRAbort _ _ _) false
+          (IRHandleT1 _ _ _ _ _ _) false
+          (IRPerform _ _ _ _) false
+          (IRHandleT2 _ _ _) false
           (IRPrint _ _) false
           (IRStructInit _ _ _) false
           (IREnumInit _ _ _ _ _) false
@@ -217,6 +274,9 @@ $module
           (IRSizeof _) false
           (IRSliceFrom _ _ _) false
           (IRSliceSet _ _ _) false
+          (IRArrayFill _ _ _) false
+          (IRArrayGet _ _ _) false
+          (IRSliceOf _ _ _ _) false
           IRSysArgc false
           (IRSysArgvAt _) false
 
@@ -239,7 +299,12 @@ $module
           (IRIf _ _ _ _) (cast 0 i64)
           (IRLoop _ _ _) (cast 0 i64)
           (IRRecur _ _ _) (cast 0 i64)
-          (IRCall _ _ _) (cast 0 i64)
+          (IRCall _ _ _ _) (cast 0 i64)
+          (IRCallT1 _ _ _ _ _ _ _) (cast 0 i64)
+          (IRAbort _ _ _) (cast 0 i64)
+          (IRHandleT1 _ _ _ _ _ _) (cast 0 i64)
+          (IRPerform _ _ _ _) (cast 0 i64)
+          (IRHandleT2 _ _ _) (cast 0 i64)
           (IRPrint _ _) (cast 0 i64)
           (IRStructInit _ _ _) (cast 0 i64)
           (IREnumInit _ _ _ _ _) (cast 0 i64)
@@ -248,6 +313,9 @@ $module
           (IRSizeof _) (cast 0 i64)
           (IRSliceFrom _ _ _) (cast 0 i64)
           (IRSliceSet _ _ _) (cast 0 i64)
+          (IRArrayFill _ _ _) (cast 0 i64)
+          (IRArrayGet _ _ _) (cast 0 i64)
+          (IRSliceOf _ _ _ _) (cast 0 i64)
           IRSysArgc (cast 0 i64)
           (IRSysArgvAt _) (cast 0 i64)
 
@@ -270,7 +338,12 @@ $module
           (IRIf _ _ _ _) false
           (IRLoop _ _ _) false
           (IRRecur _ _ _) false
-          (IRCall _ _ _) false
+          (IRCall _ _ _ _) false
+          (IRCallT1 _ _ _ _ _ _ _) false
+          (IRAbort _ _ _) false
+          (IRHandleT1 _ _ _ _ _ _) false
+          (IRPerform _ _ _ _) false
+          (IRHandleT2 _ _ _) false
           (IRPrint _ _) false
           (IRStructInit _ _ _) false
           (IREnumInit _ _ _ _ _) false
@@ -279,6 +352,9 @@ $module
           (IRSizeof _) false
           (IRSliceFrom _ _ _) false
           (IRSliceSet _ _ _) false
+          (IRArrayFill _ _ _) false
+          (IRArrayGet _ _ _) false
+          (IRSliceOf _ _ _ _) false
           IRSysArgc false
           (IRSysArgvAt _) false
 
@@ -301,7 +377,12 @@ $module
           (IRIf _ _ _ _) 0.0
           (IRLoop _ _ _) 0.0
           (IRRecur _ _ _) 0.0
-          (IRCall _ _ _) 0.0
+          (IRCall _ _ _ _) 0.0
+          (IRCallT1 _ _ _ _ _ _ _) 0.0
+          (IRAbort _ _ _) 0.0
+          (IRHandleT1 _ _ _ _ _ _) 0.0
+          (IRPerform _ _ _ _) 0.0
+          (IRHandleT2 _ _ _) 0.0
           (IRPrint _ _) 0.0
           (IRStructInit _ _ _) 0.0
           (IREnumInit _ _ _ _ _) 0.0
@@ -310,6 +391,9 @@ $module
           (IRSizeof _) 0.0
           (IRSliceFrom _ _ _) 0.0
           (IRSliceSet _ _ _) 0.0
+          (IRArrayFill _ _ _) 0.0
+          (IRArrayGet _ _ _) 0.0
+          (IRSliceOf _ _ _ _) 0.0
           IRSysArgc 0.0
           (IRSysArgvAt _) 0.0
 

@@ -87,7 +87,7 @@ $eff (Alloc)
             $let ((forms ($unsafe (Parser/parse-source fid path (ref (. (ptr-as-ref (ptr-add (. (. sm files) data) fid)) content)))))
                   (mut ck (Check/new-checker)))
               $handle
-                $let ((prog (Check/check-program-with! (mut ck) (ref forms))))
+                $let ((prog (Check/check-file-with! (mut ck) (mut sm) path (ref forms))))
                   $let ((mut msg (Str/from-str "OK: ")))
                     Str/push-str! (mut msg) path
                     Str/push-str! (mut msg) " ("
@@ -113,7 +113,7 @@ $eff (Alloc)
             $let ((forms ($unsafe (Parser/parse-source fid path (ref (. (ptr-as-ref (ptr-add (. (. sm files) data) fid)) content)))))
                   (mut ck (Check/new-checker)))
               $handle
-                $let ((prog (Check/check-program-with! (mut ck) (ref forms))))
+                $let ((prog (Check/check-file-with! (mut ck) (mut sm) path (ref forms))))
                   $let ((c-src (Cgen/emit-c-program (ref prog))))
                     $if emit-c?
                       $begin
@@ -162,7 +162,7 @@ $eff (Alloc)
 
 $: print-help! (fn () void)
 $def! (print-help!)
-  Io/println! "opus-sys-sh 0.2.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Phase 2: End-to-End)"
+  Io/println! "opus-sys-sh 0.3.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Phase 3: Full Bootstrap)"
   Io/println! "Usage:"
   Io/println! "  opus-sys-sh parse [--dump] [--stats] <file.op|.opi> [more files...]"
   Io/println! "  opus-sys-sh check [--stats] <file.op|.opi>"
@@ -187,7 +187,7 @@ $def! (main)
       $when ($or (str-eq? cmd "help") ($or (str-eq? cmd "-h") (str-eq? cmd "--help")))
         print-help!
         Env/exit! 0
-      $loop scan ((i 2))
+      $loop scan ((i 2i32))
         $when (< i argc)
           $let ((a (Opt/unwrap-or (Env/arg-at i) "")))
             $cond

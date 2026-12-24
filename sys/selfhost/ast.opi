@@ -115,3 +115,24 @@ $module
         $let ((mut out (Str/new)))
           format-sexpr-into! (mut out) e
           $begin out
+
+      $: clone-sexpr-vec (fn ((Ref {Vec/Vec SExpr})) {Vec/Vec SExpr})
+      $def! (clone-sexpr-vec xs)
+        $let ((n (Vec/len xs))
+              (mut out ({Vec/with-cap SExpr} (Vec/len xs))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe
+                Vec/push! (mut out) (clone-sexpr (ptr-as-ref (ptr-add (. xs data) i)))
+              go (+ i (cast 1 usize))
+          $begin out
+
+      $: clone-sexpr (fn ((Ref SExpr)) SExpr)
+      $def! (clone-sexpr e)
+        $match e
+          (EInt v sp) (EInt v sp)
+          (EFlt v sp) (EFlt v sp)
+          (EBool b sp) (EBool b sp)
+          (EStr s sp) (EStr (Str/clone s) sp)
+          (ESym s sp) (ESym (Str/clone s) sp)
+          (EList xs sp) (EList (clone-sexpr-vec xs) sp)
