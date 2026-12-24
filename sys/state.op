@@ -80,7 +80,16 @@
     ($define! st-vtable-seen    (ref (dict)))  ;; "Trait__Type" -> true
     ($define! st-effects        (ref (dict)))  ;; eff-sym -> (kind ops)
     ($define! st-eff-ctx        (ref ()))      ;; active effect syms in current lexical scope
-    ($define! st-abort-target   (ref false))   ;; false | ('fn ret-t eff) | ('handle lbl eff outer-own-dict)
+    ($define! st-abort-target   (ref false))   ;; false | list of (('fn ret-t eff) | ('handle lbl eff outer-own-dict))
+    ($define! (find-abort-target eff-sym)
+      ($let ((stk (deref st-abort-target)))
+        ($if (not (pair? stk))
+             false
+             ($loop go ((xs stk))
+               ($cond
+                 ((null? xs) (car stk))
+                 ((= (caddr (car xs)) eff-sym) (car xs))
+                 (true (go (cdr xs))))))))
     ($define! st-ev-defs        (ref ()))      ;; list of (eff-sym ops) for tail effect evidence structs
     ($define! st-res-defs       (ref ()))      ;; list of (ret-t eff-sym err-ty) for abort Result structs
     ($define! st-res-seen       (ref (dict)))  ;; res-cname -> true

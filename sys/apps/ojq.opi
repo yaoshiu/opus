@@ -1,0 +1,381 @@
+;; sys/apps/ojq.opi - Zero-GC, Zero-Dependency `jq`-Style JSON Query & Pretty-Printer CLI
+;; Built purely in Opus-Sys using sys/std/{alloc,cmp,string,vec,hashmap,sort,io,fs,env,json}.opi!
+;;
+;; Usage:
+;;   ojq [-c|--compact] [-r|--raw-output] [-s|--stats] <filter> [file]
+;;   (reads from stdin when [file] is omitted)
+;;
+;; Supported filters:
+;;   .                    identity / pretty-print
+;;   .foo / .a.b.c        object field access (missing -> null)
+;;   .["any-key"]         quoted object field access
+;;   .[0] / .[-1]         array index (supports negative indices)
+;;   .[]                  iterate array elements or sorted object values
+;;   f1 | f2 | f3         arbitrary streaming pipeline
+;;   length / keys / type / not
+
+$import "sys/std/alloc.opi" (Alloc Sys)
+$import "sys/std/io.opi" (IoErr)
+$import "sys/std/json.opi" (ParseErr)
+$def! Opt  ($load "sys/std/option.opi")
+$def! Str  ($load "sys/std/string.opi")
+$def! Vec  ($load "sys/std/vec.opi")
+$def! Map  ($load "sys/std/hashmap.opi")
+$def! Sort ($load "sys/std/sort.opi")
+$def! Io   ($load "sys/std/io.opi")
+$def! Fs   ($load "sys/std/fs.opi")
+$def! Env  ($load "sys/std/env.opi")
+$def! Json ($load "sys/std/json.opi")
+
+;; ============================================================
+;; 1. Query Filter AST & QueryErr Abort Effect
+;; ============================================================
+
+$def! Step
+  $enum
+    SIdent
+    SField Str/String
+    SIndex i64
+    SIter
+    SLen
+    SKeys
+    SType
+    SNot
+
+$: mk-ident (fn () Step)
+$def! (mk-ident)
+  $begin SIdent
+
+$: mk-len (fn () Step)
+$def! (mk-len)
+  $begin SLen
+
+$: mk-keys (fn () Step)
+$def! (mk-keys)
+  $begin SKeys
+
+$: mk-type (fn () Step)
+$def! (mk-type)
+  $begin SType
+
+$: mk-not (fn () Step)
+$def! (mk-not)
+  $begin SNot
+
+$def! QueryErr
+  $sig
+    $: fail (fn (str) never)
+
+$def! QParser
+  $struct
+    $: ptr (Ptr u8)
+    $: len usize
+    $: pos usize
+
+$: q-peek (fn ((Ref QParser)) i32)
+$def! (q-peek p)
+  $if (< (. p pos) (. p len))
+    cast ($unsafe (ptr-read (ptr-add (. p ptr) (. p pos)))) i32
+    $begin -1
+
+$: q-skip-ws! (fn ((Mut QParser)) void)
+$def! (q-skip-ws! p)
+  $loop go ()
+    $let ((c (q-peek (ref p))))
+      $when ($or (= c 32) ($or (= c 9) ($or (= c 10) (= c 13))))
+        set! (. p pos) (+ (. p pos) (cast 1 usize))
+        go
+
+$: is-ident-start? (fn (i32) bool)
+$def! (is-ident-start? c)
+  $or ($and (>= c 65) (<= c 90)) ($or ($and (>= c 97) (<= c 122)) (= c 95))
+
+$: is-ident-char? (fn (i32) bool)
+$def! (is-ident-char? c)
+  $or (is-ident-start? c) ($or ($and (>= c 48) (<= c 57)) (= c 45))
+
+$eff (Alloc QueryErr)
+  $: q-read-ident! (fn ((Mut QParser)) Str/String)
+  $def! (q-read-ident! p)
+    $let ((mut out (Str/new)))
+      $loop go ()
+        $let ((c (q-peek (ref p))))
+          $when (is-ident-char? c)
+            Str/push-byte! (mut out) (cast c u8)
+            set! (. p pos) (+ (. p pos) (cast 1 usize))
+            go
+      $begin out
+
+  $: q-read-quoted! (fn ((Mut QParser)) Str/String)
+  $def! (q-read-quoted! p)
+    set! (. p pos) (+ (. p pos) (cast 1 usize))
+    $let ((mut out (Str/new)))
+      $loop go ()
+        $let ((c (q-peek (ref p))))
+          $when (< c 0)
+            QueryErr/fail "unterminated string in query"
+          set! (. p pos) (+ (. p pos) (cast 1 usize))
+          $cond
+            (= c 34) ($begin)
+            (= c 92) ($let ((e (q-peek (ref p)))) ($when (< e 0) (QueryErr/fail "unterminated escape in query")) (set! (. p pos) (+ (. p pos) (cast 1 usize))) ($cond ((= e 110) (Str/push-byte! (mut out) (cast 10 u8))) ((= e 116) (Str/push-byte! (mut out) (cast 9 u8))) (true (Str/push-byte! (mut out) (cast e u8)))) (go))
+            true ($begin (Str/push-byte! (mut out) (cast c u8)) (go))
+      $begin out
+
+  $: q-parse-bracket! (fn ((Mut QParser)) Step)
+  $def! (q-parse-bracket! p)
+    set! (. p pos) (+ (. p pos) (cast 1 usize))
+    q-skip-ws! p
+    $let ((c (q-peek (ref p))))
+      $cond
+        (= c 93) ($begin (set! (. p pos) (+ (. p pos) (cast 1 usize))) SIter)
+        (= c 34) ($let ((k (q-read-quoted! p))) (q-skip-ws! p) ($when (!= (q-peek (ref p)) 93) (QueryErr/fail "expected ']' after quoted key")) (set! (. p pos) (+ (. p pos) (cast 1 usize))) (SField k))
+        ($or (= c 45) ($and (>= c 48) (<= c 57))) ($let ((mut neg false) (mut v (cast 0 i64))) ($when (= c 45) (set! neg true) (set! (. p pos) (+ (. p pos) (cast 1 usize)))) ($let ((d0 (q-peek (ref p)))) ($when ($or (< d0 48) (> d0 57)) (QueryErr/fail "expected integer index inside '[...]'"))) ($loop dgo () ($let ((dc (q-peek (ref p)))) ($when ($and (>= dc 48) (<= dc 57)) (set! v (+ (* v 10) (cast (- dc 48) i64))) (set! (. p pos) (+ (. p pos) (cast 1 usize))) (dgo)))) (q-skip-ws! p) ($when (!= (q-peek (ref p)) 93) (QueryErr/fail "expected ']' after array index")) (set! (. p pos) (+ (. p pos) (cast 1 usize))) (SIndex ($if neg (- 0 v) v)))
+        true (QueryErr/fail "invalid bracket selector (expected [], [index], or [\"key\"])")
+
+  $: parse-query-bytes (fn ((Slice u8)) {Vec/Vec Step})
+  $def! (parse-query-bytes bs)
+    $let ((mut p (QParser (slice-as-ptr bs) (slice-len bs) (cast 0 usize)))
+          (mut steps ({Vec/new Step})))
+      $loop go ()
+        q-skip-ws! (mut p)
+        $let ((c (q-peek (ref p))))
+          $when (>= c 0)
+            $cond
+              (= c 124) ($begin (set! (. p pos) (+ (. p pos) (cast 1 usize))) (go))
+              (= c 46) ($begin (set! (. p pos) (+ (. p pos) (cast 1 usize))) ($let ((nc (q-peek (ref p)))) ($cond ((is-ident-start? nc) (Vec/push! (mut steps) (SField (q-read-ident! (mut p))))) ((= nc 34) (Vec/push! (mut steps) (SField (q-read-quoted! (mut p))))) ((= nc 91) (Vec/push! (mut steps) (q-parse-bracket! (mut p)))) (true (Vec/push! (mut steps) (mk-ident))))) (go))
+              (= c 91) ($begin (Vec/push! (mut steps) (q-parse-bracket! (mut p))) (go))
+              (is-ident-start? c) ($let ((kw (q-read-ident! (mut p)))) ($cond ((Str/eq-str? (ref kw) "length") (Vec/push! (mut steps) (mk-len))) ((Str/eq-str? (ref kw) "keys") (Vec/push! (mut steps) (mk-keys))) ((Str/eq-str? (ref kw) "type") (Vec/push! (mut steps) (mk-type))) ((Str/eq-str? (ref kw) "not") (Vec/push! (mut steps) (mk-not))) (true (QueryErr/fail "unknown filter keyword (supported: length, keys, type, not)"))) (go))
+              true (QueryErr/fail "unexpected character in query filter")
+      $when (= (Vec/len (ref steps)) (cast 0 usize))
+        Vec/push! (mut steps) (mk-ident)
+      $begin steps
+
+  $: parse-query (fn (str) {Vec/Vec Step})
+  $def! (parse-query q)
+    parse-query-bytes (str-as-bytes q)
+
+;; ============================================================
+;; 2. Zero-Copy Streaming Query Evaluator
+;; ============================================================
+
+$eff (Alloc QueryErr)
+  $: emit-json! (fn ((Ref Json/Json) bool bool) void)
+  $def! (emit-json! val compact? raw?)
+    $if raw?
+      $match val
+        (JStr s) (Io/println! (Str/as-cstr s))
+        JNull (Io/println! "null")
+        (JBool b) (Io/println! ($if b "true" "false"))
+        (JNum _) ($let ((out (Json/stringify val))) (Io/println! (Str/as-cstr (ref out))))
+        (JArr _) ($let ((out ($if compact? (Json/stringify val) (Json/pretty val)))) (Io/println! (Str/as-cstr (ref out))))
+        (JObj _) ($let ((out ($if compact? (Json/stringify val) (Json/pretty val)))) (Io/println! (Str/as-cstr (ref out))))
+      $let ((out ($if compact? (Json/stringify val) (Json/pretty val))))
+        Io/println! (Str/as-cstr (ref out))
+
+  $: eval-steps! (fn ((Ref Json/Json) (Ref {Vec/Vec Step}) usize bool bool) void)
+  $def! (eval-steps! val steps idx compact? raw?)
+    $if (>= idx (Vec/len steps))
+      emit-json! val compact? raw?
+      $let ((next (+ idx (cast 1 usize))))
+        $match ($unsafe (ptr-as-ref (ptr-add (. steps data) idx)))
+          SIdent (eval-steps! val steps next compact? raw?)
+          (SField key) (eval-field! val key steps next compact? raw?)
+          (SIndex i) (eval-index! val i steps next compact? raw?)
+          SIter (eval-iter! val steps next compact? raw?)
+          SLen (eval-len! val steps next compact? raw?)
+          SKeys (eval-keys! val steps next compact? raw?)
+          SType (eval-type! val steps next compact? raw?)
+          SNot (eval-not! val steps next compact? raw?)
+
+  $: eval-field! (fn ((Ref Json/Json) (Ref Str/String) (Ref {Vec/Vec Step}) usize bool bool) void)
+  $def! (eval-field! val key steps next compact? raw?)
+    $match val
+      (JObj obj) ($let ((slot (Map/find-slot obj key))) ($if (< slot (. obj cap)) ($unsafe (eval-steps! (ptr-as-ref (ptr-add (. obj vals) slot)) steps next compact? raw?)) ($let ((nullv (Json/jnull))) (eval-steps! (ref nullv) steps next compact? raw?))))
+      JNull ($let ((nullv (Json/jnull))) (eval-steps! (ref nullv) steps next compact? raw?))
+      (JBool _) (QueryErr/fail "cannot index boolean with string key")
+      (JNum _) (QueryErr/fail "cannot index number with string key")
+      (JStr _) (QueryErr/fail "cannot index string with string key")
+      (JArr _) (QueryErr/fail "cannot index array with string key")
+
+  $: eval-index! (fn ((Ref Json/Json) i64 (Ref {Vec/Vec Step}) usize bool bool) void)
+  $def! (eval-index! val raw-idx steps next compact? raw?)
+    $match val
+      (JArr arr) ($let* ((n (cast (Vec/len arr) i64)) (pos ($if (< raw-idx 0) (+ n raw-idx) raw-idx))) ($if ($and (>= pos 0) (< pos n)) ($unsafe (eval-steps! (ptr-as-ref (ptr-add (. arr data) (cast pos usize))) steps next compact? raw?)) ($let ((nullv (Json/jnull))) (eval-steps! (ref nullv) steps next compact? raw?))))
+      JNull ($let ((nullv (Json/jnull))) (eval-steps! (ref nullv) steps next compact? raw?))
+      (JBool _) (QueryErr/fail "cannot index boolean with number")
+      (JNum _) (QueryErr/fail "cannot index number with number")
+      (JStr _) (QueryErr/fail "cannot index string with number")
+      (JObj _) (QueryErr/fail "cannot index object with number")
+
+  $: eval-iter! (fn ((Ref Json/Json) (Ref {Vec/Vec Step}) usize bool bool) void)
+  $def! (eval-iter! val steps next compact? raw?)
+    $match val
+      (JArr arr) ($let ((n (Vec/len arr))) ($loop go ((i (cast 0 usize))) ($when (< i n) ($unsafe (eval-steps! (ptr-as-ref (ptr-add (. arr data) i)) steps next compact? raw?)) (go (+ i (cast 1 usize))))))
+      (JObj obj) ($let ((mut ks ({Vec/with-cap str} (Map/len obj))) (c (. obj cap))) ($loop collect ((i (cast 0 usize))) ($when (< i c) ($let ((st ($unsafe (ptr-read (ptr-add (. obj states) i))))) ($when (= st (cast 1 u8)) ($unsafe (Vec/push! (mut ks) (Str/as-cstr (ptr-as-ref (ptr-add (. obj keys) i))))))) (collect (+ i (cast 1 usize))))) (Sort/sort-raw! (. ks data) (Vec/len (ref ks))) ($let ((kn (Vec/len (ref ks)))) ($loop emit ((i (cast 0 usize))) ($when (< i kn) ($let* ((k-str (Str/from-str (Vec/get (ref ks) i))) (slot (Map/find-slot obj (ref k-str)))) ($unsafe (eval-steps! (ptr-as-ref (ptr-add (. obj vals) slot)) steps next compact? raw?))) (emit (+ i (cast 1 usize)))))))
+      JNull (QueryErr/fail "cannot iterate over null")
+      (JBool _) (QueryErr/fail "cannot iterate over boolean")
+      (JNum _) (QueryErr/fail "cannot iterate over number")
+      (JStr _) (QueryErr/fail "cannot iterate over string")
+
+  $: eval-len! (fn ((Ref Json/Json) (Ref {Vec/Vec Step}) usize bool bool) void)
+  $def! (eval-len! val steps next compact? raw?)
+    $let ((n ($match val
+               (JNull (cast 0 usize))
+               ((JStr s) (Str/len s))
+               ((JArr a) (Vec/len a))
+               ((JObj o) (Map/len o))
+               ((JBool _) (QueryErr/fail "boolean has no length"))
+               ((JNum _) (QueryErr/fail "number has no length")))))
+      $let ((res (Json/jnum (cast n f64))))
+        eval-steps! (ref res) steps next compact? raw?
+
+  $: eval-keys! (fn ((Ref Json/Json) (Ref {Vec/Vec Step}) usize bool bool) void)
+  $def! (eval-keys! val steps next compact? raw?)
+    $match val
+      (JObj obj) ($let ((mut ks ({Vec/with-cap str} (Map/len obj))) (c (. obj cap))) ($loop collect ((i (cast 0 usize))) ($when (< i c) ($let ((st ($unsafe (ptr-read (ptr-add (. obj states) i))))) ($when (= st (cast 1 u8)) ($unsafe (Vec/push! (mut ks) (Str/as-cstr (ptr-as-ref (ptr-add (. obj keys) i))))))) (collect (+ i (cast 1 usize))))) (Sort/sort-raw! (. ks data) (Vec/len (ref ks))) ($let ((mut out-arr ({Vec/with-cap Json/Json} (Vec/len (ref ks)))) (kn (Vec/len (ref ks)))) ($loop build ((i (cast 0 usize))) ($when (< i kn) (Vec/push! (mut out-arr) (Json/jstr (Str/from-str (Vec/get (ref ks) i)))) (build (+ i (cast 1 usize))))) ($let ((res (Json/jarr out-arr))) (eval-steps! (ref res) steps next compact? raw?))))
+      (JArr arr) ($let ((n (Vec/len arr)) (mut out-arr ({Vec/with-cap Json/Json} (Vec/len arr)))) ($loop build ((i (cast 0 usize))) ($when (< i n) (Vec/push! (mut out-arr) (Json/jnum (cast i f64))) (build (+ i (cast 1 usize))))) ($let ((res (Json/jarr out-arr))) (eval-steps! (ref res) steps next compact? raw?)))
+      JNull (QueryErr/fail "null has no keys")
+      (JBool _) (QueryErr/fail "boolean has no keys")
+      (JNum _) (QueryErr/fail "number has no keys")
+      (JStr _) (QueryErr/fail "string has no keys")
+
+  $: eval-type! (fn ((Ref Json/Json) (Ref {Vec/Vec Step}) usize bool bool) void)
+  $def! (eval-type! val steps next compact? raw?)
+    $let ((res (Json/jstr (Str/from-str (Json/json-type-name val)))))
+      eval-steps! (ref res) steps next compact? raw?
+
+  $: eval-not! (fn ((Ref Json/Json) (Ref {Vec/Vec Step}) usize bool bool) void)
+  $def! (eval-not! val steps next compact? raw?)
+    $let ((is-falsy ($match val
+                      (JNull true)
+                      ((JBool b) (not b))
+                      ((JNum _) false)
+                      ((JStr _) false)
+                      ((JArr _) false)
+                      ((JObj _) false))))
+      $let ((res (Json/jbool is-falsy)))
+        eval-steps! (ref res) steps next compact? raw?
+
+;; ============================================================
+;; 3. Stdin Reader, Line/Col Parse Error Formatter & CLI Driver
+;; ============================================================
+
+$: g-allocs i64
+$def-mut! g-allocs 0
+
+$: g-reallocs i64
+$def-mut! g-reallocs 0
+
+$: g-frees i64
+$def-mut! g-frees 0
+
+$eff (Alloc)
+  $: read-all-stdin (fn () Str/String)
+  $def! (read-all-stdin)
+    $let ((mut out (Str/new))
+          (mut buf (array-fill u8 4096 (cast 0 u8))))
+      $loop go ()
+        $let ((n ($unsafe (Io/Posix/read 0 (cast (slice-as-ptr (slice-of (mut buf))) (MutPtr void)) (cast 4096 usize)))))
+          $when (> n (cast 0 isize))
+            $unsafe
+              Str/push-slice! (mut out) (slice-from-raw (slice-as-ptr (slice-of (ref buf))) (cast n usize))
+            go
+      $begin out
+
+  $: report-parse-error! (fn ((Ref Str/String) Json/ParseError) void)
+  $def! (report-parse-error! src err)
+    $let ((mut line (cast 1 i64))
+          (mut col (cast 1 i64))
+          (lim ($if (< (. err pos) (Str/len src)) (. err pos) (Str/len src))))
+      $loop scan ((i (cast 0 usize)))
+        $when (< i lim)
+          $if (= (Str/byte-at src i) (cast 10 u8))
+            $begin
+              set! line (+ line 1)
+              set! col 1
+            set! col (+ col 1)
+          scan (+ i (cast 1 usize))
+      $let ((mut msg (Str/from-str "ojq: parse error at line ")))
+        Str/push-i64! (mut msg) line
+        Str/push-str! (mut msg) ", col "
+        Str/push-i64! (mut msg) col
+        Str/push-str! (mut msg) ": "
+        Str/push-str! (mut msg) (Json/parse-error-msg (. err code))
+        Io/eprintln! (Str/as-cstr (ref msg))
+
+  $: run-ojq (fn (str str bool bool bool) i32)
+  $def! (run-ojq query file-path has-file? compact? raw?)
+    $handle
+      $let ((src ($if has-file? (Fs/read-to-string file-path) (read-all-stdin))))
+        $handle
+          $let ((steps (parse-query query)))
+            $handle
+              $let ((doc ($if (= (Str/len (ref src)) (cast 0 usize)) (Json/parse-str "") ($unsafe (Json/parse-bytes (slice-from-raw (. src data) (Str/len (ref src))))))))
+                eval-steps! (ref doc) (ref steps) (cast 0 usize) compact? raw?
+                $begin 0
+              (ParseErr/fail pe) ($begin (report-parse-error! (ref src) pe) 2)
+          (QueryErr/fail qmsg) ($begin (Io/eprint! "ojq: query error: ") (Io/eprintln! qmsg) 3)
+      (IoErr/fail _) ($begin (Io/eprint! "ojq: cannot read file: ") (Io/eprintln! file-path) 1)
+
+$: print-help! (fn () void)
+$def! (print-help!)
+  Io/println! "ojq 0.1.0 - Zero-GC JSON Query & Pretty-Printer (written in Opus-Sys)"
+  Io/println! "Usage: ojq [options] <filter> [file]"
+  Io/println! "Options:"
+  Io/println! "  -c, --compact      Compact single-line JSON output"
+  Io/println! "  -r, --raw-output   Output raw strings without JSON quotes"
+  Io/println! "  -s, --stats        Print Alloc-effect heap stats to stderr"
+  Io/println! "  -h, --help         Show this help message"
+  Io/println! "Filters: .  .key  .[\"key\"]  .[0]  .[-1]  .[]  |  length  keys  type  not"
+
+$: str-eq-slices? (fn ((Slice u8) (Slice u8)) bool)
+$def! (str-eq-slices? ba bb)
+  $let ((na (slice-len ba)))
+    $if (!= na (slice-len bb))
+      $begin false
+      $loop go ((i (cast 0 usize)))
+        $if (< i na)
+          $if (= (slice-get ba i) (slice-get bb i)) (go (+ i (cast 1 usize))) false
+          $begin true
+
+$: str-eq? (fn (str str) bool)
+$def! (str-eq? a b)
+  str-eq-slices? (str-as-bytes a) (str-as-bytes b)
+
+$: main (fn () i32)
+$def! (main)
+  $let ((argc (Env/args-count))
+        (mut compact? false)
+        (mut raw? false)
+        (mut stats? false)
+        (mut query ".")
+        (mut has-query? false)
+        (mut file-path "")
+        (mut has-file? false))
+    $loop parse-args ((i 1))
+      $when (< i argc)
+        $let ((a (Opt/unwrap-or (Env/arg-at i) "")))
+          $cond
+            ($or (str-eq? a "-h") (str-eq? a "--help")) ($begin (print-help!) (Env/exit! 0))
+            ($or (str-eq? a "-c") (str-eq? a "--compact")) (set! compact? true)
+            ($or (str-eq? a "-r") (str-eq? a "--raw-output")) (set! raw? true)
+            ($or (str-eq? a "-s") (str-eq? a "--stats")) (set! stats? true)
+            (not has-query?) ($begin (set! query a) (set! has-query? true))
+            (not has-file?) ($begin (set! file-path a) (set! has-file? true))
+            true ($begin (Io/eprintln! "ojq: too many positional arguments") (Env/exit! 1))
+        parse-args (+ i 1)
+    $if stats?
+      $let ((rc ($handle (run-ojq query file-path has-file? compact? raw?)
+                  ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz))
+                  ((Alloc/realloc p sz) ($unsafe (set! g-reallocs (+ g-reallocs 1))) (Sys/realloc p sz))
+                  ((Alloc/free p) ($unsafe (set! g-frees (+ g-frees 1))) (Sys/free p)))))
+        $let ((mut s (Str/from-str "[ojq Alloc stats] allocs=")))
+          $unsafe
+            Str/push-i64! (mut s) g-allocs
+            Str/push-str! (mut s) " reallocs="
+            Str/push-i64! (mut s) g-reallocs
+            Str/push-str! (mut s) " explicit-frees="
+            Str/push-i64! (mut s) g-frees
+          Io/eprintln! (Str/as-cstr (ref s))
+        $begin rc
+      run-ojq query file-path has-file? compact? raw?

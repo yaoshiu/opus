@@ -138,7 +138,7 @@
            (et  (slice-elem st))
            (is-mut (mut-slice-type? st)))
       (string-append
-        "typedef struct " cnm " { " ($if is-mut "" "const ") (type->c et) " *ptr; size_t len; } " cnm ";\n\n")))
+        "typedef struct " cnm " { " (type->c et) ($if is-mut " *ptr; size_t len; } " " const *ptr; size_t len; } ") cnm ";\n\n")))
 
   ($define! (emit-enum-typedef et)
     ($let* ((cnm (enum-cname et))
@@ -998,10 +998,10 @@
                ($if is-v "" (string-append "  " res-tmp ";\n"))
                "})"))))
 
-        ((= tag 'recur) (emit-recur-stmt (caddr ir)))
+        ((= tag 'recur) (emit-recur-stmt (caddr ir) (car (cdr (cdr (cdr ir))))))
         (true "((void)0)"))))
 
-  ($define! (emit-recur-stmt args-ir)
+  ($define! (emit-recur-stmt args-ir drops)
     ($let* ((lv (deref cg-cur-loop-vars))
             (pnames (car lv))
             (ptypes (cadr lv))
@@ -1011,6 +1011,7 @@
           ($if (null? ts) acc
                (s1 (cdr ts) (cdr pts) (cdr as)
                    (string-append acc "    " (type->c (car pts)) " " (car ts) " = " (emit-expr (car as)) ";\n"))))
+        (emit-drop-stmts drops)
         ($loop s2 ((ps pnames) (ts tmps) (acc ""))
           ($if (null? ps) acc
                (s2 (cdr ps) (cdr ts)
@@ -1020,7 +1021,7 @@
   ($define! (emit-loop-tail ir res-tmp is-v)
     ($let ((tag (car ir)))
       ($cond
-        ((= tag 'recur) (emit-recur-stmt (caddr ir)))
+        ((= tag 'recur) (emit-recur-stmt (caddr ir) (car (cdr (cdr (cdr ir))))))
         ((= tag 'if)
          ($let ((c (emit-expr (caddr ir)))
                 (t (emit-loop-tail (car (cdr (cdr (cdr ir)))) res-tmp is-v))
@@ -1028,10 +1029,12 @@
            (string-append "    if (" c ") {\n" t "    } else {\n" e "    }\n")))
         ((= tag 'begin)
          ($let ((es (caddr ir)))
-           ($loop go ((xs es) (acc ""))
-             ($if (null? (cdr xs))
-                  (string-append acc (emit-loop-tail (car xs) res-tmp is-v))
-                  (go (cdr xs) (string-append acc "    " (emit-expr (car xs)) ";\n"))))))
+           ($if (null? es)
+                "    break;\n"
+                ($loop go ((xs es) (acc ""))
+                  ($if (null? (cdr xs))
+                       (string-append acc (emit-loop-tail (car xs) res-tmp is-v))
+                       (go (cdr xs) (string-append acc "    " (emit-expr (car xs)) ";\n")))))))
         ((= tag 'let)
          ($let ((bs (caddr ir))
                 (body (car (cdr (cdr (cdr ir))))))

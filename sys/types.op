@@ -607,7 +607,7 @@
              ((= p 'str)   "const char *")
              (true "void"))))
         ((box-dyn? t)        (dyn-cname (dyn-trait-name (box-elem t))))
-        ((cptr-type? t)      (string-append "const " (type->c (cadr t)) " *"))
+        ((cptr-type? t)      (string-append (type->c (cadr t)) " const *"))
         ((ptr-type? t)       (string-append (type->c (cadr t)) " *"))
         ((any-slice-type? t) (slice-cname t))
         ((box-type? t)       (string-append (type->c (cadr t)) " *"))

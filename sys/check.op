@@ -91,7 +91,7 @@
           (ref-set! st-loop-locked (dict))
           (ref-set! st-active-borrows ())
           (ref-set! st-eff-ctx effs)
-          (ref-set! st-abort-target ($if abort-eff (list 'fn ret-t abort-eff) false))
+          (ref-set! st-abort-target ($if abort-eff (list (list 'fn ret-t abort-eff)) false))
           ($let ((benv (env-new tenv)))
             ($loop bind-ps ((ps pnames) (ts ptypes))
               ($when (pair? ps)

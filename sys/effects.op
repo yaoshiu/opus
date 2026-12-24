@@ -29,7 +29,7 @@
      st-type-defs st-type-cache st-type-id st-ct-fns st-mod-gens st-enum-ctors
      st-decl-syms st-def-syms st-cur-loop st-drop-types st-drop-seen
      st-own st-loop-locked st-active-borrows st-traits st-dyn-traits st-dyn-seen
-     st-vtables st-vtable-seen st-effects st-eff-ctx st-abort-target
+     st-vtables st-vtable-seen st-effects st-eff-ctx st-abort-target find-abort-target
      st-ev-defs st-res-defs st-res-seen st-handler-fns
      st-type-origins st-gen-types st-gen-fns st-gen-fn-cache st-gen-impls
      st-clos-id st-clos-sigs st-fn-sig-info st-fn-irs st-glob-irs st-fn-cnames st-fn-defs
@@ -154,7 +154,7 @@
                                      (chk-as (cdr as) (cdr ps)
                                              (cons ((deref hook-check-expr) tenv ct-env (car as) (car ps)) acc))))))
                 ($if (= kind 'abort)
-                     ($let* ((target (deref st-abort-target))
+                     ($let* ((target (find-abort-target eff-sym))
                              (drops (own-abort-drops target)))
                        (list 'eff-abort '(prim never) eff-sym (car arg-irs) target drops))
                      (list 'eff-tail ret-t eff-sym op-sym arg-irs))))))))
@@ -239,7 +239,9 @@
                               (prev-ctx (deref st-eff-ctx))
                               (prev-target (deref st-abort-target)))
                         (ref-set! st-eff-ctx (add-unique-sym eff-sym prev-ctx))
-                        (ref-set! st-abort-target (list 'handle lbl eff-sym (dict-clone before-own)))
+                        (ref-set! st-abort-target
+                          (cons (list 'handle lbl eff-sym (dict-clone before-own))
+                                ($if prev-target prev-target ())))
                         ($let* ((b-ir ($if expected
                                            ((deref hook-check-expr) tenv ct-env body-expr expected)
                                            ((deref hook-infer-expr) tenv ct-env body-expr)))
