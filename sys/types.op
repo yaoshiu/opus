@@ -21,6 +21,7 @@
 ;;   '(ct-vau params env-param body-exprs def-ct-env)
 
 ($module
+  ($import sys/diag (error!))
   ($pub
     ($define! (align-up n a)
       ($if (<= a 1)

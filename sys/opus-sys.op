@@ -2,70 +2,32 @@
 ;; Compiles Opus-Sys (.op / .opi) -> standalone zero-GC, zero-Val pure C11 -> native binary
 
 ($begin
-  ($import bootstrap/opusc/parser (maybe-indent parse-file str-ends-with?))
   ($import std/cli
     (cli-app cli-cmd cli-flag cli-opt cli-dispatch cli-get
      cli-format-help cli-format-cmd-help))
+  ($import sys/diag (diag-reset!))
+  ($import sys/parser (parse-sys-file sys-str-ends-with?))
   ($import sys/state (hook-parse-file))
   ($import sys/check (check-program))
   ($import sys/codegen (emit-c11-program))
 
   ($define! (default-out-path in-path)
     ($cond
-      ((str-ends-with? in-path ".opi")
+      ((sys-str-ends-with? ".opi" in-path)
        (chars->string (reverse (cdr (cdr (cdr (cdr (reverse (string->chars in-path)))))))))
-      ((str-ends-with? in-path ".op")
+      ((sys-str-ends-with? ".op" in-path)
        (chars->string (reverse (cdr (cdr (cdr (reverse (string->chars in-path))))))))
       (true (string-append in-path ".out"))))
 
-  ;; Reader sugar: {f T1 T2} -> ($inst f T1 T2), respecting strings, chars, and ; comments
-  ($define! (desugar-braces src)
-    ($loop go ((cs (string->chars src)) (in-str false) (esc false) (in-cmt false) (acc ()))
-      ($if (null? cs)
-           (chars->string (reverse acc))
-           ($let* ((c (car cs))
-                   (rest (cdr cs))
-                   (code (char->int c)))
-             ($cond
-               (in-cmt
-                (go rest false false (!= code 10) (cons c acc)))
-               (in-str
-                ($cond
-                  (esc (go rest true false false (cons c acc)))
-                  ((= code 92) (go rest true true false (cons c acc)))
-                  ((= code 34) (go rest false false false (cons c acc)))
-                  (true (go rest true false false (cons c acc)))))
-               ((= code 59)  ;; ';'
-                (go rest false false true (cons c acc)))
-               ((= code 34)  ;; '"'
-                (go rest true false false (cons c acc)))
-               ((= code 35)  ;; '#' char literal: copy '#' and next char verbatim
-                ($if (pair? rest)
-                     (go (cdr rest) false false false (cons (car rest) (cons c acc)))
-                     (go rest false false false (cons c acc))))
-               ((= code 123) ;; '{' -> "($inst "
-                (go rest false false false
-                    (cons (int->char 32) (cons #t (cons #s (cons #n (cons #i (cons #$ (cons (int->char 40) acc)))))))))
-               ((= code 125) ;; '}' -> ")"
-                (go rest false false false (cons (int->char 41) acc)))
-               (true
-                (go rest false false false (cons c acc))))))))
-
-  ($define! (parse-raw-forms in-path)
-    ($let* ((raw-src (desugar-braces (fs/read in-path)))
-            (src (maybe-indent in-path raw-src))
-            (wrapped (string-append "($begin\n" src "\n)"))
-            (ast (parse-file in-path wrapped)))
-      ($if ($and (pair? ast) (= (car ast) '$begin)) (cdr ast) (list ast))))
-
   ($define! (parse-sys-forms in-path)
-    ($let ((user-forms (parse-raw-forms in-path)))
+    ($let ((user-forms (parse-sys-file in-path)))
       ($if (fs/exists? "sys/prelude.op")
-           (append (parse-raw-forms "sys/prelude.op") user-forms)
+           (append (parse-sys-file "sys/prelude.op") user-forms)
            user-forms)))
 
   ($define! (compile-file! in-path out-bin emit-c? keep-c? link-flags)
-    (ref-set! hook-parse-file parse-raw-forms)
+    (diag-reset!)
+    (ref-set! hook-parse-file parse-sys-file)
     ($let* ((forms (parse-sys-forms in-path))
             (checked (check-program forms))
             (c-code (emit-c11-program checked)))
@@ -84,7 +46,8 @@
                     (io/displayln! (string-append "Compiled (Opus-Sys zero-GC C11) " in-path " -> " out-bin))))))))
 
   ($define! (check-only! in-path)
-    (ref-set! hook-parse-file parse-raw-forms)
+    (diag-reset!)
+    (ref-set! hook-parse-file parse-sys-file)
     ($let ((forms (parse-sys-forms in-path)))
       (check-program forms)
       (io/displayln! (string-append "OK: " in-path))))

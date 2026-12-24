@@ -18,6 +18,8 @@
      hook-eval-gen-type hook-peval-ct-int hook-peval-ct-val))
   ($import sys/ct
     (ct-vau-call? ct-apply-vau ct-expand-one ct-expand-list))
+  ($import sys/diag
+    (diag-enter-expr! diag-leave-expr! error!))
 
   ($pub
     ($define! (ensure-slice-type! elem-t is-mut?)
@@ -217,6 +219,12 @@
 
     ;; Evaluate a compile-time value expression (Type, Sig, Module, Comptime $vau)
     ($define! (eval-type-expr ct-env raw-expr hint-name)
+      ($let* ((prev-sp (diag-enter-expr! raw-expr))
+              (res (eval-type-expr-inner ct-env raw-expr hint-name)))
+        (diag-leave-expr! prev-sp)
+        res))
+
+    ($define! (eval-type-expr-inner ct-env raw-expr hint-name)
       ($let ((expr (ct-expand-one ct-env raw-expr)))
         ($cond
           ((sym? expr)
@@ -383,14 +391,16 @@
                   (env-def! body-ct '__sig_acc msigs-rev)
                   ($loop go-s ((fs args))
                     ($when (pair? fs)
-                      ($let ((f (ct-expand-one body-ct (car fs))))
+                      ($let* ((prev-f (diag-enter-expr! (car fs)))
+                              (f (ct-expand-one body-ct (car fs))))
                         ($cond
-                          ((null? f) (go-s (cdr fs)))
+                          ((null? f) ($begin (diag-leave-expr! prev-f) (go-s (cdr fs))))
                           (($and (pair? f) (= (prim-op-name body-ct (car f)) '$begin))
-                           (go-s (append (cdr f) (cdr fs))))
+                           ($begin (diag-leave-expr! prev-f) (go-s (append (cdr f) (cdr fs)))))
                           (($and (pair? f) (= (prim-op-name body-ct (car f)) '$:))
                            ($begin
                              (ref-set! msigs-rev (cons (list (cadr f) (caddr f)) (deref msigs-rev)))
+                             (diag-leave-expr! prev-f)
                              (go-s (cdr fs))))
                           (true (error! (string-append "SigError: $sig environment only accepts ($: member fn-type), got " (show f))))))))
                   ($let ((msigs (reverse (deref msigs-rev)))
@@ -409,14 +419,16 @@
                   (env-def! body-ct '__field_acc fields-rev)
                   ($loop go-f ((fs args))
                     ($when (pair? fs)
-                      ($let ((f (ct-expand-one body-ct (car fs))))
+                      ($let* ((prev-f (diag-enter-expr! (car fs)))
+                              (f (ct-expand-one body-ct (car fs))))
                         ($cond
-                          ((null? f) (go-f (cdr fs)))
+                          ((null? f) ($begin (diag-leave-expr! prev-f) (go-f (cdr fs))))
                           (($and (pair? f) (= (prim-op-name body-ct (car f)) '$begin))
-                           (go-f (append (cdr f) (cdr fs))))
+                           ($begin (diag-leave-expr! prev-f) (go-f (append (cdr f) (cdr fs)))))
                           (($and (pair? f) (= (prim-op-name body-ct (car f)) '$:))
                            ($begin
                              (ref-set! fields-rev (cons (list (cadr f) (caddr f)) (deref fields-rev)))
+                             (diag-leave-expr! prev-f)
                              (go-f (cdr fs))))
                           (true (error! (string-append "StructError: $struct environment only accepts ($: field type), got " (show f))))))))
                   ($let* ((raw-fields (reverse (deref fields-rev)))

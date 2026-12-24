@@ -2,6 +2,7 @@
 ;; Layer 5 of the Opus-Sys front-end.
 
 ($module
+  ($import sys/diag (error!))
   ($import sys/types
     (prim-type? ct-type? struct-type? enum-type? fn-type? fn-effs
      sig-val? sig-val-name sig-val-msigs sig-val-impls

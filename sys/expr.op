@@ -66,6 +66,8 @@
      eval-gen-type! instantiate-gen-fn!))
   ($import sys/effects
     (check-trait-call eff-available? check-perform check-handle))
+  ($import sys/diag
+    (diag-enter-expr! diag-leave-expr! diag-enter-fn! diag-leave-fn! diag-push-macro! diag-pop-macro! error!))
 
   ($define! st-in-vau-check (ref false))
 
@@ -458,18 +460,21 @@
                   false))))
 
     ($define! (infer-place tenv ct-env expr)
-      ($cond
-        ((sym? expr)
-         ($let ((vt (env-get tenv expr)))
-           ($if vt
-                ($begin
-                  (own-check-alive! expr)
-                  (list 'var vt expr (borrow-type? vt)))
-                (error! (string-append "TypeError: unbound variable '" (sym->string expr) "'")))))
-        (($and (pair? expr) (= (car expr) '.))
-         ($let ((base-ir (infer-place tenv ct-env (cadr expr))))
-           (infer-field-chain tenv ct-env base-ir (cdr (cdr expr)))))
-        (true (infer-expr tenv ct-env expr))))
+      ($let* ((prev-sp (diag-enter-expr! expr))
+              (res ($cond
+                     ((sym? expr)
+                      ($let ((vt (env-get tenv expr)))
+                        ($if vt
+                             ($begin
+                               (own-check-alive! expr)
+                               (list 'var vt expr (borrow-type? vt)))
+                             (error! (string-append "TypeError: unbound variable '" (sym->string expr) "'")))))
+                     (($and (pair? expr) (= (car expr) '.))
+                      ($let ((base-ir (infer-place tenv ct-env (cadr expr))))
+                        (infer-field-chain tenv ct-env base-ir (cdr (cdr expr)))))
+                     (true (infer-expr tenv ct-env expr)))))
+        (diag-leave-expr! prev-sp)
+        res))
 
     ($define! (infer-field-chain tenv ct-env base-ir fields)
       ($if (null? fields)
@@ -606,28 +611,43 @@
                                       "' expects " (show nfixed) " args, got " (show nargs)))))
         ($loop chk ((as args) (ps fixed) (idx 1))
           ($when (pair? as)
-            ($let* ((pt ($if (pair? ps) (car ps) var-pt))
+            ($let* ((prev-sp (diag-enter-expr! (car as)))
+                    (pt ($if (pair? ps) (car ps) var-pt))
                     (res (validate-syntax-arg tenv ct-env (car as) pt)))
               ($when (!= res true)
                 (error! (string-append "TypeError: operative '" (sym->string op-name)
-                                       "' parameter " (show idx) " " (cadr res)))))
+                                       "' parameter " (show idx) " " (cadr res))))
+              (diag-leave-expr! prev-sp))
             (chk (cdr as) ($if (pair? ps) (cdr ps) ()) (+ idx 1))))))
 
-    ;; Bidirectional CHECK
+    ;; Bidirectional CHECK (with precise AST span tracking)
     ($define! (check-expr tenv ct-env expr expected)
+      ($let* ((prev-sp (diag-enter-expr! expr))
+              (res (check-expr-inner tenv ct-env expr expected)))
+        (diag-leave-expr! prev-sp)
+        res))
+
+    ($define! (check-expr-inner tenv ct-env expr expected)
       ($cond
         ((ct-vau-call? ct-env expr)
-         ($let* ((op (resolve-ct-path ct-env (car expr)))
+         ($let* ((op ($if (ct-vau? (car expr)) (car expr) (resolve-ct-path ct-env (car expr))))
+                 (op-nm ($if (sym? (car expr)) (car expr) '<vau>))
                  (sig (ct-vau-sig op)))
            ($if sig
                 ($begin
-                  (check-vau-args! tenv ct-env (car expr) sig (cdr expr))
-                  ($let ((exp (peval-expand-vau op (cdr expr) ct-env))
-                         (ret-t (vau-ret sig)))
-                    ($if (comptime-only-type? ret-t)
-                         (check-expr tenv ct-env exp expected)
-                         (coerce-ir (check-expr tenv ct-env exp ret-t) expected))))
-                (check-expr tenv ct-env (ct-expand-one ct-env expr) expected))))
+                  (check-vau-args! tenv ct-env op-nm sig (cdr expr))
+                  ($let* ((prev-ms (diag-push-macro! op-nm))
+                          (exp (peval-expand-vau op (cdr expr) ct-env))
+                          (ret-t (vau-ret sig))
+                          (res ($if (comptime-only-type? ret-t)
+                                    (check-expr tenv ct-env exp expected)
+                                    (coerce-ir (check-expr tenv ct-env exp ret-t) expected))))
+                    (diag-pop-macro! prev-ms)
+                    res))
+                ($let* ((prev-ms (diag-push-macro! op-nm))
+                        (res (check-expr tenv ct-env (ct-expand-one ct-env expr) expected)))
+                  (diag-pop-macro! prev-ms)
+                  res))))
         ((int? expr)
          ($if (int-prim? expected)
               ($if (int-fits? expr expected)
@@ -939,21 +959,34 @@
               (list 'loop (ir-type b-ir) loop-name b-irs b-ir))))))
 
 
-    ;; Bidirectional INFER
+    ;; Bidirectional INFER (with precise AST span tracking)
     ($define! (infer-expr tenv ct-env expr)
+      ($let* ((prev-sp (diag-enter-expr! expr))
+              (res (infer-expr-inner tenv ct-env expr)))
+        (diag-leave-expr! prev-sp)
+        res))
+
+    ($define! (infer-expr-inner tenv ct-env expr)
       ($cond
         ((ct-vau-call? ct-env expr)
-         ($let* ((op (resolve-ct-path ct-env (car expr)))
+         ($let* ((op ($if (ct-vau? (car expr)) (car expr) (resolve-ct-path ct-env (car expr))))
+                 (op-nm ($if (sym? (car expr)) (car expr) '<vau>))
                  (sig (ct-vau-sig op)))
            ($if sig
                 ($begin
-                  (check-vau-args! tenv ct-env (car expr) sig (cdr expr))
-                  ($let ((exp (peval-expand-vau op (cdr expr) ct-env))
-                         (ret-t (vau-ret sig)))
-                    ($if (comptime-only-type? ret-t)
-                         (infer-expr tenv ct-env exp)
-                         (check-expr tenv ct-env exp ret-t))))
-                (infer-expr tenv ct-env (ct-expand-one ct-env expr)))))
+                  (check-vau-args! tenv ct-env op-nm sig (cdr expr))
+                  ($let* ((prev-ms (diag-push-macro! op-nm))
+                          (exp (peval-expand-vau op (cdr expr) ct-env))
+                          (ret-t (vau-ret sig))
+                          (res ($if (comptime-only-type? ret-t)
+                                    (infer-expr tenv ct-env exp)
+                                    (check-expr tenv ct-env exp ret-t))))
+                    (diag-pop-macro! prev-ms)
+                    res))
+                ($let* ((prev-ms (diag-push-macro! op-nm))
+                        (res (infer-expr tenv ct-env (ct-expand-one ct-env expr))))
+                  (diag-pop-macro! prev-ms)
+                  res))))
         ((null? expr) '(lit-void (prim void)))
         ((int? expr)  (list 'lit-int '(ct ComptimeInt) expr))
         ((float? expr) (list 'lit-flt '(ct ComptimeFloat) expr))
@@ -1787,6 +1820,7 @@
                  (prev-loop (deref st-cur-loop))
                  (prev-mut (dict-clone (deref st-mut-vars)))
                  (prev-vau-chk (deref st-in-vau-check))
+                 (prev-fn (diag-enter-fn! (string-append "operative '" (sym->string nm) "'")))
                  (v-tenv (env-new def-tenv))
                  (ps (ct-vau-params vau-val))
                  (ptys (vau-params sig))
@@ -1826,6 +1860,7 @@
             (ref-set! st-abort-target prev-target)
             (ref-set! st-cur-loop prev-loop)
             (ref-set! st-mut-vars prev-mut)
-            (ref-set! st-in-vau-check prev-vau-chk)))))
+            (ref-set! st-in-vau-check prev-vau-chk)
+            (diag-leave-fn! prev-fn)))))
 
   ))

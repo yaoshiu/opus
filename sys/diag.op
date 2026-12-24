@@ -1,0 +1,246 @@
+;; sys/diag.op - Source Span Side-Table & Rust/Clang-Style Diagnostic Engine
+;; Layer 0 of the Opus-Sys front-end (zero dependencies on other sys/* modules).
+;;
+;; Tracks (file line col end-line end-col) for every parsed AST list node in a
+;; non-invasive side-table so S-expressions, $vau operatives, and peval remain
+;; 100% untouched, while every compile-time error formats with exact file:line:col,
+;; source snippet, caret underline, enclosing function note, and $vau expansion trace.
+
+($module
+  ($define! diag-sources     (ref (dict))) ;; path -> list of 1-indexed original source lines
+  ($define! diag-spans       (ref (dict))) ;; ast-pair -> list of (path line col end-line end-col)
+  ($define! diag-cur-top     (ref false))  ;; false | (path start-line end-line)
+  ($define! diag-cur-span    (ref false))  ;; false | (path line col end-line end-col)
+  ($define! diag-cur-expr    (ref false))  ;; current innermost AST node (may be atom or pair)
+  ($define! diag-cur-fn      (ref false))  ;; false | string description e.g. "function 'foo'"
+  ($define! diag-macro-stack (ref ()))     ;; list of (op-name . span)
+  ($define! diag-macro-origs (ref (dict))) ;; ast-pair -> (op-name . call-span) for peval-expanded $vau
+
+  ($define! (str-repeat n s)
+    ($loop go ((k n) (acc ()))
+      ($if (<= k 0)
+           (string-join "" acc)
+           (go (- k 1) (cons s acc)))))
+
+  ($define! (nth-1 xs idx)
+    ($loop go ((cur xs) (i 1))
+      ($cond
+        ((null? cur) false)
+        ((= i idx) (car cur))
+        (true (go (cdr cur) (+ i 1))))))
+
+  ($define! (is-tok-delim? c)
+    ($let ((code (char->int c)))
+      ($or (= code 32) ($or (= code 9) ($or (= code 10) ($or (= code 13)
+      ($or (= code 40) ($or (= code 41) ($or (= code 123) ($or (= code 125)
+      ($or (= code 34) ($or (= code 39) (= code 59)))))))))))))
+
+  ($define! (chars-prefix? pre xs)
+    ($cond
+      ((null? pre) true)
+      ((null? xs) false)
+      ((= (car pre) (car xs)) (chars-prefix? (cdr pre) (cdr xs)))
+      (true false)))
+
+  ($define! (drop-n xs n)
+    ($if ($or (<= n 0) (null? xs)) xs (drop-n (cdr xs) (- n 1))))
+
+  ;; Find 0-indexed column of atom token `tok` in `line-str` within [start-0, end-0], checking word boundaries
+  ($define! (find-tok-col line-str tok start-0 end-0 check-bounds?)
+    ($let* ((lcs (string->chars line-str))
+            (tcs (string->chars tok))
+            (tlen (length tcs))
+            (llen (length lcs))
+            (lim ($if (< end-0 llen) end-0 llen)))
+      ($if ($or (= tlen 0) (> (+ start-0 tlen) lim))
+           false
+           ($loop go ((idx 0) (cur lcs) (prev-ok true))
+             ($cond
+               ((> (+ idx tlen) lim) false)
+               ((< idx start-0)
+                (go (+ idx 1) (cdr cur) (is-tok-delim? (car cur))))
+               (($and ($or (not check-bounds?) prev-ok)
+                      ($and (chars-prefix? tcs cur)
+                            ($let ((after (drop-n cur tlen)))
+                              ($or (not check-bounds?) ($or (null? after) (is-tok-delim? (car after)))))))
+                idx)
+               (true
+                (go (+ idx 1) (cdr cur) (is-tok-delim? (car cur)))))))))
+
+  ($define! (atom-token-text expr)
+    ($cond
+      ((sym? expr)    (cons (sym->string expr) true))
+      ((int? expr)    (cons (show expr) true))
+      ((float? expr)  (cons (show expr) true))
+      ((bool? expr)   (cons ($if expr "true" "false") true))
+      ((string? expr) (cons (string-append "\"" expr "\"") false))
+      (true false)))
+
+  ($define! (span-in-top? sp top)
+    ($if (not top)
+         true
+         ($and (= (car sp) (car top))
+               ($and (>= (cadr sp) (cadr top))
+                     (<= (cadr sp) (caddr top))))))
+
+  ($define! (pick-span spans top)
+    ($cond
+      ((null? spans) false)
+      ((null? (cdr spans)) (car spans))
+      (true
+       ($loop go ((xs spans))
+         ($cond
+           ((null? xs) (car spans))
+           ((span-in-top? (car xs) top) (car xs))
+           (true (go (cdr xs))))))))
+
+  ($define! (format-span-loc sp)
+    (string-append (car sp) ":" (show (cadr sp)) ":" (show (caddr sp))))
+
+  ($pub
+    ($define! (diag-reset!)
+      (ref-set! diag-sources (dict))
+      (ref-set! diag-spans (dict))
+      (ref-set! diag-cur-top false)
+      (ref-set! diag-cur-span false)
+      (ref-set! diag-cur-expr false)
+      (ref-set! diag-cur-fn false)
+      (ref-set! diag-macro-stack ())
+      (ref-set! diag-macro-origs (dict)))
+
+    ($define! (diag-register-source! path raw-src)
+      (dict-set! (deref diag-sources) path (string-split "\n" raw-src)))
+
+    ($define! (diag-register-span! node span)
+      ($when (pair? node)
+        ($let ((prev ($if (dict-has? (deref diag-spans) node)
+                          (dict-get (deref diag-spans) node)
+                          ())))
+          (dict-set! (deref diag-spans) node (append prev (list span))))))
+
+    ($define! (diag-lookup-span node)
+      ($if ($and (pair? node) (dict-has? (deref diag-spans) node))
+           (pick-span (dict-get (deref diag-spans) node) (deref diag-cur-top))
+           false))
+
+    ;; Inherit source span from orig-node onto a freshly synthesized residual AST node (if not already spanned)
+    ($define! (diag-inherit-span! new-node orig-node)
+      ($when ($and (pair? new-node) (not (dict-has? (deref diag-spans) new-node)))
+        ($let ((sp (diag-lookup-span orig-node)))
+          ($when sp (diag-register-span! new-node sp)))))
+
+    ;; Tag a $vau-expanded residual AST node with the call-site span & operative origin
+    ($define! (diag-mark-macro-tree! node op-name call-sp)
+      ($when ($and (pair? node) call-sp)
+        ($unless (dict-has? (deref diag-spans) node)
+          (diag-register-span! node call-sp))
+        ($unless (dict-has? (deref diag-macro-origs) node)
+          (dict-set! (deref diag-macro-origs) node (cons op-name call-sp)))))
+
+    ($define! (diag-get-span) (deref diag-cur-span))
+
+    ($define! (diag-set-span! sp)
+      (ref-set! diag-cur-span sp))
+
+    ($define! (diag-enter-top! form)
+      ($let ((sp ($if ($and (pair? form) (dict-has? (deref diag-spans) form))
+                      (car (dict-get (deref diag-spans) form))
+                      false)))
+        ($when sp
+          (ref-set! diag-cur-top (list (car sp) (cadr sp) (car (cdr (cdr (cdr sp))))))
+          (ref-set! diag-cur-span sp)
+          (ref-set! diag-cur-expr form))))
+
+    ($define! (diag-enter-expr! expr)
+      ($let ((prev (list (deref diag-cur-span) (deref diag-cur-expr) (deref diag-macro-stack))))
+        (ref-set! diag-cur-expr expr)
+        ($when (pair? expr)
+          ($let ((sp (diag-lookup-span expr)))
+            ($when sp (ref-set! diag-cur-span sp)))
+          ($when (dict-has? (deref diag-macro-origs) expr)
+            (ref-set! diag-macro-stack (cons (dict-get (deref diag-macro-origs) expr) (deref diag-macro-stack)))))
+        prev))
+
+    ($define! (diag-leave-expr! prev)
+      (ref-set! diag-cur-span (car prev))
+      (ref-set! diag-cur-expr (cadr prev))
+      (ref-set! diag-macro-stack (caddr prev)))
+
+    ($define! (diag-enter-fn! label)
+      ($let ((prev (deref diag-cur-fn)))
+        (ref-set! diag-cur-fn label)
+        prev))
+
+    ($define! (diag-leave-fn! prev)
+      (ref-set! diag-cur-fn prev))
+
+    ($define! (diag-push-macro! op-name)
+      ($let ((prev (deref diag-macro-stack)))
+        (ref-set! diag-macro-stack (cons (cons op-name (deref diag-cur-span)) prev))
+        prev))
+
+    ($define! (diag-pop-macro! prev)
+      (ref-set! diag-macro-stack prev))
+
+    ;; Format any compiler error message with exact file:line:col, source line, caret underline & notes
+    ($define! (diag-format-error msg)
+      ($let ((sp (deref diag-cur-span))
+             (cur-expr (deref diag-cur-expr))
+             (cur-fn (deref diag-cur-fn))
+             (mstack (deref diag-macro-stack)))
+        ($if (not sp)
+             (string-append "error: " msg)
+             ($let* ((file     (car sp))
+                     (line     (cadr sp))
+                     (col      (caddr sp))
+                     (end-line (car (cdr (cdr (cdr sp)))))
+                     (end-col  (car (cdr (cdr (cdr (cdr sp))))))
+                     (lines    ($if (dict-has? (deref diag-sources) file)
+                                    (dict-get (deref diag-sources) file)
+                                    ()))
+                     (src-line (nth-1 lines line))
+                     (refined  ($if src-line
+                                    ($let* ((slen (string-length src-line))
+                                            (base-end ($if ($and (= end-line line) (<= end-col (+ slen 1)))
+                                                           end-col
+                                                           (+ slen 1)))
+                                            (tok-info (atom-token-text cur-expr))
+                                            (hit ($if tok-info
+                                                      (find-tok-col src-line (car tok-info)
+                                                                    ($if (> col 1) (- col 1) 0)
+                                                                    base-end (cdr tok-info))
+                                                      false)))
+                                      ($if hit
+                                           (cons (+ hit 1) (string-length (car tok-info)))
+                                           (cons col ($if (> (- base-end col) 0) (- base-end col) 1))))
+                                    (cons col 1)))
+                     (c-col (car refined))
+                     (c-len (cdr refined))
+                     (lnum-s (show line))
+                     (pad (str-repeat (string-length lnum-s) " "))
+                     (caret-pad (str-repeat ($if (> c-col 1) (- c-col 1) 0) " "))
+                     (carets (str-repeat ($if (> c-len 0) c-len 1) "^"))
+                     (header (string-append "error: " msg "\n"
+                                            pad " --> " file ":" lnum-s ":" (show c-col)))
+                     (snippet ($if src-line
+                                   (string-append "\n"
+                                                  pad " |\n"
+                                                  lnum-s " | " src-line "\n"
+                                                  pad " | " caret-pad carets)
+                                   ""))
+                     (fn-note ($if cur-fn
+                                   (string-append "\n" pad " = note: in " cur-fn)
+                                   ""))
+                     (mac-notes (string-join ""
+                                  (map ($lambda (m)
+                                         ($if (cdr m)
+                                              (string-append "\n" pad " = note: while expanding operative '"
+                                                             (sym->string (car m)) "' at " (format-span-loc (cdr m)))
+                                              ""))
+                                       mstack))))
+               (string-append header snippet fn-note mac-notes)))))
+
+    ;; Zero-overhead diagnostic error handler (shadows builtin error! in sys/* modules)
+    ($define! (error! msg)
+      (io/displayln! (diag-format-error msg))
+      (os/exit! 1))))

@@ -1,0 +1,389 @@
+;; sys/parser.op - Line-Preserving O(n) Span-Tracking S-Expr / .opi / {..} Parser
+;; Layer 0.5 of the Opus-Sys front-end (depends only on sys/diag).
+;;
+;; Parses .op and .opi files while preserving 1-to-1 original line & column numbers,
+;; natively parsing `{f T1 T2}` as `($inst f T1 T2)`, and registering exact
+;; `(file line col end-line end-col)` spans in sys/diag for every parsed list AST.
+
+($module
+  ($import sys/diag
+    (diag-register-source! diag-register-span! diag-set-span! error!))
+
+  ($define! (is-ws? c)
+    ($let ((code (char->int c)))
+      ($or (= code 32) ($or (= code 10) ($or (= code 13) (= code 9))))))
+
+  ($define! (is-delim? c)
+    ($let ((code (char->int c)))
+      ($or (is-ws? c)
+           ($or (= code 40) ($or (= code 41)
+           ($or (= code 123) ($or (= code 125)
+           ($or (= code 34) ($or (= code 59) (= code 39))))))))))
+
+  ($define! (parse-escape c)
+    ($cond
+      ((= c #n) (int->char 10))
+      ((= c #r) (int->char 13))
+      ((= c #t) (int->char 9))
+      ((= c #w) (int->char 32))
+      (true c)))
+
+  ($define! (str-ends-with? suf s)
+    ($let ((scs (reverse (string->chars suf)))
+           (tcs (reverse (string->chars s))))
+      ($loop go ((a scs) (b tcs))
+        ($cond
+          ((null? a) true)
+          ((null? b) false)
+          ((= (car a) (car b)) (go (cdr a) (cdr b)))
+          (true false)))))
+
+  ($define! (str-starts-with? pre s)
+    ($let ((pcs (string->chars pre))
+           (tcs (string->chars s)))
+      ($loop go ((a pcs) (b tcs))
+        ($cond
+          ((null? a) true)
+          ((null? b) false)
+          ((= (car a) (car b)) (go (cdr a) (cdr b)))
+          (true false)))))
+
+  ;; ============================================================
+  ;; 1. Line-Preserving .opi Indentation Preprocessor
+  ;; ============================================================
+
+  ($define! (split-lines-cs cs)
+    ($loop go ((rem cs) (cur ()) (acc ()))
+      ($if (null? rem)
+           (reverse (cons (reverse cur) acc))
+           ($let ((c (car rem)) (rest (cdr rem)))
+             ($cond
+               ((= (char->int c) 10) (go rest () (cons (reverse cur) acc)))
+               ((= (char->int c) 13) (go rest cur acc))
+               (true (go rest (cons c cur) acc)))))))
+
+  ($define! (scan-indent-line cs in-str esc acc)
+    ($if (null? cs)
+         (cons (reverse acc) in-str)
+         ($let ((c (car cs)) (rest (cdr cs)))
+           ($if in-str
+                ($cond
+                  (esc (scan-indent-line rest true false (cons c acc)))
+                  ((= c #\\) (scan-indent-line rest true true (cons c acc)))
+                  ((= c #") (scan-indent-line rest false false (cons c acc)))
+                  (true (scan-indent-line rest true false (cons c acc))))
+                ($cond
+                  (($and (= c ##) (pair? rest))
+                   ($if ($and (= (car rest) #\\) (pair? (cdr rest)))
+                        (scan-indent-line (cdr (cdr rest)) false false
+                                          (cons (cadr rest) (cons (car rest) (cons c acc))))
+                        (scan-indent-line (cdr rest) false false (cons (car rest) (cons c acc)))))
+                  ((= c #") (scan-indent-line rest true false (cons c acc)))
+                  ((= c #;) (cons (reverse acc) false))
+                  (true (scan-indent-line rest false false (cons c acc))))))))
+
+  ($define! (count-spaces cs n)
+    ($if ($and (pair? cs) (= (char->int (car cs)) 32))
+         (count-spaces (cdr cs) (+ n 1))
+         (cons n cs)))
+
+  ($define! (drop-leading-ws cs)
+    ($if ($and (pair? cs) (is-ws? (car cs)))
+         (drop-leading-ws (cdr cs))
+         cs))
+
+  ($define! (trim-end cs)
+    (reverse (drop-leading-ws (reverse cs))))
+
+  ($define! (repeat-char n c acc)
+    ($if (<= n 0) acc (repeat-char (- n 1) c (cons c acc))))
+
+  ($define! (span-ge ind stack n)
+    ($if ($and (pair? stack) (>= (car stack) ind))
+         (span-ge ind (cdr stack) (+ n 1))
+         (cons n stack)))
+
+  ($define! (line-cont? body)
+    ($let ((rev (reverse body)))
+      ($and (pair? rev)
+            ($and (= (car rev) #\\)
+                  ($or (null? (cdr rev))
+                       ($or (= (char->int (cadr rev)) 32)
+                            (= (char->int (cadr rev)) 9)))))))
+
+  ($define! (strip-line-cont body)
+    (trim-end (reverse (cdr (reverse body)))))
+
+  ($define! (push-n-blanks n acc)
+    ($if (<= n 0) acc (push-n-blanks (- n 1) (cons () acc))))
+
+  ($define! (join-lines-rev rev-lines acc)
+    ($if (null? rev-lines)
+         acc
+         (join-lines-rev (cdr rev-lines) (append (car rev-lines) (cons (int->char 10) acc)))))
+
+  ($define! (delim-err! path l c msg)
+    (diag-set-span! (list path l c l (+ c 1)))
+    (error! (string-append "SyntaxError: " msg)))
+
+  ;; Validate explicit () and {} balance directly on raw .opi chars for exact line/col SyntaxErrors
+  ($define! (check-opi-delims! path cs)
+    ($loop go ((rem cs) (line 1) (col 1) (in-str false) (esc false) (in-cmt false) (pstack ()))
+      ($if (null? rem)
+           ($when (pair? pstack)
+             ($let ((top (car pstack)))
+               ($if (= (car top) 'lp)
+                    (delim-err! path (cadr top) (caddr top) "unclosed '(' (expected ')')")
+                    (delim-err! path (cadr top) (caddr top) "unclosed '{' (expected '}')"))))
+           ($let* ((c (car rem))
+                   (code (char->int c))
+                   (rest (cdr rem)))
+             ($cond
+               ((= code 10) (go rest (+ line 1) 1 in-str false false pstack))
+               ((= code 13) (go rest line col in-str esc in-cmt pstack))
+               (in-cmt (go rest line (+ col 1) false false true pstack))
+               (in-str
+                ($cond
+                  (esc (go rest line (+ col 1) true false false pstack))
+                  ((= code 92) (go rest line (+ col 1) true true false pstack))
+                  ((= code 34) (go rest line (+ col 1) false false false pstack))
+                  (true (go rest line (+ col 1) true false false pstack))))
+               (($and (= code 35) (pair? rest))
+                ($if ($and (= (char->int (car rest)) 92) (pair? (cdr rest)))
+                     (go (cdr (cdr rest)) line (+ col 3) false false false pstack)
+                     (go (cdr rest) line (+ col 2) false false false pstack)))
+               ((= code 34) (go rest line (+ col 1) true false false pstack))
+               ((= code 59) (go rest line (+ col 1) false false true pstack))
+               ((= code 40) (go rest line (+ col 1) false false false (cons (list 'lp line col) pstack)))
+               ((= code 123) (go rest line (+ col 1) false false false (cons (list 'lb line col) pstack)))
+               ((= code 41)
+                ($cond
+                  ((null? pstack) (delim-err! path line col "unexpected ')'"))
+                  ((= (car (car pstack)) 'lb) (delim-err! path line col "mismatched ')' (expected '}')"))
+                  (true (go rest line (+ col 1) false false false (cdr pstack)))))
+               ((= code 125)
+                ($cond
+                  ((null? pstack) (delim-err! path line col "unexpected '}'"))
+                  ((= (car (car pstack)) 'lp) (delim-err! path line col "mismatched '}' (expected ')')"))
+                  (true (go rest line (+ col 1) false false false (cdr pstack)))))
+               (true (go rest line (+ col 1) false false false pstack)))))))
+
+  ;; Returns (preprocessed-src-string . synth-open-dict) preserving exact 1-to-1 line numbers!
+  ($define! (preprocess-indent-pres path raw-src)
+    ($let ((raw-cs (string->chars raw-src)))
+      (check-opi-delims! path raw-cs)
+      ($let ((raw-lines (split-lines-cs raw-cs))
+             (synth-open (dict)))
+      ($loop go ((ls raw-lines) (lineno 1) (in-str false) (cont false) (stack ()) (out-rev ()) (blanks 0))
+        ($if (null? ls)
+             ($let* ((closes (repeat-char (length stack) (int->char 41) ()))
+                     (closed ($if ($and (pair? out-rev) (pair? closes))
+                                  (cons (append (car out-rev) closes) (cdr out-rev))
+                                  out-rev))
+                     (final-rev (push-n-blanks blanks closed)))
+               (cons (chars->string (join-lines-rev final-rev ())) synth-open))
+             ($if ($and in-str (pair? out-rev))
+                  ($let* ((sr (scan-indent-line (car ls) true false ()))
+                          (merged (append (car out-rev) (cons (int->char 10) (car sr)))))
+                    (go (cdr ls) (+ lineno 1) (cdr sr) false stack (cons merged (cdr out-rev)) blanks))
+                  ($let* ((sr (scan-indent-line (car ls) false false ()))
+                          (nc (car sr))
+                          (in-after (cdr sr))
+                          (sp (count-spaces nc 0))
+                          (ind (car sp))
+                          (body0 (trim-end (cdr sp))))
+                    ($if (null? body0)
+                         (go (cdr ls) (+ lineno 1) false cont stack out-rev (+ blanks 1))
+                         ($let* ((has-cont ($and (not in-after) (line-cont? body0)))
+                                 (body ($if has-cont (strip-line-cont body0) body0)))
+                           ($cond
+                             (($and cont (pair? out-rev))
+                              ($let ((merged ($if (null? body)
+                                                  (car out-rev)
+                                                  (append (car out-rev) (cons (int->char 32) body)))))
+                                (go (cdr ls) (+ lineno 1) in-after has-cont stack (cons merged (cdr out-rev)) (+ blanks 1))))
+                             ((null? body)
+                              (go (cdr ls) (+ lineno 1) in-after has-cont stack out-rev (+ blanks 1)))
+                             (true
+                              ($let* ((spg (span-ge ind stack 0))
+                                      (n-close (car spg))
+                                      (stack2 (cdr spg))
+                                      (closes (repeat-char n-close (int->char 41) ()))
+                                      (out1 ($if ($and (pair? out-rev) (pair? closes))
+                                                 (cons (append (car out-rev) closes) (cdr out-rev))
+                                                 out-rev))
+                                      (out2 (push-n-blanks blanks out1))
+                                      (line-cs (append (repeat-char ind (int->char 32) ())
+                                                       (cons (int->char 40) body))))
+                                (dict-set! synth-open lineno (+ ind 1))
+                                (go (cdr ls) (+ lineno 1) in-after has-cont (cons ind stack2) (cons line-cs out2) 0)))))))))))))
+
+  ;; ============================================================
+  ;; 2. O(n) Span-Tracking S-Expression + {..} Parser
+  ;; ============================================================
+
+  ($define! (orig-col synth-open line col)
+    ($if (dict-has? synth-open line)
+         ($let ((sc (dict-get synth-open line)))
+           ($if (> col sc) (- col 1) col))
+         col))
+
+  ($define! (syntax-err! path synth-open line col msg)
+    ($let ((oc (orig-col synth-open line col)))
+      (diag-set-span! (list path line oc line (+ oc 1)))
+      (error! (string-append "SyntaxError: " msg))))
+
+  ($define! (skip-comment cs line col)
+    ($if (null? cs)
+         (list () line col)
+         ($if (= (char->int (car cs)) 10)
+              (list (cdr cs) (+ line 1) 1)
+              (skip-comment (cdr cs) line (+ col 1)))))
+
+  ($define! (skip-ws cs line col)
+    ($if (null? cs)
+         (list () line col)
+         ($let ((c (car cs)) (code (char->int (car cs))))
+           ($cond
+             ((= code 10) (skip-ws (cdr cs) (+ line 1) 1))
+             ((is-ws? c)  (skip-ws (cdr cs) line (+ col 1)))
+             ((= code 59)
+              ($let ((st (skip-comment (cdr cs) line (+ col 1))))
+                (skip-ws (car st) (cadr st) (caddr st))))
+             (true (list cs line col))))))
+
+  ($define! (read-string path synth-open cs line col sline scol acc)
+    ($if (null? cs)
+         (syntax-err! path synth-open sline scol "unterminated string literal")
+         ($let ((c (car cs)) (rest (cdr cs)) (code (char->int (car cs))))
+           ($cond
+             ((= code 34) (list (chars->string (reverse acc)) rest line (+ col 1)))
+             ((= code 92)
+              ($if (null? rest)
+                   (syntax-err! path synth-open line col "unterminated escape in string literal")
+                   ($let* ((ec (car rest))
+                           (ecode (char->int ec))
+                           (nl ($if (= ecode 10) (+ line 1) line))
+                           (nc ($if (= ecode 10) 1 (+ col 2))))
+                     (read-string path synth-open (cdr rest) nl nc sline scol (cons (parse-escape ec) acc)))))
+             ((= code 10)
+              (read-string path synth-open rest (+ line 1) 1 sline scol (cons c acc)))
+             (true
+              (read-string path synth-open rest line (+ col 1) sline scol (cons c acc)))))))
+
+  ($define! (read-char-lit path synth-open cs line col sline scol)
+    ($if (null? cs)
+         (syntax-err! path synth-open sline scol "unterminated character literal")
+         ($let ((c (car cs)) (rest (cdr cs)))
+           ($if (= c #\\)
+                ($if (null? rest)
+                     (syntax-err! path synth-open sline scol "unterminated character escape")
+                     (list (parse-escape (car rest)) (cdr rest) line (+ col 2)))
+                (list c rest line (+ col 1))))))
+
+  ($define! (read-atom cs line col acc)
+    ($if (null? cs)
+         (list (chars->string (reverse acc)) () line col)
+         ($if (is-delim? (car cs))
+              (list (chars->string (reverse acc)) cs line col)
+              (read-atom (cdr cs) line (+ col 1) (cons (car cs) acc)))))
+
+  ($define! (read-list path synth-open cs line col sline scol close-code allow-dot? acc)
+    ($let* ((st (skip-ws cs line col))
+            (cs1 (car st)) (l1 (cadr st)) (c1 (caddr st)))
+      ($cond
+        ((null? cs1)
+         (syntax-err! path synth-open sline scol
+                      ($if (= close-code 41) "unclosed '(' (expected ')')" "unclosed '{' (expected '}')")))
+        ((= (char->int (car cs1)) close-code)
+         (list (reverse acc) (cdr cs1) l1 (+ c1 1)))
+        (true
+         ($let* ((r1 (read-expr path synth-open cs1 l1 c1))
+                 (item (car r1))
+                 (st2 (skip-ws (cadr r1) (caddr r1) (car (cdr (cdr (cdr r1))))))
+                 (cs2 (car st2)) (l2 (cadr st2)) (c2 (caddr st2)))
+           ($if ($and allow-dot?
+                      ($and (pair? cs2)
+                            ($and (= (car cs2) #.)
+                                  ($or (null? (cdr cs2)) (is-delim? (cadr cs2))))))
+                ($let* ((st3 (skip-ws (cdr cs2) l2 (+ c2 1)))
+                        (r2 (read-expr path synth-open (car st3) (cadr st3) (caddr st3)))
+                        (tail-item (car r2))
+                        (st4 (skip-ws (cadr r2) (caddr r2) (car (cdr (cdr (cdr r2))))))
+                        (cs4 (car st4)) (l4 (cadr st4)) (c4 (caddr st4)))
+                  ($if ($and (pair? cs4) (= (char->int (car cs4)) close-code))
+                       (list (append (reverse (cons item acc)) tail-item) (cdr cs4) l4 (+ c4 1))
+                       (syntax-err! path synth-open l4 c4 "expected ')' after dotted pair tail")))
+                (read-list path synth-open cs2 l2 c2 sline scol close-code allow-dot? (cons item acc))))))))
+
+  ($define! (read-expr path synth-open cs0 l0 c0)
+    ($let* ((st (skip-ws cs0 l0 c0))
+            (cs (car st)) (line (cadr st)) (col (caddr st)))
+      ($if (null? cs)
+           (syntax-err! path synth-open line col "unexpected end of input")
+           ($let ((c (car cs)) (rest (cdr cs)) (code (char->int (car cs))))
+             ($cond
+               ((= code 41) (syntax-err! path synth-open line col "unexpected ')'"))
+               ((= code 125) (syntax-err! path synth-open line col "unexpected '}'"))
+               ((= code 40)
+                ($let* ((r (read-list path synth-open rest line (+ col 1) line col 41 true ()))
+                        (lst (car r))
+                        (el (caddr r))
+                        (ec (car (cdr (cdr (cdr r))))))
+                  (diag-register-span! lst (list path line (orig-col synth-open line col) el (orig-col synth-open el ec)))
+                  r))
+               ((= code 123)
+                ($let* ((r (read-list path synth-open rest line (+ col 1) line col 125 false ()))
+                        (node (cons '$inst (car r)))
+                        (el (caddr r))
+                        (ec (car (cdr (cdr (cdr r))))))
+                  (diag-register-span! node (list path line (orig-col synth-open line col) el (orig-col synth-open el ec)))
+                  (list node (cadr r) el ec)))
+               ((= code 39)
+                ($let* ((r (read-expr path synth-open rest line (+ col 1)))
+                        (node (list '$quote (car r)))
+                        (el (caddr r))
+                        (ec (car (cdr (cdr (cdr r))))))
+                  (diag-register-span! node (list path line (orig-col synth-open line col) el (orig-col synth-open el ec)))
+                  (list node (cadr r) el ec)))
+               ((= code 34)
+                (read-string path synth-open rest line (+ col 1) line col ()))
+               ((= code 35)
+                (read-char-lit path synth-open rest line (+ col 1) line col))
+               (true
+                ($let* ((r (read-atom cs line col ()))
+                        (tok (car r))
+                        (rem (cadr r))
+                        (el (caddr r))
+                        (ec (car (cdr (cdr (cdr r)))))
+                        (val ($cond
+                               ((= tok "true") true)
+                               ((= tok "false") false)
+                               (true
+                                ($let ((mi (string->int tok)))
+                                  ($if ($and (int? mi) (not (bool? mi)))
+                                       mi
+                                       ($let ((mf (string->float tok)))
+                                         ($if (float? mf) mf (string->sym tok)))))))))
+                  (list val rem el ec))))))))
+
+  ($pub
+    ($define! (sys-str-ends-with? suf s) (str-ends-with? suf s))
+
+    ($define! (parse-sys-file path)
+      ($unless (fs/exists? path)
+        (error! (string-append "cannot open file '" path "'")))
+      ($let ((raw-src (fs/read path)))
+        (diag-register-source! path raw-src)
+        ($let* ((is-indent? ($or (str-ends-with? ".opi" path) (str-starts-with? ";!indent" raw-src)))
+                (prep ($if is-indent?
+                           (preprocess-indent-pres path raw-src)
+                           (cons raw-src (dict))))
+                (src (car prep))
+                (synth-open (cdr prep)))
+          ($loop go ((st (skip-ws (string->chars src) 1 1)) (acc ()))
+            ($if (null? (car st))
+                 (reverse acc)
+                 ($let* ((r (read-expr path synth-open (car st) (cadr st) (caddr st)))
+                         (next (skip-ws (cadr r) (caddr r) (car (cdr (cdr (cdr r)))))))
+                   (go next (cons (car r) acc))))))))))

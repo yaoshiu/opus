@@ -2,6 +2,7 @@
 ;; Layer 2 of the Opus-Sys front-end (depends on sys/types, sys/state).
 
 ($module
+  ($import sys/diag (error!))
   ($import sys/types
     (ref-type? mut-type? needs-drop?))
   ($import sys/state

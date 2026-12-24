@@ -7,6 +7,7 @@
 ;;   ('pe-bail)      -- fuel exhausted during unfolding; caller falls back to residual call
 
 ($module
+  ($import sys/diag (error! diag-inherit-span! diag-mark-macro-tree! diag-lookup-span))
   ($import sys/types
     (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig ct-vau-tenv
      prim-vau? ct-val? ct-val-val fn-type? type-size))
@@ -196,8 +197,14 @@
                (bp (cdr ps) (cdr vs))))
            (pe-eval-seq body sub ct-env (- fuel 1) in-vau?))))
 
-  ;; Core online partial evaluator
+  ;; Core online partial evaluator (preserves source spans on residual AST nodes)
   ($define! (pe-eval expr pe-env ct-env fuel in-vau?)
+    ($let ((res (pe-eval-inner expr pe-env ct-env fuel in-vau?)))
+      ($when ($and (pair? res) ($and (= (car res) 'dynamic) (pair? (cadr res))))
+        (diag-inherit-span! (cadr res) expr))
+      res))
+
+  ($define! (pe-eval-inner expr pe-env ct-env fuel in-vau?)
     ($cond
       ((<= fuel 0) '(pe-bail))
       ((null? expr) '(static ()))
@@ -452,13 +459,16 @@
                      (pe-bind-vau-params! sub (ct-vau-params vau-val) args)
                      ($when ($and (sym? ep) (!= ep '_))
                        (env-def! sub ep (list 'static (cons pe-env ct-env))))
-                     ($let ((res (pe-eval-seq (ct-vau-body vau-val) sub (ct-vau-env vau-val) (- fuel 1) vau-ctx)))
-                       ($cond
-                         ((pe-bail? res) '(pe-bail))
-                         ;; If $vau returned a quoted AST list/sym (M5 macro style), PE the generated AST!
-                         (($and (pe-static? res) ($or (pair? (cadr res)) (sym? (cadr res))))
-                          (pe-eval (cadr res) pe-env ct-env (- fuel 1) false))
-                         (true res)))))))
+                     ($let* ((res (pe-eval-seq (ct-vau-body vau-val) sub (ct-vau-env vau-val) (- fuel 1) vau-ctx))
+                             (final ($cond
+                                      ((pe-bail? res) '(pe-bail))
+                                      ;; If $vau returned a quoted AST list/sym (M5 macro style), PE the generated AST!
+                                      (($and (pe-static? res) ($or (pair? (cadr res)) (sym? (cadr res))))
+                                       (pe-eval (cadr res) pe-env ct-env (- fuel 1) false))
+                                      (true res))))
+                       ($when ($and (pair? final) ($and (= (car final) 'dynamic) (pair? (cadr final))))
+                         (diag-mark-macro-tree! (cadr final) hd (diag-lookup-span expr)))
+                       final)))))
 
            ;; Mixed-stage pure function specialization & CTFE!
            (($and (sym? hd) ($and (not (pair? in-vau?)) (dict-has? (deref st-fn-defs) hd)))
