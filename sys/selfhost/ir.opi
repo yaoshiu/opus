@@ -1,6 +1,6 @@
-;; sys/selfhost/ir.opi - Self-Hosted Strongly-Typed Flat IR for Zero-GC C11 Codegen (Phase 3)
+;; sys/selfhost/ir.opi - Self-Hosted Strongly-Typed Flat IR for Zero-GC C11 Codegen
 ;; Supports modules, monomorphized generics, custom Drop, fixed arrays,
-;; Tier-1 Result-propagated abort effects, and Tier-2 zero-fnptr monomorphized effects!
+;; Tier-1/Tier-2 algebraic effects, C11 Atomics, OS Futex, and typed OS Threads.
 
 $module
   $import "sys/std/alloc.opi" (Alloc)
@@ -34,43 +34,55 @@ $module
     ;;  15=slice-as-ptr, 16=str-as-bytes, 17=drop-in-place!
     ;;
     ;; Print codes: 0=i64, 1=usize, 2=f64, 3=bool, 4=str
+    ;; AtomicRmw codes: 0=fetch-add, 1=fetch-sub, 2=swap
+    ;; ThreadOp codes: 0=yield, 1=sleep-ms, 2=cpus
     $def! ExprIR
       $enum
         IRVoid
-        IRInt        i64 Ty/Ty
-        IRFlt        f64 Ty/Ty
-        IRBool       bool
-        IRStr        Str/String
-        IRVar        Str/String Ty/Ty
-        IRCast       (Box ExprIR) Ty/Ty
-        IRUnOp       i32 (Box ExprIR) Ty/Ty
-        IRBinOp      Str/String (Box ExprIR) (Box ExprIR) Ty/Ty
-        IRSet        (Box ExprIR) (Box ExprIR)
-        IRField      (Box ExprIR) Str/String bool Ty/Ty
-        IRBegin      {Vec/Vec ExprIR} Ty/Ty
-        IRLet        {Vec/Vec LetBind} (Box ExprIR) {Vec/Vec DropItem} Ty/Ty
-        IRIf         (Box ExprIR) (Box ExprIR) (Box ExprIR) Ty/Ty
-        IRLoop       {Vec/Vec LetBind} (Box ExprIR) Ty/Ty
-        IRRecur      {Vec/Vec ExprIR} {Vec/Vec DropItem} Ty/Ty
-        IRCall       Str/String {Vec/Vec ExprIR} bool Ty/Ty
-        IRCallT1     Str/String {Vec/Vec ExprIR} Str/String Ty/Ty {Vec/Vec DropItem} bool Ty/Ty
-        IRAbort      Str/String (Box ExprIR) {Vec/Vec DropItem}
-        IRHandleT1   Str/String (Box ExprIR) Str/String Ty/Ty (Box ExprIR) Ty/Ty
-        IRPerform    Str/String Str/String {Vec/Vec ExprIR} Ty/Ty
-        IRHandleT2   Str/String (Box ExprIR) Ty/Ty
-        IRPrint      i32 (Box ExprIR)
-        IRStructInit Str/String {Vec/Vec ExprIR} Ty/Ty
-        IREnumInit   Str/String Str/String usize {Vec/Vec ExprIR} Ty/Ty
-        IRMatch      (Box ExprIR) bool bool {Vec/Vec MatchArm} Ty/Ty
-        IRPtrNull    Ty/Ty
-        IRSizeof     Ty/Ty
-        IRSliceFrom  (Box ExprIR) (Box ExprIR) Ty/Ty
-        IRSliceSet   (Box ExprIR) (Box ExprIR) (Box ExprIR)
-        IRArrayFill  (Box ExprIR) usize Ty/Ty
-        IRArrayGet   (Box ExprIR) (Box ExprIR) Ty/Ty
-        IRSliceOf    (Box ExprIR) bool usize Ty/Ty
+        IRInt         i64 Ty/Ty
+        IRFlt         f64 Ty/Ty
+        IRBool        bool
+        IRStr         Str/String
+        IRVar         Str/String Ty/Ty
+        IRCast        (Box ExprIR) Ty/Ty
+        IRUnOp        i32 (Box ExprIR) Ty/Ty
+        IRBinOp       Str/String (Box ExprIR) (Box ExprIR) Ty/Ty
+        IRSet         (Box ExprIR) (Box ExprIR)
+        IRField       (Box ExprIR) Str/String bool Ty/Ty
+        IRBegin       {Vec/Vec ExprIR} Ty/Ty
+        IRLet         {Vec/Vec LetBind} (Box ExprIR) {Vec/Vec DropItem} Ty/Ty
+        IRIf          (Box ExprIR) (Box ExprIR) (Box ExprIR) Ty/Ty
+        IRLoop        {Vec/Vec LetBind} (Box ExprIR) Ty/Ty
+        IRRecur       {Vec/Vec ExprIR} {Vec/Vec DropItem} Ty/Ty
+        IRCall        Str/String {Vec/Vec ExprIR} bool Ty/Ty
+        IRCallT1      Str/String {Vec/Vec ExprIR} Str/String Ty/Ty {Vec/Vec DropItem} bool Ty/Ty
+        IRAbort       Str/String (Box ExprIR) {Vec/Vec DropItem}
+        IRHandleT1    Str/String (Box ExprIR) Str/String Ty/Ty (Box ExprIR) Ty/Ty
+        IRPerform     Str/String Str/String {Vec/Vec ExprIR} Ty/Ty
+        IRHandleT2    Str/String (Box ExprIR) Ty/Ty
+        IRPrint       i32 (Box ExprIR)
+        IRStructInit  Str/String {Vec/Vec ExprIR} Ty/Ty
+        IREnumInit    Str/String Str/String usize {Vec/Vec ExprIR} Ty/Ty
+        IRMatch       (Box ExprIR) bool bool {Vec/Vec MatchArm} Ty/Ty
+        IRPtrNull     Ty/Ty
+        IRSizeof      Ty/Ty
+        IRSliceFrom   (Box ExprIR) (Box ExprIR) Ty/Ty
+        IRSliceSet    (Box ExprIR) (Box ExprIR) (Box ExprIR)
+        IRArrayFill   (Box ExprIR) usize Ty/Ty
+        IRArrayGet    (Box ExprIR) (Box ExprIR) Ty/Ty
+        IRSliceOf     (Box ExprIR) bool usize Ty/Ty
+        IRAtomicNew   (Box ExprIR) Ty/Ty
+        IRAtomicLoad  (Box ExprIR) Ty/Ty
+        IRAtomicStore (Box ExprIR) (Box ExprIR)
+        IRAtomicRmw   i32 (Box ExprIR) (Box ExprIR) Ty/Ty
+        IRAtomicCas   (Box ExprIR) (Box ExprIR) (Box ExprIR)
+        IRFutexWait   (Box ExprIR) (Box ExprIR)
+        IRFutexWake   (Box ExprIR) bool
+        IRThreadSpawn Str/String (Box ExprIR) Ty/Ty Ty/Ty
+        IRThreadJoin  (Box ExprIR) Ty/Ty
+        IRThreadOp    i32 (Box ExprIR)
         IRSysArgc
-        IRSysArgvAt  (Box ExprIR)
+        IRSysArgvAt   (Box ExprIR)
 
     $def! ParamDef
       $struct
@@ -193,6 +205,26 @@ $module
       $def! (mk-array-get arr idx t) (IRArrayGet (box-new arr) (box-new idx) t)
       $: mk-slice-of (fn (ExprIR bool usize Ty/Ty) ExprIR)
       $def! (mk-slice-of arr is-ptr n t) (IRSliceOf (box-new arr) is-ptr n t)
+      $: mk-atomic-new (fn (ExprIR Ty/Ty) ExprIR)
+      $def! (mk-atomic-new val t) (IRAtomicNew (box-new val) t)
+      $: mk-atomic-load (fn (ExprIR Ty/Ty) ExprIR)
+      $def! (mk-atomic-load ptr t) (IRAtomicLoad (box-new ptr) t)
+      $: mk-atomic-store (fn (ExprIR ExprIR) ExprIR)
+      $def! (mk-atomic-store ptr val) (IRAtomicStore (box-new ptr) (box-new val))
+      $: mk-atomic-rmw (fn (i32 ExprIR ExprIR Ty/Ty) ExprIR)
+      $def! (mk-atomic-rmw op ptr val t) (IRAtomicRmw op (box-new ptr) (box-new val) t)
+      $: mk-atomic-cas (fn (ExprIR ExprIR ExprIR) ExprIR)
+      $def! (mk-atomic-cas ptr exp des) (IRAtomicCas (box-new ptr) (box-new exp) (box-new des))
+      $: mk-futex-wait (fn (ExprIR ExprIR) ExprIR)
+      $def! (mk-futex-wait ptr exp) (IRFutexWait (box-new ptr) (box-new exp))
+      $: mk-futex-wake (fn (ExprIR bool) ExprIR)
+      $def! (mk-futex-wake ptr all?) (IRFutexWake (box-new ptr) all?)
+      $: mk-thread-spawn (fn (Str/String ExprIR Ty/Ty Ty/Ty) ExprIR)
+      $def! (mk-thread-spawn fcn arg aty jhty) (IRThreadSpawn fcn (box-new arg) aty jhty)
+      $: mk-thread-join (fn (ExprIR Ty/Ty) ExprIR)
+      $def! (mk-thread-join jh rty) (IRThreadJoin (box-new jh) rty)
+      $: mk-thread-op (fn (i32 ExprIR) ExprIR)
+      $def! (mk-thread-op k arg) (IRThreadOp k (box-new arg))
       $: mk-sys-argv-at (fn (ExprIR) ExprIR)
       $def! (mk-sys-argv-at i) (IRSysArgvAt (box-new i))
       $: mk-let-bind (fn (Str/String Ty/Ty ExprIR) LetBind)
@@ -238,6 +270,16 @@ $module
           (IRArrayFill _ _ t) (Ty/ty-clone t)
           (IRArrayGet _ _ t) (Ty/ty-clone t)
           (IRSliceOf _ _ _ t) (Ty/ty-clone t)
+          (IRAtomicNew _ t) (Ty/ty-clone t)
+          (IRAtomicLoad _ t) (Ty/ty-clone t)
+          (IRAtomicStore _ _) (Ty/t-void)
+          (IRAtomicRmw _ _ _ t) (Ty/ty-clone t)
+          (IRAtomicCas _ _ _) (Ty/t-bool)
+          (IRFutexWait _ _) (Ty/t-void)
+          (IRFutexWake _ _) (Ty/t-void)
+          (IRThreadSpawn _ _ _ t) (Ty/ty-clone t)
+          (IRThreadJoin _ t) (Ty/ty-clone t)
+          (IRThreadOp k _) ($if (= k 2) (Ty/t-usize) (Ty/t-void))
           IRSysArgc (Ty/t-i32)
           (IRSysArgvAt _) (Ty/t-str)
 
@@ -277,6 +319,16 @@ $module
           (IRArrayFill _ _ _) false
           (IRArrayGet _ _ _) false
           (IRSliceOf _ _ _ _) false
+          (IRAtomicNew _ _) false
+          (IRAtomicLoad _ _) false
+          (IRAtomicStore _ _) false
+          (IRAtomicRmw _ _ _ _) false
+          (IRAtomicCas _ _ _) false
+          (IRFutexWait _ _) false
+          (IRFutexWake _ _) false
+          (IRThreadSpawn _ _ _ _) false
+          (IRThreadJoin _ _) false
+          (IRThreadOp _ _) false
           IRSysArgc false
           (IRSysArgvAt _) false
 
@@ -316,6 +368,16 @@ $module
           (IRArrayFill _ _ _) (cast 0 i64)
           (IRArrayGet _ _ _) (cast 0 i64)
           (IRSliceOf _ _ _ _) (cast 0 i64)
+          (IRAtomicNew _ _) (cast 0 i64)
+          (IRAtomicLoad _ _) (cast 0 i64)
+          (IRAtomicStore _ _) (cast 0 i64)
+          (IRAtomicRmw _ _ _ _) (cast 0 i64)
+          (IRAtomicCas _ _ _) (cast 0 i64)
+          (IRFutexWait _ _) (cast 0 i64)
+          (IRFutexWake _ _) (cast 0 i64)
+          (IRThreadSpawn _ _ _ _) (cast 0 i64)
+          (IRThreadJoin _ _) (cast 0 i64)
+          (IRThreadOp _ _) (cast 0 i64)
           IRSysArgc (cast 0 i64)
           (IRSysArgvAt _) (cast 0 i64)
 
@@ -355,6 +417,16 @@ $module
           (IRArrayFill _ _ _) false
           (IRArrayGet _ _ _) false
           (IRSliceOf _ _ _ _) false
+          (IRAtomicNew _ _) false
+          (IRAtomicLoad _ _) false
+          (IRAtomicStore _ _) false
+          (IRAtomicRmw _ _ _ _) false
+          (IRAtomicCas _ _ _) false
+          (IRFutexWait _ _) false
+          (IRFutexWake _ _) false
+          (IRThreadSpawn _ _ _ _) false
+          (IRThreadJoin _ _) false
+          (IRThreadOp _ _) false
           IRSysArgc false
           (IRSysArgvAt _) false
 
@@ -394,17 +466,27 @@ $module
           (IRArrayFill _ _ _) 0.0
           (IRArrayGet _ _ _) 0.0
           (IRSliceOf _ _ _ _) 0.0
+          (IRAtomicNew _ _) 0.0
+          (IRAtomicLoad _ _) 0.0
+          (IRAtomicStore _ _) 0.0
+          (IRAtomicRmw _ _ _ _) 0.0
+          (IRAtomicCas _ _ _) 0.0
+          (IRFutexWait _ _) 0.0
+          (IRFutexWake _ _) 0.0
+          (IRThreadSpawn _ _ _ _) 0.0
+          (IRThreadJoin _ _) 0.0
+          (IRThreadOp _ _) 0.0
           IRSysArgc 0.0
           (IRSysArgvAt _) 0.0
 
       $: ir-retype-int (fn (ExprIR Ty/Ty) ExprIR)
-      $def! (ir-retype-int e nt)
+      $def! (ir-retype-int e t)
         $if (ir-is-int? (ref e))
-          IRInt (ir-int-val (ref e)) nt
+          IRInt (ir-int-val (ref e)) t
           $begin e
 
       $: ir-retype-flt (fn (ExprIR Ty/Ty) ExprIR)
-      $def! (ir-retype-flt e nt)
+      $def! (ir-retype-flt e t)
         $if (ir-is-flt? (ref e))
-          IRFlt (ir-flt-val (ref e)) nt
+          IRFlt (ir-flt-val (ref e)) t
           $begin e

@@ -1,0 +1,231 @@
+;; sys/examples/m26_concurrency_demo.opi - Milestone 26 Multithreading & Synchronization Demo
+;; Demonstrates zero-GC cross-platform OS threading, C11 atomics, Futex Mutex, Arc,
+;; unbounded MPMC Channel, RAII auto-joining JoinHandle, and real multi-core speedup!
+
+$import "sys/std/alloc.opi" (Alloc)
+$def! Opt    ($load "sys/std/option.opi")
+$def! Str    ($load "sys/std/string.opi")
+$def! Vec    ($load "sys/std/vec.opi")
+$def! Io     ($load "sys/std/io.opi")
+$def! Thread ($load "sys/std/thread.opi")
+$def! Sync   ($load "sys/std/sync.opi")
+
+$def! TimeC
+  $extern "C"
+    $: gettimeofday (fn ((MutPtr i64) (MutPtr void)) i32)
+
+$: now-ms (fn () i64)
+$def! (now-ms)
+  $let ((mut tv (array-fill i64 2 0)))
+    $unsafe
+      $let ((_rc (TimeC/gettimeofday (slice-as-ptr (slice-of (mut tv))) (mut-ptr-null void))))
+        + (* (array-get tv (cast 0 usize)) 1000) (/ (array-get tv (cast 1 usize)) 1000)
+
+;; ============================================================================
+;; Test 1: Parallel Prime Counting (Real 4-Core Speedup)
+;; ============================================================================
+$def! PrimeRange
+  $struct
+    $: lo i64
+    $: hi i64
+
+$: is-prime? (fn (i64) bool)
+$def! (is-prime? n)
+  $cond
+    (< n 2) false
+    (= n 2) true
+    (= (mod n 2) 0) false
+    true (is-prime-odd? n)
+
+$: is-prime-odd? (fn (i64) bool)
+$def! (is-prime-odd? n)
+  $loop go ((d 3))
+    $if (> (* d d) n)
+      $begin true
+      $if (= (mod n d) 0)
+        $begin false
+        go (+ d 2)
+
+$: count-primes-worker (fn (PrimeRange) i64)
+$def! (count-primes-worker r)
+  $loop go ((x (. r lo)) (acc 0))
+    $if (< x (. r hi))
+      go (+ x 1) ($if (is-prime? x) (+ acc 1) acc)
+      $begin acc
+
+;; ============================================================================
+;; Test 2: High-Contention C11 Atomics ({Arc (Atomic i64)})
+;; ============================================================================
+$: atomic-inc-worker (fn ({Sync/Arc (Atomic i64)}) i64)
+$def! (atomic-inc-worker counter)
+  $loop go ((i 0))
+    $when (< i 100000)
+      $let ((_old (atomic-fetch-add! (Sync/arc-get (ref counter)) 1)))
+        go (+ i 1)
+  $begin 100000
+
+;; ============================================================================
+;; Test 3: Shared Heap Data via {Arc {Mutex {Vec/Vec Str/String}}}
+;; ============================================================================
+$def! MutexTask
+  $struct
+    $: tid    i64
+    $: shared {Sync/Arc {Sync/Mutex {Vec/Vec Str/String}}}
+
+$eff (Alloc)
+  $: mutex-vec-worker (fn (MutexTask) usize)
+  $def! (mutex-vec-worker task)
+    $loop go ((i 0))
+      $when (< i 250)
+        $let ((mut s (Str/from-str "t")))
+          Str/push-i64! (mut s) (. task tid)
+          Str/push-str! (mut s) ":"
+          Str/push-i64! (mut s) i
+          $let ((mut g (Sync/mutex-lock (Sync/arc-get (ref (. task shared))))))
+            Vec/push! (Sync/guard-get-mut (mut g)) s
+        go (+ i 1)
+    $begin (cast 250 usize)
+
+;; ============================================================================
+;; Test 4: Unbounded MPMC Blocking Channel ({Sync/Channel Str/String})
+;; ============================================================================
+$def! ProdTask
+  $struct
+    $: pid i64
+    $: ch  {Sync/Channel Str/String}
+
+$eff (Alloc)
+  $: chan-producer (fn (ProdTask) usize)
+  $def! (chan-producer task)
+    $loop go ((i 0))
+      $when (< i 200)
+        $let ((mut msg (Str/from-str "msg-")))
+          Str/push-i64! (mut msg) (. task pid)
+          Str/push-str! (mut msg) "-"
+          Str/push-i64! (mut msg) i
+          $let ((_ok (Sync/chan-send! (ref (. task ch)) msg)))
+            go (+ i 1)
+    $begin (cast 200 usize)
+
+  $: chan-consumer (fn ({Sync/Channel Str/String}) usize)
+  $def! (chan-consumer ch)
+    $loop go ((cnt (cast 0 usize)))
+      $let ((opt (Sync/chan-recv! (ref ch))))
+        $match (ref opt)
+          (Some _) (go (+ cnt (cast 1 usize)))
+          None cnt
+
+;; ============================================================================
+;; Test 5: RAII Auto-Joining JoinHandle Dropped Without thread-join!
+;; ============================================================================
+$eff (Alloc)
+  $: auto-join-worker (fn (i64) Str/String)
+  $def! (auto-join-worker n)
+    Thread/sleep-ms! 15u64
+    $let ((mut s (Str/from-str "auto-dropped-result-")))
+      Str/push-i64! (mut s) n
+      $begin s
+
+$eff (Alloc)
+  $: run-all-tests! (fn () i32)
+  $def! (run-all-tests!)
+    $let ((cpus (Thread/available-parallelism)))
+      $let ((mut hdr (Str/from-str "=== Opus-Sys M26 Multithreading Demo (CPUs: ")))
+        Str/push-usize! (mut hdr) cpus
+        Str/push-str! (mut hdr) ") ==="
+        Io/println! (Str/as-cstr (ref hdr))
+
+      ;; --- Test 1: 4-Core Parallel Prime Count ---
+      $let ((limit 1200000)
+            (t0 (now-ms)))
+        $let ((seq-res (count-primes-worker (PrimeRange 2 limit)))
+              (t1 (now-ms)))
+          $let ((q (/ limit 4)))
+            $let ((h0 (thread-spawn count-primes-worker (PrimeRange 2 q)))
+                  (h1 (thread-spawn count-primes-worker (PrimeRange q (* q 2))))
+                  (h2 (thread-spawn count-primes-worker (PrimeRange (* q 2) (* q 3))))
+                  (h3 (thread-spawn count-primes-worker (PrimeRange (* q 3) limit))))
+              $let ((par-res (+ (+ (thread-join! h0) (thread-join! h1)) (+ (thread-join! h2) (thread-join! h3))))
+                    (t2 (now-ms)))
+                $let ((mut m1 (Str/from-str "[Test 1] Primes < 1.2M: seq=")))
+                  Str/push-i64! (mut m1) seq-res
+                  Str/push-str! (mut m1) " ("
+                  Str/push-i64! (mut m1) (- t1 t0)
+                  Str/push-str! (mut m1) " ms) vs 4-thread="
+                  Str/push-i64! (mut m1) par-res
+                  Str/push-str! (mut m1) " ("
+                  Str/push-i64! (mut m1) (- t2 t1)
+                  Str/push-str! (mut m1) " ms)"
+                  Io/println! (Str/as-cstr (ref m1))
+                $when (!= seq-res par-res)
+                  Io/eprintln! "FAIL: parallel prime count mismatch!"
+                  $begin 1i32
+
+      ;; --- Test 2: High-Contention C11 Atomics ---
+      $let ((shared-cnt (Sync/arc-new (atomic-new 0))))
+        $let ((h0 (thread-spawn atomic-inc-worker (Sync/arc-clone (ref shared-cnt))))
+              (h1 (thread-spawn atomic-inc-worker (Sync/arc-clone (ref shared-cnt))))
+              (h2 (thread-spawn atomic-inc-worker (Sync/arc-clone (ref shared-cnt))))
+              (h3 (thread-spawn atomic-inc-worker (Sync/arc-clone (ref shared-cnt)))))
+          $let ((_r (+ (+ (thread-join! h0) (thread-join! h1)) (+ (thread-join! h2) (thread-join! h3))))
+                (final-v (atomic-load (Sync/arc-get (ref shared-cnt))))
+                (sc (Sync/arc-strong-count (ref shared-cnt))))
+            $let ((mut m2 (Str/from-str "[Test 2] Atomic 4x100k: total=")))
+              Str/push-i64! (mut m2) final-v
+              Str/push-str! (mut m2) " arc_refs="
+              Str/push-usize! (mut m2) sc
+              Io/println! (Str/as-cstr (ref m2))
+            $when ($or (!= final-v 400000) (!= sc (cast 1 usize)))
+              Io/eprintln! "FAIL: atomic count or refcount mismatch!"
+              $begin 2i32
+
+      ;; --- Test 3: Shared Heap Data via Arc<Mutex<Vec<String>>> ---
+      $let ((shared-vec (Sync/arc-new (Sync/mutex-new ({Vec/new Str/String})))))
+        $let ((h0 (thread-spawn mutex-vec-worker (MutexTask 0 (Sync/arc-clone (ref shared-vec)))))
+              (h1 (thread-spawn mutex-vec-worker (MutexTask 1 (Sync/arc-clone (ref shared-vec)))))
+              (h2 (thread-spawn mutex-vec-worker (MutexTask 2 (Sync/arc-clone (ref shared-vec)))))
+              (h3 (thread-spawn mutex-vec-worker (MutexTask 3 (Sync/arc-clone (ref shared-vec))))))
+          $let ((_r (+ (+ (thread-join! h0) (thread-join! h1)) (+ (thread-join! h2) (thread-join! h3))))
+                (mut g (Sync/mutex-lock (Sync/arc-get (ref shared-vec)))))
+            $let ((n (Vec/len (Sync/guard-get (ref g)))))
+              $let ((mut m3 (Str/from-str "[Test 3] Arc<Mutex<Vec<String>>>: items=")))
+                Str/push-usize! (mut m3) n
+                Io/println! (Str/as-cstr (ref m3))
+              $when (!= n (cast 1000 usize))
+                Io/eprintln! "FAIL: mutex vec count mismatch!"
+                $begin 3i32
+
+      ;; --- Test 4: Unbounded MPMC Blocking Channel (3 Producers x 2 Consumers) ---
+      $let ((ch ({Sync/chan-new Str/String})))
+        $let ((c0 (thread-spawn chan-consumer (Sync/chan-clone (ref ch))))
+              (c1 (thread-spawn chan-consumer (Sync/chan-clone (ref ch))))
+              (p0 (thread-spawn chan-producer (ProdTask 0 (Sync/chan-clone (ref ch)))))
+              (p1 (thread-spawn chan-producer (ProdTask 1 (Sync/chan-clone (ref ch)))))
+              (p2 (thread-spawn chan-producer (ProdTask 2 (Sync/chan-clone (ref ch))))))
+          $let ((_ps (+ (+ (thread-join! p0) (thread-join! p1)) (thread-join! p2))))
+            Sync/chan-close! (ref ch)
+            $let ((got0 (thread-join! c0))
+                  (got1 (thread-join! c1)))
+              $let ((tot (+ got0 got1)))
+                $let ((mut m4 (Str/from-str "[Test 4] MPMC Channel (3P x 2C): total=")))
+                  Str/push-usize! (mut m4) tot
+                  Str/push-str! (mut m4) " (c0="
+                  Str/push-usize! (mut m4) got0
+                  Str/push-str! (mut m4) ", c1="
+                  Str/push-usize! (mut m4) got1
+                  Str/push-str! (mut m4) ")"
+                  Io/println! (Str/as-cstr (ref m4))
+                $when (!= tot (cast 600 usize))
+                  Io/eprintln! "FAIL: channel total mismatch!"
+                  $begin 4i32
+
+      ;; --- Test 5: RAII Auto-Joining JoinHandle on Drop ---
+      $let ((_unjoined (thread-spawn auto-join-worker 42)))
+        Thread/yield!
+      Io/println! "[Test 5] RAII auto-join on unconsumed JoinHandle<String>: OK"
+      Io/println! "ALL M26 CONCURRENCY TESTS PASSED!"
+      $begin 0i32
+
+$: main (fn () i32)
+$def! (main)
+  run-all-tests!

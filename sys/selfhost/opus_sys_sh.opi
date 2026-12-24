@@ -1,5 +1,6 @@
-;; sys/selfhost/opus_sys_sh.opi - Self-Hosted Zero-GC Opus-Sys Compiler (v0.4.0)
-;; Full self-hosting compiler with Rust-CGU-style Split-C incremental parallel builds (.opus-cache)
+;; sys/selfhost/opus_sys_sh.opi - Self-Hosted Zero-GC Opus-Sys Compiler (v0.5.0)
+;; Full self-hosting compiler with Rust-CGU-style Split-C incremental builds (.opus-cache),
+;; native Opus-Sys OS-thread parallel worker pool (thread-spawn + Sync/Channel + Sync/Arc),
 ;; and single-file portable C11 amalgamation (--single-c / --emit-c).
 ;;
 ;; Commands:
@@ -19,17 +20,41 @@ $def! Vec    ($load "sys/std/vec.opi")
 $def! Io     ($load "sys/std/io.opi")
 $def! Fs     ($load "sys/std/fs.opi")
 $def! Env    ($load "sys/std/env.opi")
+$def! Thread ($load "sys/std/thread.opi")
+$def! Sync   ($load "sys/std/sync.opi")
 $def! Ast    ($load "sys/selfhost/ast.opi")
 $def! Diag   ($load "sys/selfhost/diag.opi")
 $def! Parser ($load "sys/selfhost/parser.opi")
 $def! Check  ($load "sys/selfhost/check.opi")
 $def! Cgen   ($load "sys/selfhost/codegen.opi")
 
-$: g-allocs i64
-$def-mut! g-allocs 0
+$: g-allocs (Atomic i64)
+$def! g-allocs (atomic-new 0)
 
-$: g-reallocs i64
-$def-mut! g-reallocs 0
+$: g-reallocs (Atomic i64)
+$def! g-reallocs (atomic-new 0)
+
+$def! CompileWorker
+  $struct
+    $: jobs  {Sync/Channel Str/String}
+    $: fails {Sync/Arc (Atomic i32)}
+
+$eff (Alloc)
+  $: run-one-cc-cmd! (fn ((Ref Str/String) (Ref {Sync/Arc (Atomic i32)})) void)
+  $def! (run-one-cc-cmd! cmd fails)
+    $when (= (atomic-load (Sync/arc-get fails)) 0i32)
+      $let ((rc (Env/exec! (Str/as-cstr cmd))))
+        $when (!= rc 0i32)
+          $let ((_p (atomic-fetch-add! (Sync/arc-get fails) 1i32)))
+            $begin
+
+  $: cc-worker-loop (fn (CompileWorker) i32)
+  $def! (cc-worker-loop w)
+    $loop go ()
+      $let ((item (Sync/chan-recv! (ref (. w jobs)))))
+        $match (ref item)
+          (Some cmd) ($begin (run-one-cc-cmd! cmd (ref (. w fails))) (go))
+          None 0i32
 
 $: str-eq-slices? (fn ((Slice u8) (Slice u8)) bool)
 $def! (str-eq-slices? ba bb)
@@ -216,57 +241,64 @@ $eff (Alloc)
                         Vec/push! (mut dirty-os) (Str/clone (ref opath))
                     Vec/push! (mut all-objs) opath
               ug (+ i (cast 1 usize))
-          ;; 3. Compile dirty units in parallel batches of `jobs`
+          ;; 3. Compile dirty units via native Opus-Sys OS-thread worker pool (zero _build.sh!)
           $let ((ndirty (Vec/len (ref dirty-cs)))
                 (mut compile-rc 0i32))
             $when (> ndirty (cast 0 usize))
-              $let ((mut hpath (Str/from-str cache-dir))
-                    (mut spath (Str/from-str cache-dir)))
+              $let ((mut hpath (Str/from-str cache-dir)))
                 Str/push-str! (mut hpath) "/_opus_common.h"
-                Str/push-str! (mut spath) "/_build.sh"
                 Fs/write-str! (Str/as-cstr (ref hpath)) (Str/as-cstr (ref (. cunits common-h)))
-                $let ((mut sh (Str/from-str "#!/bin/sh\nrc=0\n"))
-                      (batch (cast jobs usize)))
-                  $loop bg ((start (cast 0 usize)))
-                    $when (< start ndirty)
-                      Str/push-str! (mut sh) "pids=\"\"\n"
-                      $loop ig ((k (cast 0 usize)))
-                        $when ($and (< k batch) (< (+ start k) ndirty))
-                          $let ((idx (+ start k)))
-                            Str/push-str! (mut sh) cc
-                            Str/push-str! (mut sh) " -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter "
-                            $when asan?
-                              Str/push-str! (mut sh) "-fsanitize=address,leak -g "
-                            Str/push-str! (mut sh) "-I\""
-                            Str/push-str! (mut sh) cache-dir
-                            Str/push-str! (mut sh) "\" -c \""
-                            $unsafe
-                              Str/push-str! (mut sh) (Str/as-cstr (ptr-as-ref (ptr-add (. dirty-cs data) idx)))
-                            Str/push-str! (mut sh) "\" -o \""
-                            $unsafe
-                              Str/push-str! (mut sh) (Str/as-cstr (ptr-as-ref (ptr-add (. dirty-os data) idx)))
-                            Str/push-str! (mut sh) "\" &\npids=\"$pids $!\"\n"
-                          ig (+ k (cast 1 usize))
-                      Str/push-str! (mut sh) "for p in $pids; do wait \"$p\" || rc=1; done\n[ \"$rc\" -eq 0 ] || exit $rc\n"
-                      bg (+ start batch)
-                  Fs/write-str! (Str/as-cstr (ref spath)) (Str/as-cstr (ref sh))
-                  $let ((mut runcmd (Str/from-str "sh \"")))
-                    Str/push-str! (mut runcmd) (Str/as-cstr (ref spath))
-                    Str/push-str! (mut runcmd) "\""
-                    set! compile-rc (Env/exec! (Str/as-cstr (ref runcmd)))
-                  $unless keep-c?
-                    Fs/remove! (Str/as-cstr (ref spath))
-                    $loop rmg ((i (cast 0 usize)))
-                      $when (< i ndirty)
-                        $unsafe
-                          Fs/remove! (Str/as-cstr (ptr-as-ref (ptr-add (. dirty-cs data) i)))
-                        rmg (+ i (cast 1 usize))
+                $let ((job-ch ({Sync/chan-new Str/String}))
+                      (fail-cnt (Sync/arc-new (atomic-new 0i32)))
+                      (want-w (cast jobs usize)))
+                  $let ((nw ($if (< ndirty want-w) ndirty want-w)))
+                    ;; Enqueue all dirty cc -c commands into blocking channel and close it
+                    $loop eq ((idx (cast 0 usize)))
+                      $when (< idx ndirty)
+                        $let ((mut ccmd (Str/from-str cc)))
+                          Str/push-str! (mut ccmd) " -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter "
+                          $when (. cunits uses-threads)
+                            Str/push-str! (mut ccmd) "-pthread "
+                          $when asan?
+                            Str/push-str! (mut ccmd) "-fsanitize=address,leak -g "
+                          Str/push-str! (mut ccmd) "-I\""
+                          Str/push-str! (mut ccmd) cache-dir
+                          Str/push-str! (mut ccmd) "\" -c \""
+                          $unsafe
+                            Str/push-str! (mut ccmd) (Str/as-cstr (ptr-as-ref (ptr-add (. dirty-cs data) idx)))
+                          Str/push-str! (mut ccmd) "\" -o \""
+                          $unsafe
+                            Str/push-str! (mut ccmd) (Str/as-cstr (ptr-as-ref (ptr-add (. dirty-os data) idx)))
+                          Str/push-str! (mut ccmd) "\""
+                          $let ((_ok (Sync/chan-send! (ref job-ch) ccmd)))
+                            $begin
+                        eq (+ idx (cast 1 usize))
+                    Sync/chan-close! (ref job-ch)
+                    ;; Spawn nw dynamic work-stealing OS worker threads and join them
+                    $let ((mut handles ({Vec/new (JoinHandle i32)})))
+                      $loop sp ((wi (cast 0 usize)))
+                        $when (< wi nw)
+                          Vec/push! (mut handles) (thread-spawn cc-worker-loop (CompileWorker (Sync/chan-clone (ref job-ch)) (Sync/arc-clone (ref fail-cnt))))
+                          sp (+ wi (cast 1 usize))
+                      $loop jg ()
+                        $when (> (Vec/len (ref handles)) (cast 0 usize))
+                          $let ((_r (thread-join! (Vec/pop! (mut handles)))))
+                            jg
+                    set! compile-rc (atomic-load (Sync/arc-get (ref fail-cnt)))
+                $unless keep-c?
+                  $loop rmg ((i (cast 0 usize)))
+                    $when (< i ndirty)
+                      $unsafe
+                        Fs/remove! (Str/as-cstr (ptr-as-ref (ptr-add (. dirty-cs data) i)))
+                      rmg (+ i (cast 1 usize))
             $if (!= compile-rc 0i32)
               $begin
                 Io/eprintln! "error: C compiler failed"
                 $begin 3i32
               ;; 4. Link all cached + newly compiled .o files into final binary
               $let ((mut lcmd (Str/from-str cc)))
+                $when (. cunits uses-threads)
+                  Str/push-str! (mut lcmd) " -pthread"
                 $when asan?
                   Str/push-str! (mut lcmd) " -fsanitize=address,leak -g"
                 $let ((no (Vec/len (ref all-objs))))
@@ -321,11 +353,14 @@ $eff (Alloc)
                         $begin
                           Io/print! (Str/as-cstr (ref c-src))
                           $begin 0i32
-                        $let ((mut c-path (Str/from-str out-path)))
+                        $let ((mut c-path (Str/from-str out-path))
+                              (need-thr (Cgen/prog-uses-threads? (ref prog))))
                           Str/push-str! (mut c-path) ".c"
                           Fs/write-str! (Str/as-cstr (ref c-path)) (Str/as-cstr (ref c-src))
                           $let ((mut cmd (Str/from-str cc)))
                             Str/push-str! (mut cmd) " -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter "
+                            $when need-thr
+                              Str/push-str! (mut cmd) "-pthread "
                             $when asan?
                               Str/push-str! (mut cmd) "-fsanitize=address,leak -g "
                             Str/push-str! (mut cmd) (Str/as-cstr (ref c-path))
@@ -358,15 +393,14 @@ $eff (Alloc)
   $: print-alloc-stats! (fn () void)
   $def! (print-alloc-stats!)
     $let ((mut s (Str/from-str "[opus-sys-sh Alloc stats] allocs=")))
-      $unsafe
-        Str/push-i64! (mut s) g-allocs
-        Str/push-str! (mut s) " reallocs="
-        Str/push-i64! (mut s) g-reallocs
+      Str/push-i64! (mut s) (atomic-load (ref g-allocs))
+      Str/push-str! (mut s) " reallocs="
+      Str/push-i64! (mut s) (atomic-load (ref g-reallocs))
       Io/eprintln! (Str/as-cstr (ref s))
 
 $: print-help! (fn () void)
 $def! (print-help!)
-  Io/println! "opus-sys-sh 0.4.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Incremental Split-C CGU)"
+  Io/println! "opus-sys-sh 0.5.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Native Multithreaded Split-C)"
   Io/println! "Usage:"
   Io/println! "  opus-sys-sh parse [--dump] [--stats] <file.op|.opi> [more files...]"
   Io/println! "  opus-sys-sh check [--stats] <file.op|.opi>"
@@ -374,7 +408,7 @@ $def! (print-help!)
   Io/println! "Build options:"
   Io/println! "  -o <out>           Output executable path (default: a.out)"
   Io/println! "  --cc <cc>          C compiler (default: cc)"
-  Io/println! "  -j <N>             Parallel C compile jobs in split-C mode (default: 4)"
+  Io/println! "  -j <N>             Parallel OS worker threads for split-C (default: CPU count)"
   Io/println! "  --cache-dir <dir>  Object cache directory (default: .opus-cache)"
   Io/println! "  --no-cache         Recompile all split-C units without reading .o cache"
   Io/println! "  --single-c         Compile via single-file C11 unity build"
@@ -394,7 +428,7 @@ $def! (main)
         (mut keep-c? false)
         (mut asan? false)
         (mut no-cache? false)
-        (mut jobs 4i32)
+        (mut jobs (cast (Thread/available-parallelism) i32))
         (mut cc "cc")
         (mut cache-dir ".opus-cache")
         (mut out-path "a.out")
@@ -432,17 +466,17 @@ $def! (main)
                                 ($loop run ((i (cast 0 usize)))
                                   ($when (< i nf)
                                     ($let ((p (Vec/get (ref files) i)))
-                                      ($let ((r ($if stats? ($handle (parse-one-file! p dump?) ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz)) ((Alloc/realloc ptr sz) ($unsafe (set! g-reallocs (+ g-reallocs 1))) (Sys/realloc ptr sz)) ((Alloc/free ptr) (Sys/free ptr))) (parse-one-file! p dump?))))
+                                      ($let ((r ($if stats? ($handle (parse-one-file! p dump?) ((Alloc/alloc sz) ($let ((_a (atomic-fetch-add! (ref g-allocs) 1))) (Sys/malloc sz))) ((Alloc/realloc ptr sz) ($let ((_r (atomic-fetch-add! (ref g-reallocs) 1))) (Sys/realloc ptr sz))) ((Alloc/free ptr) (Sys/free ptr))) (parse-one-file! p dump?))))
                                         ($when (!= r 0) (set! rc r))))
                                     (run (+ i (cast 1 usize)))))
                                 ($when stats? (print-alloc-stats!))
                                 rc)
         (str-eq? cmd "check") ($let ((p (Vec/get (ref files) (cast 0 usize))))
-                                ($let ((rc ($if stats? ($handle (check-one-file! p) ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz)) ((Alloc/realloc ptr sz) ($unsafe (set! g-reallocs (+ g-reallocs 1))) (Sys/realloc ptr sz)) ((Alloc/free ptr) (Sys/free ptr))) (check-one-file! p))))
+                                ($let ((rc ($if stats? ($handle (check-one-file! p) ((Alloc/alloc sz) ($let ((_a (atomic-fetch-add! (ref g-allocs) 1))) (Sys/malloc sz))) ((Alloc/realloc ptr sz) ($let ((_r (atomic-fetch-add! (ref g-reallocs) 1))) (Sys/realloc ptr sz))) ((Alloc/free ptr) (Sys/free ptr))) (check-one-file! p))))
                                   ($when stats? (print-alloc-stats!))
                                   rc))
         (str-eq? cmd "build") ($let ((p (Vec/get (ref files) (cast 0 usize))))
-                                ($let ((rc ($if stats? ($handle (build-one-file! p out-path cc cache-dir emit-c? single-c? keep-c? asan? no-cache? jobs (ref libs)) ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz)) ((Alloc/realloc ptr sz) ($unsafe (set! g-reallocs (+ g-reallocs 1))) (Sys/realloc ptr sz)) ((Alloc/free ptr) (Sys/free ptr))) (build-one-file! p out-path cc cache-dir emit-c? single-c? keep-c? asan? no-cache? jobs (ref libs)))))
+                                ($let ((rc ($if stats? ($handle (build-one-file! p out-path cc cache-dir emit-c? single-c? keep-c? asan? no-cache? jobs (ref libs)) ((Alloc/alloc sz) ($let ((_a (atomic-fetch-add! (ref g-allocs) 1))) (Sys/malloc sz))) ((Alloc/realloc ptr sz) ($let ((_r (atomic-fetch-add! (ref g-reallocs) 1))) (Sys/realloc ptr sz))) ((Alloc/free ptr) (Sys/free ptr))) (build-one-file! p out-path cc cache-dir emit-c? single-c? keep-c? asan? no-cache? jobs (ref libs)))))
                                   ($when stats? (print-alloc-stats!))
                                   rc))
         true ($begin (Io/eprintln! "error: unknown command (expected parse, check, build, or help)") 1)

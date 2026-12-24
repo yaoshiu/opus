@@ -792,6 +792,25 @@ $module
               (Map/contains? (ref (. ck gen-enums)) (ref canon)) (instantiate-gen-enum! ck (ref canon) (ref targs) sp)
               true (fail-str2! (ref ck) sp "TypeError: unknown generic type '" (Str/as-cstr (ref raw-nm)) "'")
 
+      $: parse-atomic-type! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) Ty/Ty)
+      $def! (parse-atomic-type! ck xs sp)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "TypeError: (Atomic T) expects 1 type argument"
+        $let ((inner ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $unless ($or (Ty/is-int-prim? (ref inner)) (Ty/is-bool? (ref inner)))
+            fail-str! (ref ck) sp "TypeError: (Atomic T) requires an integer or bool primitive"
+          Ty/t-atomic inner
+
+      $: parse-jh-type! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) Ty/Ty)
+      $def! (parse-jh-type! ck xs sp)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "TypeError: (JoinHandle R) expects 1 type argument"
+        $let ((inner ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((jht (Ty/t-join-handle inner)))
+            Ty/register-jh! (mut (. ck reg)) (ref jht)
+            Ty/register-drop! (mut (. ck reg)) (ref jht)
+            $begin jht
+
       $: parse-compound-type! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) Ty/Ty)
       $def! (parse-compound-type! ck xs sp)
         $let ((n (Vec/len xs)))
@@ -808,6 +827,8 @@ $module
               (Str/eq-str? (ref head) "Slice") (parse-slice-type! ck xs sp false)
               (Str/eq-str? (ref head) "MutSlice") (parse-slice-type! ck xs sp true)
               (Str/eq-str? (ref head) "array") (parse-array-type! ck xs sp)
+              (Str/eq-str? (ref head) "Atomic") (parse-atomic-type! ck xs sp)
+              (Str/eq-str? (ref head) "JoinHandle") (parse-jh-type! ck xs sp)
               (Str/eq-str? (ref head) "fn") (parse-fn-type! ck xs sp)
               true (fail-str2! (ref ck) sp "TypeError: unknown type constructor '" (Str/as-cstr (ref head)) "'")
 
@@ -1090,6 +1111,8 @@ $module
               ($and (Str/eq-str? (ref h) "MutPtr") (Ty/is-mut-ptr? concrete)) ($let ((inner (Ty/ty-inner concrete))) ($unsafe (unify-type-ast! ck tmid (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref inner) tparams out)))
               ($and (Str/eq-str? (ref h) "Box") (Ty/is-box? concrete)) ($let ((inner (Ty/ty-inner concrete))) ($unsafe (unify-type-ast! ck tmid (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref inner) tparams out)))
               ($and ($or (Str/eq-str? (ref h) "Slice") (Str/eq-str? (ref h) "MutSlice")) (Ty/is-slice? concrete)) ($let ((inner (Ty/ty-inner concrete))) ($unsafe (unify-type-ast! ck tmid (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref inner) tparams out)))
+              ($and (Str/eq-str? (ref h) "Atomic") (Ty/is-atomic? concrete)) ($let ((inner (Ty/ty-inner concrete))) ($unsafe (unify-type-ast! ck tmid (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref inner) tparams out)))
+              ($and (Str/eq-str? (ref h) "JoinHandle") (Ty/is-join-handle? concrete)) ($let ((inner (Ty/ty-inner concrete))) ($unsafe (unify-type-ast! ck tmid (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref inner) tparams out)))
               ($and (Str/eq-str? (ref h) "$inst") ($or (Ty/is-struct? concrete) (Ty/is-enum? concrete))) (unify-inst-ast! ck tmid xs concrete tparams out)
               true ($begin)
 
@@ -1712,6 +1735,8 @@ $module
               (TMutPtr _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
               (TBox _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
               (TArray _ _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
+              (TAtomic _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
+              (TJoinHandle _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
               (TStruct _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
               (TEnum _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
 
@@ -2004,6 +2029,8 @@ $module
             (TSlice _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
             (TMutSlice _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
             (TArray _ _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TAtomic _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TJoinHandle _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
             (TStruct _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
             (TEnum _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
 
@@ -2256,7 +2283,166 @@ $module
           ($or (Str/eq-str? head "bit-and") ($or (Str/eq-str? head "bit-or") ($or (Str/eq-str? head "bit-xor") ($or (Str/eq-str? head "bit-shl") ($or (Str/eq-str? head "bit-shr") ($or (Str/eq-str? head "shl") (Str/eq-str? head "shr"))))))) (check-bitwise! ck head xs sp has-exp expected)
           ($or (Str/eq-str? head "=") ($or (Str/eq-str? head "!=") ($or (Str/eq-str? head "<") ($or (Str/eq-str? head "<=") ($or (Str/eq-str? head ">") (Str/eq-str? head ">=")))))) (check-cmp! ck head xs sp has-exp expected)
           ($and (. ck loop-active) (str-eq? head (ref (. ck loop-name)))) (check-recur! ck xs sp)
+          true (check-list-conc! ck head xs sp has-exp expected)
+
+      $: check-list-conc! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-list-conc! ck head xs sp has-exp expected)
+        $cond
+          (Str/eq-str? head "atomic-new") (check-atomic-new! ck xs sp has-exp expected)
+          (Str/eq-str? head "atomic-load") (check-atomic-load! ck xs sp has-exp expected)
+          (Str/eq-str? head "atomic-store!") (check-atomic-store! ck xs sp has-exp expected)
+          (Str/eq-str? head "atomic-fetch-add!") (check-atomic-rmw! ck 0 xs sp has-exp expected)
+          (Str/eq-str? head "atomic-fetch-sub!") (check-atomic-rmw! ck 1 xs sp has-exp expected)
+          (Str/eq-str? head "atomic-swap!") (check-atomic-rmw! ck 2 xs sp has-exp expected)
+          (Str/eq-str? head "atomic-cas!") (check-atomic-cas! ck xs sp has-exp expected)
+          (Str/eq-str? head "futex-wait!") (check-futex-wait! ck xs sp has-exp expected)
+          (Str/eq-str? head "futex-wake-one!") (check-futex-wake! ck xs sp false has-exp expected)
+          (Str/eq-str? head "futex-wake-all!") (check-futex-wake! ck xs sp true has-exp expected)
+          (Str/eq-str? head "thread-spawn") (check-thread-spawn! ck xs sp has-exp expected)
+          (Str/eq-str? head "thread-join!") (check-thread-join! ck xs sp has-exp expected)
+          (Str/eq-str? head "thread-yield!") (check-thread-op! ck 0 xs sp has-exp expected)
+          (Str/eq-str? head "thread-sleep-ms!") (check-thread-op! ck 1 xs sp has-exp expected)
+          (Str/eq-str? head "thread-cpus") (check-thread-op! ck 2 xs sp has-exp expected)
           true (check-call-or-ctor! ck head xs sp has-exp expected)
+
+      $: expect-atomic-ref (fn ((Ref Checker) (Ref Ty/Ty) Ast/Span) Ty/Ty)
+      $def! (expect-atomic-ref ck pt sp)
+        $unless (Ty/is-borrow? pt)
+          fail-str! ck sp "TypeError: atomic op expects (Ref (Atomic T)) or (Mut (Atomic T))"
+        $let ((inner (Ty/strip-borrow pt)))
+          $unless (Ty/is-atomic? (ref inner))
+            fail-str! ck sp "TypeError: atomic op expects a borrow to (Atomic T)"
+          Ty/ty-inner (ref inner)
+
+      $: check-atomic-new! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-atomic-new! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (atomic-new val) expects 1 argument"
+        $let ((raw-v ($if ($and has-exp (Ty/is-atomic? expected)) ($let ((et (Ty/ty-inner expected))) ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref et)))) ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))))
+          $let ((v (finalize-comptime-ir (ref ck) raw-v sp)))
+            $let ((vt (IR/expr-ty (ref v))))
+              $unless ($or (Ty/is-int-prim? (ref vt)) (Ty/is-bool? (ref vt)))
+                fail-str! (ref ck) sp "TypeError: (atomic-new val) requires an integer or bool value"
+              maybe-coerce (ref ck) (IR/mk-atomic-new v (Ty/t-atomic vt)) has-exp expected sp
+
+      $: check-atomic-load! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-atomic-load! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (atomic-load a) expects 1 argument"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $let ((elem (expect-atomic-ref (ref ck) (ref pt) sp)))
+              maybe-coerce (ref ck) (IR/mk-atomic-load p elem) has-exp expected sp
+
+      $: check-atomic-store! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-atomic-store! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: (atomic-store! a val) expects 2 arguments"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $let ((elem (expect-atomic-ref (ref ck) (ref pt) sp)))
+              $let ((v ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref elem)))))
+                maybe-coerce (ref ck) (IR/mk-atomic-store p v) has-exp expected sp
+
+      $: check-atomic-rmw! (fn ((Mut Checker) i32 (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-atomic-rmw! ck op xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: atomic RMW expects 2 arguments"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $let ((elem (expect-atomic-ref (ref ck) (ref pt) sp)))
+              $when ($and (< op 2) (not (Ty/is-int-prim? (ref elem))))
+                fail-str! (ref ck) sp "TypeError: atomic-fetch-add!/sub! requires integer Atomic"
+              $let ((v ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref elem)))))
+                maybe-coerce (ref ck) (IR/mk-atomic-rmw op p v elem) has-exp expected sp
+
+      $: check-atomic-cas! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-atomic-cas! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 4 usize))
+          fail-str! (ref ck) sp "SyntaxError: (atomic-cas! a expected desired) expects 3 arguments"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $let ((elem (expect-atomic-ref (ref ck) (ref pt) sp)))
+              $let ((ev ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref elem))))
+                    (dv ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 3 usize))) (ref elem)))))
+                maybe-coerce (ref ck) (IR/mk-atomic-cas p ev dv) has-exp expected sp
+
+      $: check-futex-wait! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-futex-wait! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: (futex-wait! (ref a) expected) expects 2 arguments"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $let ((elem (expect-atomic-ref (ref ck) (ref pt) sp)))
+              $unless (Ty/is-prim? (ref elem) 7)
+                fail-str! (ref ck) sp "TypeError: futex-wait! requires (Ref (Atomic u32))"
+              $let ((u32t (Ty/t-u32)))
+                $let ((ev ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref u32t)))))
+                  maybe-coerce (ref ck) (IR/mk-futex-wait p ev) has-exp expected sp
+
+      $: check-futex-wake! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-futex-wake! ck xs sp all? has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: futex-wake expects 1 argument"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $let ((elem (expect-atomic-ref (ref ck) (ref pt) sp)))
+              $unless (Ty/is-prim? (ref elem) 7)
+                fail-str! (ref ck) sp "TypeError: futex-wake requires (Ref (Atomic u32))"
+              maybe-coerce (ref ck) (IR/mk-futex-wake p all?) has-exp expected sp
+
+      $: check-thread-spawn! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-thread-spawn! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: (thread-spawn fn-name arg) expects 2 arguments"
+        $let ((raw-fn ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) "thread entry function"))))
+          $let ((res (resolve-sym (ref ck) (ref raw-fn))))
+            $let ((fslot (Map/find-slot (ref (. ck fns)) (ref res))))
+              $when (>= fslot (. (. ck fns) cap))
+                fail-str2! (ref ck) sp "NameError: unknown thread entry function '" (Str/as-cstr (ref raw-fn)) "'"
+              $let ((fcn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) cname)))))
+                    (ptys ($unsafe (clone-ty-vec (ref (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) params)))))
+                    (rty ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) ret)))))
+                    (aeff ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) abort-eff))))))
+                $when (> (Str/len (ref aeff)) (cast 0 usize))
+                  fail-str2! (ref ck) sp "EffectError: thread entry function '" (Str/as-cstr (ref raw-fn)) "' cannot have unhandled abort effect"
+                $when (!= (Vec/len (ref ptys)) (cast 1 usize))
+                  fail-str2! (ref ck) sp "TypeError: thread entry function '" (Str/as-cstr (ref raw-fn)) "' must take exactly 1 argument"
+                $let ((aty ($unsafe (Ty/ty-clone (ptr-as-ref (ptr-add (. ptys data) (cast 0 usize)))))))
+                  $unless (Ty/is-independent? (ref aty))
+                    fail-str! (ref ck) sp "ThreadSafetyError: thread argument type must satisfy Independent (cannot send borrows across threads)"
+                  $unless (Ty/is-independent? (ref rty))
+                    fail-str! (ref ck) sp "ThreadSafetyError: thread return type must satisfy Independent (cannot return borrows from threads)"
+                  $let ((arg-ir ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref aty))))
+                        (jht (Ty/t-join-handle rty)))
+                    Ty/register-jh! (mut (. ck reg)) (ref jht)
+                    Ty/register-drop! (mut (. ck reg)) (ref jht)
+                    maybe-coerce (ref ck) (IR/mk-thread-spawn fcn arg-ir aty jht) has-exp expected sp
+
+      $: check-thread-join! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-thread-join! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (thread-join! handle) expects 1 argument"
+        $let ((jh ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((jty (IR/expr-ty (ref jh))))
+            $unless (Ty/is-join-handle? (ref jty))
+              fail-str! (ref ck) sp "TypeError: thread-join! expects a (JoinHandle R)"
+            $let ((rty (Ty/ty-inner (ref jty))))
+              maybe-coerce (ref ck) (IR/mk-thread-join jh rty) has-exp expected sp
+
+      $: check-thread-op! (fn ((Mut Checker) i32 (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-thread-op! ck k xs sp has-exp expected)
+        $if (= k 1)
+          $begin
+            $when (!= (Vec/len xs) (cast 2 usize))
+              fail-str! (ref ck) sp "SyntaxError: (thread-sleep-ms! ms) expects 1 argument"
+            $let ((u64t (Ty/t-u64)))
+              $let ((ms ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref u64t)))))
+                maybe-coerce (ref ck) (IR/mk-thread-op 1 ms) has-exp expected sp
+          $begin
+            $when (!= (Vec/len xs) (cast 1 usize))
+              fail-str! (ref ck) sp "SyntaxError: thread-yield!/thread-cpus expects 0 arguments"
+            maybe-coerce (ref ck) (IR/mk-thread-op k (IR/mk-void)) has-exp expected sp
 
       $: check-begin! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) usize bool (Ref Ty/Ty)) IR/ExprIR)
       $def! (check-begin! ck xs start has-exp expected)
@@ -2746,7 +2932,15 @@ $module
             (Str/eq-str? (ref h) "deref") (check-place-deref-mut! ck lxs lsp)
             (Str/eq-str? (ref h) "ptr-as-mut") (check-ptr-as-borrow! ck lxs lsp true false (ref (Ty/t-void)))
             (Str/eq-str? (ref h) "box-mut") (check-box-borrow! ck lxs lsp true false (ref (Ty/t-void)))
-            true (fail-str! (ref ck) lsp "MutabilityError: expression is not a mutable place")
+            true (check-place-mut-call! ck lxs lsp)
+
+      $: check-place-mut-call! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) IR/ExprIR)
+      $def! (check-place-mut-call! ck lxs lsp)
+        $let ((e (check-list! ck lxs lsp false (ref (Ty/t-void)))))
+          $let ((et (IR/expr-ty (ref e))))
+            $if (Ty/is-mut-borrow? (ref et))
+              $begin e
+              fail-str! (ref ck) lsp "MutabilityError: expression is not a mutable place"
 
       $: check-place-mutable! (fn ((Mut Checker) (Ref Ast/SExpr) Ast/Span) IR/ExprIR)
       $def! (check-place-mutable! ck e sp)

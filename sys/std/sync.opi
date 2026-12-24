@@ -1,0 +1,271 @@
+;; sys/std/sync.opi - Zero-GC Cross-Platform Synchronization Primitives
+;; Pure Opus-Sys implementation built on C11 <stdatomic.h> and OS Futex PAL:
+;;   - {Arc T}        : Atomic reference-counted smart pointer with Blanket RAII Drop
+;;   - {Mutex T}      : 4-byte 3-state futex mutex (Rust 1.62+ algorithm, zero heap alloc)
+;;   - {MutexGuard T} : RAII lock guard with automatic Drop unlock
+;;   - {Channel T}    : Unbounded MPSC/MPMC blocking channel with O(1) ring buffer & RAII Drop
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+  $def! Opt ($load "sys/std/option.opi")
+
+  $pub
+    ;; =========================================================================
+    ;; 1. {Arc T} - Atomic Reference-Counted Smart Pointer
+    ;; =========================================================================
+    $forall (T)
+      $: ArcInner Type
+      $def! ArcInner
+        $struct
+          $: count (Atomic usize)
+          $: data  T
+
+      $: arc-inner-new (fn (T) ArcInner)
+      $def! (arc-inner-new val)
+        ArcInner (atomic-new (cast 1 usize)) val
+
+    $forall (T)
+      $: Arc Type
+      $def! Arc
+        $struct
+          $: ptr (MutPtr {ArcInner T})
+
+      $eff (Alloc)
+        $: arc-new (fn (T) Arc)
+        $def! (arc-new val)
+          $let ((raw (Alloc/alloc (sizeof {ArcInner T}))))
+            $unsafe
+              $let ((p (cast raw (MutPtr {ArcInner T}))))
+                ptr-write! p (arc-inner-new val)
+                Arc p
+
+      $: arc-clone (fn ((Ref Arc)) Arc)
+      $def! (arc-clone a)
+        $unsafe
+          $let ((_prev (atomic-fetch-add! (ref (. (ptr-as-ref (. a ptr)) count)) (cast 1 usize))))
+            Arc (. a ptr)
+
+      $: arc-get (fn ((Ref Arc)) (Ref T))
+      $def! (arc-get a)
+        $unsafe
+          ref (. (ptr-as-ref (. a ptr)) data)
+
+      $: arc-strong-count (fn ((Ref Arc)) usize)
+      $def! (arc-strong-count a)
+        $unsafe
+          atomic-load (ref (. (ptr-as-ref (. a ptr)) count))
+
+      $impl! Drop Arc
+        $def! (drop! self)
+          $unless (ptr-null? (. self ptr))
+            $let ((prev ($unsafe (atomic-fetch-sub! (ref (. (ptr-as-ref (. self ptr)) count)) (cast 1 usize)))))
+              $when (= prev (cast 1 usize))
+                $unsafe
+                  drop-in-place! (cast (mut (. (ptr-as-mut (. self ptr)) data)) (MutPtr T))
+                Alloc/free (cast (. self ptr) (MutPtr void))
+            set! (. self ptr) (mut-ptr-null {ArcInner T})
+
+    ;; =========================================================================
+    ;; 2. {Mutex T} & {MutexGuard T} - 4-byte 3-State Futex Mutex
+    ;;    state: 0 = unlocked, 1 = locked (uncontended), 2 = locked (contended)
+    ;; =========================================================================
+    $forall (T)
+      $: Mutex Type
+      $def! Mutex
+        $struct
+          $: state (Atomic u32)
+          $: data  T
+
+      $: mutex-new (fn (T) Mutex)
+      $def! (mutex-new val)
+        Mutex (atomic-new 0u32) val
+
+      $: mutex-lock-raw! (fn ((Ref Mutex)) void)
+      $def! (mutex-lock-raw! m)
+        $unless (atomic-cas! (ref (. m state)) 0u32 1u32)
+          $loop retry ((s (atomic-load (ref (. m state)))))
+            $if (= s 0u32)
+              $unless (= (atomic-swap! (ref (. m state)) 2u32) 0u32)
+                futex-wait! (ref (. m state)) 2u32
+                retry (atomic-load (ref (. m state)))
+              $begin
+                $when ($or (= s 2u32) (atomic-cas! (ref (. m state)) 1u32 2u32))
+                  futex-wait! (ref (. m state)) 2u32
+                retry (atomic-load (ref (. m state)))
+
+      $: mutex-unlock-raw! (fn ((Ref Mutex)) void)
+      $def! (mutex-unlock-raw! m)
+        $when (= (atomic-swap! (ref (. m state)) 0u32) 2u32)
+          futex-wake-one! (ref (. m state))
+
+    $forall (T)
+      $: MutexGuard Type
+      $def! MutexGuard
+        $struct
+          $: raw (MutPtr {Mutex T})
+
+      $: mutex-lock (fn ((Ref {Mutex T})) MutexGuard)
+      $def! (mutex-lock m)
+        mutex-lock-raw! m
+        $unsafe
+          MutexGuard (cast (cast m usize) (MutPtr {Mutex T}))
+
+      $: guard-get (fn ((Ref MutexGuard)) (Ref T))
+      $def! (guard-get g)
+        $unsafe
+          ref (. (ptr-as-ref (. g raw)) data)
+
+      $: guard-get-mut (fn ((Mut MutexGuard)) (Mut T))
+      $def! (guard-get-mut g)
+        $unsafe
+          mut (. (ptr-as-mut (. g raw)) data)
+
+      $: guard-unlock! (fn (MutexGuard) void)
+      $def! (guard-unlock! g)
+        $begin
+
+      $impl! Drop MutexGuard
+        $def! (drop! self)
+          $unless (ptr-null? (. self raw))
+            $unsafe
+              mutex-unlock-raw! (ptr-as-ref (. self raw))
+            set! (. self raw) (mut-ptr-null {Mutex T})
+
+    ;; =========================================================================
+    ;; 3. {Channel T} - Unbounded MPSC/MPMC Blocking Channel (O(1) Ring Buffer)
+    ;; =========================================================================
+    $forall (T)
+      $: ChanQueue Type
+      $def! ChanQueue
+        $struct
+          $: data   (MutPtr T)
+          $: head   usize
+          $: len    usize
+          $: cap    usize
+          $: closed bool
+
+      $: chan-queue-new (fn () ChanQueue)
+      $def! (chan-queue-new)
+        ChanQueue (mut-ptr-null T) (cast 0 usize) (cast 0 usize) (cast 0 usize) false
+
+      $eff (Alloc)
+        $: chan-queue-grow! (fn ((Mut ChanQueue)) void)
+        $def! (chan-queue-grow! q)
+          $let* ((old-cap (. q cap))
+                 (new-cap ($if (= old-cap (cast 0 usize)) (cast 8 usize) (* old-cap (cast 2 usize))))
+                 (raw (Alloc/alloc (* new-cap (sizeof T))))
+                 (new-data (cast raw (MutPtr T)))
+                 (n (. q len))
+                 (h (. q head)))
+            $loop cg ((i (cast 0 usize)))
+              $when (< i n)
+                $let ((src-idx (mod (+ h i) old-cap)))
+                  $unsafe
+                    ptr-write! (ptr-add new-data i) (ptr-read (ptr-add (. q data) src-idx))
+                cg (+ i (cast 1 usize))
+            $unless (ptr-null? (. q data))
+              Alloc/free (cast (. q data) (MutPtr void))
+            set! (. q data) new-data
+            set! (. q head) (cast 0 usize)
+            set! (. q cap) new-cap
+
+        $: chan-queue-push! (fn ((Mut ChanQueue) T) void)
+        $def! (chan-queue-push! q val)
+          $when (= (. q len) (. q cap))
+            chan-queue-grow! q
+          $let ((idx (mod (+ (. q head) (. q len)) (. q cap))))
+            $unsafe
+              ptr-write! (ptr-add (. q data) idx) val
+            set! (. q len) (+ (. q len) (cast 1 usize))
+
+      $: chan-queue-pop! (fn ((Mut ChanQueue)) T)
+      $def! (chan-queue-pop! q)
+        $let ((h (. q head))
+              (c (. q cap)))
+          $let ((val ($unsafe (ptr-read (ptr-add (. q data) h)))))
+            set! (. q head) (mod (+ h (cast 1 usize)) c)
+            set! (. q len) (- (. q len) (cast 1 usize))
+            $begin val
+
+      $impl! Drop ChanQueue
+        $def! (drop! self)
+          $unless (ptr-null? (. self data))
+            $let ((n (. self len)))
+              $loop dg ((i (cast 0 usize)))
+                $when (< i n)
+                  $unsafe
+                    drop-in-place! (ptr-add (. self data) (mod (+ (. self head) i) (. self cap)))
+                  dg (+ i (cast 1 usize))
+            Alloc/free (cast (. self data) (MutPtr void))
+            set! (. self data) (mut-ptr-null T)
+            set! (. self head) (cast 0 usize)
+            set! (. self len) (cast 0 usize)
+            set! (. self cap) (cast 0 usize)
+
+    $forall (T)
+      $: ChanInner Type
+      $def! ChanInner
+        $struct
+          $: mu  {Mutex {ChanQueue T}}
+          $: seq (Atomic u32)
+
+      $: chan-inner-new (fn () ChanInner)
+      $def! (chan-inner-new)
+        ChanInner (mutex-new ({chan-queue-new T})) (atomic-new 0u32)
+
+    $forall (T)
+      $: Channel Type
+      $def! Channel
+        $struct
+          $: inner {Arc {ChanInner T}}
+
+      $: chan-clone (fn ((Ref Channel)) Channel)
+      $def! (chan-clone ch)
+        Channel (arc-clone (ref (. ch inner)))
+
+      $: chan-close! (fn ((Ref Channel)) void)
+      $def! (chan-close! ch)
+        $let ((mut g (mutex-lock (ref (. (arc-get (ref (. ch inner))) mu)))))
+          set! (. (guard-get-mut (mut g)) closed) true
+          $let ((_s (atomic-fetch-add! (ref (. (arc-get (ref (. ch inner))) seq)) 1u32)))
+            $begin
+        futex-wake-all! (ref (. (arc-get (ref (. ch inner))) seq))
+
+      $: chan-try-pop! (fn ((Ref Channel) (Mut bool)) {Opt/Option T})
+      $def! (chan-try-pop! ch out-closed)
+        $let ((mut g (mutex-lock (ref (. (arc-get (ref (. ch inner))) mu)))))
+          $if (> (. (guard-get (ref g)) len) (cast 0 usize))
+            Opt/some (chan-queue-pop! (guard-get-mut (mut g)))
+            $begin
+              set! (deref out-closed) (. (guard-get (ref g)) closed)
+              {Opt/none T}
+
+      $: chan-recv! (fn ((Ref Channel)) {Opt/Option T})
+      $def! (chan-recv! ch)
+        $loop wait-go ()
+          $let ((snap (atomic-load (ref (. (arc-get (ref (. ch inner))) seq))))
+                (mut is-closed false))
+            $let ((item (chan-try-pop! ch (mut is-closed))))
+              $if ($or (Opt/is-some? (ref item)) is-closed)
+                $begin item
+                $begin
+                  futex-wait! (ref (. (arc-get (ref (. ch inner))) seq)) snap
+                  wait-go
+
+      $eff (Alloc)
+        $: chan-new (fn () Channel)
+        $def! (chan-new)
+          Channel (arc-new ({chan-inner-new T}))
+
+        $: chan-send! (fn ((Ref Channel) T) bool)
+        $def! (chan-send! ch val)
+          $let ((mut ok false))
+            $let ((mut g (mutex-lock (ref (. (arc-get (ref (. ch inner))) mu)))))
+              $unless (. (guard-get (ref g)) closed)
+                chan-queue-push! (guard-get-mut (mut g)) val
+                $let ((_s (atomic-fetch-add! (ref (. (arc-get (ref (. ch inner))) seq)) 1u32)))
+                  $begin
+                set! ok true
+            $when ok
+              futex-wake-one! (ref (. (arc-get (ref (. ch inner))) seq))
+            $begin ok

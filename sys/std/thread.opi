@@ -1,0 +1,17 @@
+;; sys/std/thread.opi - Cross-Platform OS Threading Utilities
+;; Note: (thread-spawn fn-name arg) and (thread-join! handle) are type-checked compiler builtins
+;; enforcing Independent (Send) safety and RAII auto-joining JoinHandle(R) destructors.
+
+$module
+  $pub
+    $: yield! (fn () void)
+    $def! (yield!)
+      thread-yield!
+
+    $: sleep-ms! (fn (u64) void)
+    $def! (sleep-ms! ms)
+      thread-sleep-ms! ms
+
+    $: available-parallelism (fn () usize)
+    $def! (available-parallelism)
+      thread-cpus

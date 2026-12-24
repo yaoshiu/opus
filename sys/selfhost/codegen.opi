@@ -32,18 +32,21 @@ $module
 
     $def! CUnits
       $struct
-        $: common-h Str/String
-        $: units    {Vec/Vec CUnit}
+        $: common-h     Str/String
+        $: units        {Vec/Vec CUnit}
+        $: uses-threads bool
 
     $def! Codegen
       $struct
         $: out                Str/String
         $: proto-out          Str/String
+        $: tramp-out          Str/String
         $: tmp-id             usize
         $: indent             usize
         $: loop-vars          {Vec/Vec Str/String}
         $: loop-tys           {Vec/Vec Ty/Ty}
         $: active-hid         Str/String
+        $: cur-emit-fn        Str/String
         $: cur-abort-eff      Str/String
         $: cur-abort-res      Str/String
         $: cur-abort-err-void bool
@@ -54,15 +57,19 @@ $module
         $: spec-seen          {Map/HashMap Str/String bool}
         $: used-handlers      {Map/HashMap Str/String bool}
         $: split-mode         bool
+        $: uses-atomics       bool
+        $: uses-threads       bool
 
     $eff (Alloc)
       $: new-codegen (fn () Codegen)
       $def! (new-codegen)
         $let ((out (Str/new))
               (pout (Str/new))
+              (tout (Str/new))
               (lvs ({Vec/new Str/String}))
               (lts ({Vec/new Ty/Ty}))
               (ah (Str/from-str "def"))
+              (cef (Str/new))
               (cae (Str/new))
               (car (Str/new))
               (t1s ({Vec/new T1Target}))
@@ -71,7 +78,7 @@ $module
               (sq ({Vec/new SpecItem}))
               (ss ({Map/new Str/String bool}))
               (uh ({Map/new Str/String bool})))
-          Codegen out pout (cast 0 usize) (cast 0 usize) lvs lts ah cae car false t1s fic fut sq ss uh false
+          Codegen out pout tout (cast 0 usize) (cast 0 usize) lvs lts ah cef cae car false t1s fic fut sq ss uh false false false
 
       $: set-str-field! (fn ((Mut Str/String) Str/String) void)
       $def! (set-str-field! dst val)
@@ -222,11 +229,96 @@ $module
           (IRArrayFill v _ _) (expr-calls-t2? (box-ref v) t2map)
           (IRArrayGet a i _) ($or (expr-calls-t2? (box-ref a) t2map) (expr-calls-t2? (box-ref i) t2map))
           (IRSliceOf a _ _ _) (expr-calls-t2? (box-ref a) t2map)
+          (IRAtomicNew v _) (expr-calls-t2? (box-ref v) t2map)
+          (IRAtomicLoad p _) (expr-calls-t2? (box-ref p) t2map)
+          (IRAtomicStore p v) ($or (expr-calls-t2? (box-ref p) t2map) (expr-calls-t2? (box-ref v) t2map))
+          (IRAtomicRmw _ p v _) ($or (expr-calls-t2? (box-ref p) t2map) (expr-calls-t2? (box-ref v) t2map))
+          (IRAtomicCas p e d) ($or (expr-calls-t2? (box-ref p) t2map) ($or (expr-calls-t2? (box-ref e) t2map) (expr-calls-t2? (box-ref d) t2map)))
+          (IRFutexWait p e) ($or (expr-calls-t2? (box-ref p) t2map) (expr-calls-t2? (box-ref e) t2map))
+          (IRFutexWake p _) (expr-calls-t2? (box-ref p) t2map)
+          (IRThreadSpawn fcn a _ _) ($or (is-fn-t2? t2map fcn) (expr-calls-t2? (box-ref a) t2map))
+          (IRThreadJoin j _) (expr-calls-t2? (box-ref j) t2map)
+          (IRThreadOp _ a) (expr-calls-t2? (box-ref a) t2map)
           IRSysArgc false
           (IRSysArgvAt i) (expr-calls-t2? (box-ref i) t2map)
 
+      $: scan-vec-conc! (fn ((Mut Codegen) (Ref {Vec/Vec IR/ExprIR})) void)
+      $def! (scan-vec-conc! cg es)
+        $let ((n (Vec/len es)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe (scan-expr-conc! cg (ptr-as-ref (ptr-add (. es data) i)))
+              go (+ i (cast 1 usize))
+
+      $: scan-binds-conc! (fn ((Mut Codegen) (Ref {Vec/Vec IR/LetBind})) void)
+      $def! (scan-binds-conc! cg bs)
+        $let ((n (Vec/len bs)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe (scan-expr-conc! cg (box-ref (. (ptr-as-ref (ptr-add (. bs data) i)) rhs)))
+              go (+ i (cast 1 usize))
+
+      $: scan-arms-conc! (fn ((Mut Codegen) (Ref {Vec/Vec IR/MatchArm})) void)
+      $def! (scan-arms-conc! cg arms)
+        $let ((n (Vec/len arms)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe (scan-expr-conc! cg (box-ref (. (ptr-as-ref (ptr-add (. arms data) i)) body)))
+              go (+ i (cast 1 usize))
+
+      $: scan-expr-conc! (fn ((Mut Codegen) (Ref IR/ExprIR)) void)
+      $def! (scan-expr-conc! cg e)
+        $match e
+          IRVoid ($begin)
+          (IRInt _ _) ($begin)
+          (IRFlt _ _) ($begin)
+          (IRBool _) ($begin)
+          (IRStr _) ($begin)
+          (IRVar _ _) ($begin)
+          (IRCast inner _) (scan-expr-conc! cg (box-ref inner))
+          (IRUnOp _ inner _) (scan-expr-conc! cg (box-ref inner))
+          (IRBinOp _ a b _) ($begin (scan-expr-conc! cg (box-ref a)) (scan-expr-conc! cg (box-ref b)))
+          (IRSet a b) ($begin (scan-expr-conc! cg (box-ref a)) (scan-expr-conc! cg (box-ref b)))
+          (IRField b _ _ _) (scan-expr-conc! cg (box-ref b))
+          (IRBegin es _) (scan-vec-conc! cg es)
+          (IRLet bs body _ _) ($begin (scan-binds-conc! cg bs) (scan-expr-conc! cg (box-ref body)))
+          (IRIf c a b _) ($begin (scan-expr-conc! cg (box-ref c)) (scan-expr-conc! cg (box-ref a)) (scan-expr-conc! cg (box-ref b)))
+          (IRLoop bs body _) ($begin (scan-binds-conc! cg bs) (scan-expr-conc! cg (box-ref body)))
+          (IRRecur args _ _) (scan-vec-conc! cg args)
+          (IRCall _ args _ _) (scan-vec-conc! cg args)
+          (IRCallT1 _ args _ _ _ _ _) (scan-vec-conc! cg args)
+          (IRAbort _ p _) (scan-expr-conc! cg (box-ref p))
+          (IRHandleT1 _ body _ _ hb _) ($begin (scan-expr-conc! cg (box-ref body)) (scan-expr-conc! cg (box-ref hb)))
+          (IRPerform _ _ args _) (scan-vec-conc! cg args)
+          (IRHandleT2 _ body _) (scan-expr-conc! cg (box-ref body))
+          (IRPrint _ a) (scan-expr-conc! cg (box-ref a))
+          (IRStructInit _ fs _) (scan-vec-conc! cg fs)
+          (IREnumInit _ _ _ fs _) (scan-vec-conc! cg fs)
+          (IRMatch scr _ _ arms _) ($begin (scan-expr-conc! cg (box-ref scr)) (scan-arms-conc! cg arms))
+          (IRPtrNull _) ($begin)
+          (IRSizeof _) ($begin)
+          (IRSliceFrom p n _) ($begin (scan-expr-conc! cg (box-ref p)) (scan-expr-conc! cg (box-ref n)))
+          (IRSliceSet s i v) ($begin (scan-expr-conc! cg (box-ref s)) (scan-expr-conc! cg (box-ref i)) (scan-expr-conc! cg (box-ref v)))
+          (IRArrayFill v _ _) (scan-expr-conc! cg (box-ref v))
+          (IRArrayGet a i _) ($begin (scan-expr-conc! cg (box-ref a)) (scan-expr-conc! cg (box-ref i)))
+          (IRSliceOf a _ _ _) (scan-expr-conc! cg (box-ref a))
+          (IRAtomicNew v _) ($begin (set! (. cg uses-atomics) true) (scan-expr-conc! cg (box-ref v)))
+          (IRAtomicLoad p _) ($begin (set! (. cg uses-atomics) true) (scan-expr-conc! cg (box-ref p)))
+          (IRAtomicStore p v) ($begin (set! (. cg uses-atomics) true) (scan-expr-conc! cg (box-ref p)) (scan-expr-conc! cg (box-ref v)))
+          (IRAtomicRmw _ p v _) ($begin (set! (. cg uses-atomics) true) (scan-expr-conc! cg (box-ref p)) (scan-expr-conc! cg (box-ref v)))
+          (IRAtomicCas p ev dv) ($begin (set! (. cg uses-atomics) true) (scan-expr-conc! cg (box-ref p)) (scan-expr-conc! cg (box-ref ev)) (scan-expr-conc! cg (box-ref dv)))
+          (IRFutexWait p ev) ($begin (set! (. cg uses-atomics) true) (set! (. cg uses-threads) true) (scan-expr-conc! cg (box-ref p)) (scan-expr-conc! cg (box-ref ev)))
+          (IRFutexWake p _) ($begin (set! (. cg uses-atomics) true) (set! (. cg uses-threads) true) (scan-expr-conc! cg (box-ref p)))
+          (IRThreadSpawn _ a _ _) ($begin (set! (. cg uses-threads) true) (scan-expr-conc! cg (box-ref a)))
+          (IRThreadJoin j _) ($begin (set! (. cg uses-threads) true) (scan-expr-conc! cg (box-ref j)))
+          (IRThreadOp _ a) ($begin (set! (. cg uses-threads) true) (scan-expr-conc! cg (box-ref a)))
+          IRSysArgc ($begin)
+          (IRSysArgvAt i) (scan-expr-conc! cg (box-ref i))
+
       $: init-fn-maps! (fn ((Mut Codegen) (Ref IR/ProgramIR)) void)
       $def! (init-fn-maps! cg prog)
+        $when (> (Vec/len (ref (. (. prog reg) jh-types))) (cast 0 usize))
+          set! (. cg uses-threads) true
         $let ((nf (Vec/len (ref (. prog fns)))))
           $loop ig ((i (cast 0 usize)))
             $when (< i nf)
@@ -234,8 +326,14 @@ $module
                     (ut2 ($unsafe (. (ptr-as-ref (ptr-add (. (. prog fns) data) i)) uses-t2))))
                 Map/insert! (mut (. cg fn-idx-by-cname)) (Str/clone (ref cn)) i
                 Map/insert! (mut (. cg fn-uses-t2)) cn ut2
+                $unsafe (scan-expr-conc! cg (ref (. (ptr-as-ref (ptr-add (. (. prog fns) data) i)) body)))
                 $begin
               ig (+ i (cast 1 usize))
+          $let ((ng (Vec/len (ref (. prog globals)))))
+            $loop gg ((i (cast 0 usize)))
+              $when (< i ng)
+                $unsafe (scan-expr-conc! cg (ref (. (ptr-as-ref (ptr-add (. (. prog globals) data) i)) init)))
+                gg (+ i (cast 1 usize))
           ;; Transitive closure of Tier-2 effect usage across all functions
           $loop fix ()
             $let ((mut changed false))
@@ -362,6 +460,10 @@ $module
         $when (. cg split-mode)
           emit-line! cg "#ifndef OPUS_COMMON_H"
           emit-line! cg "#define OPUS_COMMON_H"
+        $when (. cg uses-threads)
+          emit-line! cg "#ifndef _GNU_SOURCE"
+          emit-line! cg "#define _GNU_SOURCE"
+          emit-line! cg "#endif"
         emit-line! cg "#include <stdint.h>"
         emit-line! cg "#include <stddef.h>"
         emit-line! cg "#include <stdbool.h>"
@@ -371,12 +473,31 @@ $module
         emit-line! cg "#include <math.h>"
         emit-line! cg "#include <unistd.h>"
         emit-line! cg "#include <fcntl.h>"
+        $when ($or (. cg uses-atomics) (. cg uses-threads))
+          emit-line! cg "#include <stdatomic.h>"
+        $when (. cg uses-threads)
+          emit-line! cg "#ifdef _WIN32"
+          emit-line! cg "#include <windows.h>"
+          emit-line! cg "#else"
+          emit-line! cg "#include <pthread.h>"
+          emit-line! cg "#include <sched.h>"
+          emit-line! cg "#include <time.h>"
+          emit-line! cg "#ifdef __linux__"
+          emit-line! cg "#include <sys/syscall.h>"
+          emit-line! cg "#include <linux/futex.h>"
+          emit-line! cg "#endif"
+          emit-line! cg "#endif"
         emit-line! cg ""
         $if (. cg split-mode)
           $begin
             emit-line! cg "extern int os_sys_argc;"
             emit-line! cg "extern char **os_sys_argv;"
           $begin
+            emit-line! cg "#if defined(__GNUC__) || defined(__clang__)"
+            emit-line! cg "#define OS_MAYBE_UNUSED __attribute__((unused))"
+            emit-line! cg "#else"
+            emit-line! cg "#define OS_MAYBE_UNUSED"
+            emit-line! cg "#endif"
             emit-line! cg "static int os_sys_argc = 0;"
             emit-line! cg "static char **os_sys_argv = NULL;"
         emit-line! cg ""
@@ -502,12 +623,25 @@ $module
         emit-s! cg (ref (. rd cname))
         emit-str! cg ";\n"
 
+      $: emit-jh-def! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/Ty)) void)
+      $def! (emit-jh-def! cg reg jt)
+        $let ((jcn (Ty/jh-cname jt))
+              (inner (Ty/ty-inner jt)))
+          emit-str! cg "typedef struct { uintptr_t handle; "
+          $when ($and (not (Ty/is-void? (ref inner))) (not (Ty/is-never? (ref inner))))
+            emit-str! cg "void *result_slot; "
+          emit-str! cg "} "
+          emit-s! cg (ref jcn)
+          emit-str! cg ";\n"
+
       $: visit-ty-deps! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/Ty) (Mut {Map/HashMap Str/String bool})) void)
       $def! (visit-ty-deps! cg reg t visited)
         $match t
           (TStruct nm) (emit-type-topo! cg reg nm visited)
           (TEnum nm) (emit-type-topo! cg reg nm visited)
           (TArray inner _) (visit-ty-deps! cg reg (box-ref inner) visited)
+          (TAtomic _) ($begin)
+          (TJoinHandle _) ($begin)
           (TPrim _) ($begin)
           TComptimeInt ($begin)
           TComptimeFlt ($begin)
@@ -580,6 +714,15 @@ $module
                     emit-enum-fwd! cg (ptr-as-ref (ptr-add (. (. reg enums) vals) slot))
               go (+ i (cast 1 usize))
         emit-str! cg "\n"
+        ;; 1.5 JoinHandle typedefs (only use pointers to R, so safe before structs/enums!)
+        $let ((njh (Vec/len (ref (. reg jh-types)))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i njh)
+              $unsafe
+                emit-jh-def! cg reg (ptr-as-ref (ptr-add (. (. reg jh-types) data) i))
+              go (+ i (cast 1 usize))
+          $when (> njh (cast 0 usize))
+            emit-str! cg "\n"
         ;; 2. Full struct & enum definitions in DFS post-order topological sort
         $let ((mut visited ({Map/new Str/String bool}))
               (ns (Vec/len (ref (. reg struct-order))))
@@ -617,6 +760,81 @@ $module
               go (+ i (cast 1 usize))
         emit-str! cg "\n"
 
+      ;; Cross-platform OS Thread & Futex PAL (Linux futex / Win32 WaitOnAddress / POSIX pthread)
+      $: emit-thread-pal-protos! (fn ((Mut Codegen)) void)
+      $def! (emit-thread-pal-protos! cg)
+        $when (. cg uses-threads)
+          $let ((kw ($if (. cg split-mode) "" "static inline OS_MAYBE_UNUSED ")))
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wait(_Atomic uint32_t const *addr, uint32_t expected);\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wake_one(_Atomic uint32_t const *addr);\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wake_all(_Atomic uint32_t const *addr);\n"
+            emit-str! cg kw
+            emit-str! cg "uintptr_t os_thread_spawn(void *(*entry)(void *), void *arg);\n"
+            emit-str! cg kw
+            emit-str! cg "void os_thread_join(uintptr_t handle);\n"
+            emit-str! cg kw
+            emit-str! cg "void os_thread_yield(void);\n"
+            emit-str! cg kw
+            emit-str! cg "void os_thread_sleep_ms(uint64_t ms);\n"
+            emit-str! cg kw
+            emit-str! cg "size_t os_thread_cpus(void);\n\n"
+
+      $: emit-thread-pal-defs! (fn ((Mut Codegen)) void)
+      $def! (emit-thread-pal-defs! cg)
+        $when (. cg uses-threads)
+          $let ((kw ($if (. cg split-mode) "" "static inline OS_MAYBE_UNUSED ")))
+            emit-str! cg "#ifdef _WIN32\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wait(_Atomic uint32_t const *addr, uint32_t expected) { WaitOnAddress((volatile void *)addr, &expected, 4, INFINITE); }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wake_one(_Atomic uint32_t const *addr) { WakeByAddressSingle((void *)addr); }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wake_all(_Atomic uint32_t const *addr) { WakeByAddressAll((void *)addr); }\n"
+            emit-str! cg "typedef struct { void *(*fn)(void *); void *arg; } os_win_thr_t;\n"
+            emit-str! cg "static DWORD WINAPI os_win_tramp(LPVOID p) { os_win_thr_t *t = (os_win_thr_t *)p; void *(*f)(void *) = t->fn; void *a = t->arg; free(t); f(a); return 0; }\n"
+            emit-str! cg kw
+            emit-str! cg "uintptr_t os_thread_spawn(void *(*entry)(void *), void *arg) { os_win_thr_t *t = (os_win_thr_t *)malloc(sizeof(os_win_thr_t)); t->fn = entry; t->arg = arg; HANDLE h = CreateThread(NULL, 0, os_win_tramp, t, 0, NULL); if (!h) abort(); return (uintptr_t)h; }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_thread_join(uintptr_t handle) { if (handle) { WaitForSingleObject((HANDLE)handle, INFINITE); CloseHandle((HANDLE)handle); } }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_thread_yield(void) { SwitchToThread(); }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_thread_sleep_ms(uint64_t ms) { Sleep((DWORD)ms); }\n"
+            emit-str! cg kw
+            emit-str! cg "size_t os_thread_cpus(void) { SYSTEM_INFO si; GetSystemInfo(&si); return si.dwNumberOfProcessors > 0 ? (size_t)si.dwNumberOfProcessors : (size_t)1; }\n"
+            emit-str! cg "#else\n"
+            emit-str! cg "#ifdef __linux__\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wait(_Atomic uint32_t const *addr, uint32_t expected) { (void)syscall(SYS_futex, (uint32_t *)(uintptr_t)addr, FUTEX_WAIT_PRIVATE, expected, NULL, NULL, 0); }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wake_one(_Atomic uint32_t const *addr) { (void)syscall(SYS_futex, (uint32_t *)(uintptr_t)addr, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0); }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wake_all(_Atomic uint32_t const *addr) { (void)syscall(SYS_futex, (uint32_t *)(uintptr_t)addr, FUTEX_WAKE_PRIVATE, 2147483647, NULL, NULL, 0); }\n"
+            emit-str! cg "#else\n"
+            emit-str! cg "static pthread_mutex_t os_ftx_mu = PTHREAD_MUTEX_INITIALIZER;\n"
+            emit-str! cg "static pthread_cond_t os_ftx_cv = PTHREAD_COND_INITIALIZER;\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wait(_Atomic uint32_t const *addr, uint32_t expected) { pthread_mutex_lock(&os_ftx_mu); if (atomic_load_explicit((_Atomic uint32_t *)(uintptr_t)addr, memory_order_seq_cst) == expected) pthread_cond_wait(&os_ftx_cv, &os_ftx_mu); pthread_mutex_unlock(&os_ftx_mu); }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wake_one(_Atomic uint32_t const *addr) { (void)addr; pthread_mutex_lock(&os_ftx_mu); pthread_cond_broadcast(&os_ftx_cv); pthread_mutex_unlock(&os_ftx_mu); }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_futex_wake_all(_Atomic uint32_t const *addr) { (void)addr; pthread_mutex_lock(&os_ftx_mu); pthread_cond_broadcast(&os_ftx_cv); pthread_mutex_unlock(&os_ftx_mu); }\n"
+            emit-str! cg "#endif\n"
+            emit-str! cg kw
+            emit-str! cg "uintptr_t os_thread_spawn(void *(*entry)(void *), void *arg) { pthread_t tid; if (pthread_create(&tid, NULL, entry, arg) != 0) abort(); return (uintptr_t)tid; }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_thread_join(uintptr_t handle) { if (handle) { (void)pthread_join((pthread_t)handle, NULL); } }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_thread_yield(void) { (void)sched_yield(); }\n"
+            emit-str! cg kw
+            emit-str! cg "void os_thread_sleep_ms(uint64_t ms) { struct timespec ts; ts.tv_sec = (time_t)(ms / 1000ULL); ts.tv_nsec = (long)((ms % 1000ULL) * 1000000ULL); (void)nanosleep(&ts, NULL); }\n"
+            emit-str! cg kw
+            emit-str! cg "size_t os_thread_cpus(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (size_t)n : (size_t)1; }\n"
+            emit-str! cg "#endif\n\n"
+
       ;; Drop prototypes & bodies
       $: emit-drop-protos! (fn ((Mut Codegen) (Ref Ty/TypeRegistry)) void)
       $def! (emit-drop-protos! cg reg)
@@ -628,7 +846,7 @@ $module
                       (tc (Ty/ty-to-c reg (ref dt))))
                   $if (. cg split-mode)
                     emit-str! cg "void "
-                    emit-str! cg "static void "
+                    emit-str! cg "static inline OS_MAYBE_UNUSED void "
                   emit-s! cg (ref dn)
                   emit-str! cg "("
                   emit-s! cg (ref tc)
@@ -751,19 +969,37 @@ $module
               $unsafe (emit-enum-drop-body! cg reg (ptr-as-ref (ptr-add (. (. reg enums) vals) slot)))
               emit-str! cg "  (void)p;\n"
 
+      $: emit-jh-drop-body! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/Ty)) void)
+      $def! (emit-jh-drop-body! cg reg dt)
+        $let ((inner (Ty/ty-inner dt)))
+          emit-str! cg "  if (p->handle != 0) {\n    os_thread_join(p->handle);\n"
+          $when ($and (not (Ty/is-void? (ref inner))) (not (Ty/is-never? (ref inner))))
+            emit-str! cg "    if (p->result_slot) {\n"
+            $when (Ty/ty-needs-drop? reg (ref inner))
+              $let ((idn (Ty/drop-fn-name (ref inner)))
+                    (ic (Ty/ty-to-c reg (ref inner))))
+                emit-str! cg "      "
+                emit-s! cg (ref idn)
+                emit-str! cg "(("
+                emit-s! cg (ref ic)
+                emit-str! cg " *)p->result_slot);\n"
+            emit-str! cg "      free(p->result_slot);\n      p->result_slot = NULL;\n    }\n"
+          emit-str! cg "    p->handle = 0;\n  }\n"
+
       $: emit-one-drop-def! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/Ty)) void)
       $def! (emit-one-drop-def! cg reg dt)
         $let ((dn (Ty/drop-fn-name dt))
               (tc (Ty/ty-to-c reg dt)))
           $if (. cg split-mode)
             emit-str! cg "void "
-            emit-str! cg "static void "
+            emit-str! cg "static inline OS_MAYBE_UNUSED void "
           emit-s! cg (ref dn)
           emit-str! cg "("
           emit-s! cg (ref tc)
           emit-str! cg " *p) {\n"
           $cond
             (Ty/is-box? dt) (emit-box-drop-body! cg reg dt)
+            (Ty/is-join-handle? dt) (emit-jh-drop-body! cg reg dt)
             (Ty/is-array? dt) (emit-array-drop-body! cg reg dt)
             (Ty/is-struct? dt) (emit-struct-drop-lookup! cg reg dt)
             (Ty/is-enum? dt) (emit-enum-drop-lookup! cg reg dt)
@@ -996,6 +1232,16 @@ $module
           (IRSliceSet _ _ _) false
           (IRArrayFill _ _ _) false
           (IRSliceOf _ _ _ _) false
+          (IRAtomicNew _ _) false
+          (IRAtomicLoad _ _) false
+          (IRAtomicStore _ _) false
+          (IRAtomicRmw _ _ _ _) false
+          (IRAtomicCas _ _ _) false
+          (IRFutexWait _ _) false
+          (IRFutexWake _ _) false
+          (IRThreadSpawn _ _ _ _) false
+          (IRThreadJoin _ _) false
+          (IRThreadOp _ _) false
           IRSysArgc false
           (IRSysArgvAt _) false
 
@@ -1035,6 +1281,16 @@ $module
           (IRArrayFill _ _ _) false
           (IRArrayGet _ _ _) false
           (IRSliceOf _ _ _ _) false
+          (IRAtomicNew _ _) false
+          (IRAtomicLoad _ _) false
+          (IRAtomicStore _ _) false
+          (IRAtomicRmw _ _ _ _) false
+          (IRAtomicCas _ _ _) false
+          (IRFutexWait _ _) false
+          (IRFutexWake _ _) false
+          (IRThreadSpawn _ _ _ _) false
+          (IRThreadJoin _ _) false
+          (IRThreadOp _ _) false
           IRSysArgc false
           (IRSysArgvAt _) false
 
@@ -1074,6 +1330,16 @@ $module
           (IRArrayFill val n t) (emit-array-fill! cg reg (box-ref val) n t)
           (IRArrayGet arr idx _) (emit-array-get! cg reg (box-ref arr) (box-ref idx))
           (IRSliceOf arr is-ptr n t) (emit-slice-of! cg reg (box-ref arr) is-ptr n t)
+          (IRAtomicNew v _) (emit-expr! cg reg (box-ref v))
+          (IRAtomicLoad p t) (emit-atomic-load! cg reg (box-ref p) t)
+          (IRAtomicStore p v) (emit-atomic-store! cg reg (box-ref p) (box-ref v))
+          (IRAtomicRmw op p v t) (emit-atomic-rmw! cg reg op (box-ref p) (box-ref v) t)
+          (IRAtomicCas p ev dv) (emit-atomic-cas! cg reg (box-ref p) (box-ref ev) (box-ref dv))
+          (IRFutexWait p ev) (emit-futex-wait! cg reg (box-ref p) (box-ref ev))
+          (IRFutexWake p all?) (emit-futex-wake! cg reg (box-ref p) all?)
+          (IRThreadSpawn fcn a aty jhty) (emit-thread-spawn! cg reg fcn (box-ref a) aty jhty)
+          (IRThreadJoin j rty) (emit-thread-join! cg reg (box-ref j) rty)
+          (IRThreadOp k a) (emit-thread-op! cg reg k (box-ref a))
           IRSysArgc (Str/from-str "((int32_t)os_sys_argc)")
           (IRSysArgvAt i) (emit-sys-argv-at! cg reg (box-ref i))
 
@@ -1928,6 +2194,278 @@ $module
           $begin out
 
       ;; =======================================================================
+      ;; C11 Atomics, Cross-Platform Futex & OS Thread Spawn/Join Emitters
+      ;; =======================================================================
+      $: emit-atomic-load! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-atomic-load! cg reg ptr-e elem-ty)
+        $let ((pv (emit-expr! cg reg ptr-e))
+              (ec (Ty/ty-to-c reg elem-ty))
+              (tmp (fresh-tmp! cg "_al")))
+          emit-indent! cg
+          emit-s! cg (ref ec)
+          emit-str! cg " "
+          emit-s! cg (ref tmp)
+          emit-str! cg " = atomic_load_explicit((_Atomic "
+          emit-s! cg (ref ec)
+          emit-str! cg " *)(uintptr_t)("
+          emit-s! cg (ref pv)
+          emit-str! cg "), memory_order_seq_cst);\n"
+          $begin tmp
+
+      $: emit-atomic-store! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref IR/ExprIR)) Str/String)
+      $def! (emit-atomic-store! cg reg ptr-e val-e)
+        $let ((pv (emit-expr! cg reg ptr-e))
+              (vv (emit-expr! cg reg val-e))
+              (vt (IR/expr-ty val-e)))
+          $let ((ec (Ty/ty-to-c reg (ref vt))))
+            emit-indent! cg
+            emit-str! cg "atomic_store_explicit((_Atomic "
+            emit-s! cg (ref ec)
+            emit-str! cg " *)(uintptr_t)("
+            emit-s! cg (ref pv)
+            emit-str! cg "), ("
+            emit-s! cg (ref vv)
+            emit-str! cg "), memory_order_seq_cst);\n"
+            Str/new
+
+      $: emit-atomic-rmw! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) i32 (Ref IR/ExprIR) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-atomic-rmw! cg reg op ptr-e val-e elem-ty)
+        $let ((pv (emit-expr! cg reg ptr-e))
+              (vv (emit-expr! cg reg val-e))
+              (ec (Ty/ty-to-c reg elem-ty))
+              (tmp (fresh-tmp! cg "_ar"))
+              (fn-s ($cond ((= op 0) "atomic_fetch_add_explicit") ((= op 1) "atomic_fetch_sub_explicit") (true "atomic_exchange_explicit"))))
+          emit-indent! cg
+          emit-s! cg (ref ec)
+          emit-str! cg " "
+          emit-s! cg (ref tmp)
+          emit-str! cg " = "
+          emit-str! cg fn-s
+          emit-str! cg "((_Atomic "
+          emit-s! cg (ref ec)
+          emit-str! cg " *)(uintptr_t)("
+          emit-s! cg (ref pv)
+          emit-str! cg "), ("
+          emit-s! cg (ref vv)
+          emit-str! cg "), memory_order_seq_cst);\n"
+          $begin tmp
+
+      $: emit-atomic-cas! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref IR/ExprIR) (Ref IR/ExprIR)) Str/String)
+      $def! (emit-atomic-cas! cg reg ptr-e exp-e des-e)
+        $let ((pv (emit-expr! cg reg ptr-e))
+              (ev (emit-expr! cg reg exp-e))
+              (dv (emit-expr! cg reg des-e))
+              (et (IR/expr-ty exp-e)))
+          $let ((ec (Ty/ty-to-c reg (ref et)))
+                (ce (fresh-tmp! cg "_ce"))
+                (ca (fresh-tmp! cg "_ca")))
+            emit-indent! cg
+            emit-s! cg (ref ec)
+            emit-str! cg " "
+            emit-s! cg (ref ce)
+            emit-str! cg " = ("
+            emit-s! cg (ref ev)
+            emit-str! cg ");\n"
+            emit-indent! cg
+            emit-str! cg "bool "
+            emit-s! cg (ref ca)
+            emit-str! cg " = atomic_compare_exchange_strong_explicit((_Atomic "
+            emit-s! cg (ref ec)
+            emit-str! cg " *)(uintptr_t)("
+            emit-s! cg (ref pv)
+            emit-str! cg "), &"
+            emit-s! cg (ref ce)
+            emit-str! cg ", ("
+            emit-s! cg (ref dv)
+            emit-str! cg "), memory_order_seq_cst, memory_order_seq_cst);\n"
+            $begin ca
+
+      $: emit-futex-wait! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref IR/ExprIR)) Str/String)
+      $def! (emit-futex-wait! cg reg ptr-e exp-e)
+        $let ((pv (emit-expr! cg reg ptr-e))
+              (ev (emit-expr! cg reg exp-e)))
+          emit-indent! cg
+          emit-str! cg "os_futex_wait((_Atomic uint32_t const *)(uintptr_t)("
+          emit-s! cg (ref pv)
+          emit-str! cg "), (uint32_t)("
+          emit-s! cg (ref ev)
+          emit-str! cg "));\n"
+          Str/new
+
+      $: emit-futex-wake! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) bool) Str/String)
+      $def! (emit-futex-wake! cg reg ptr-e all?)
+        $let ((pv (emit-expr! cg reg ptr-e)))
+          emit-indent! cg
+          $if all?
+            emit-str! cg "os_futex_wake_all((_Atomic uint32_t const *)(uintptr_t)("
+            emit-str! cg "os_futex_wake_one((_Atomic uint32_t const *)(uintptr_t)("
+          emit-s! cg (ref pv)
+          emit-str! cg "));\n"
+          Str/new
+
+      $: emit-thread-spawn! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Str/String) (Ref IR/ExprIR) (Ref Ty/Ty) (Ref Ty/Ty)) Str/String)
+      $def! (emit-thread-spawn! cg reg fn-cn arg-e arg-ty jh-ty)
+        $let ((av (emit-expr! cg reg arg-e))
+              (cur-hid (Str/clone (ref (. cg active-hid))))
+              (is-t2 (is-fn-t2? (ref (. cg fn-uses-t2)) fn-cn)))
+          $let ((target-fn (queue-spec! cg fn-cn (ref cur-hid) is-t2))
+                (rty (Ty/ty-inner jh-ty))
+                (jcn (Ty/jh-cname jh-ty))
+                (tnm (fresh-tmp! cg "_th"))
+                (has-arg ($and (not (Ty/is-void? arg-ty)) (not (Ty/is-never? arg-ty))))
+                (has-ret ($and (not (Ty/is-void? (ref rty))) (not (Ty/is-never? (ref rty)))))
+                (ac (Ty/ty-to-c reg arg-ty))
+                (rc (Ty/ty-to-c reg (ref rty)))
+                (mut targ-ty (Str/from-str "os_ta_"))
+                (mut tramp-fn (Str/from-str "os_tr_")))
+            Str/push-str! (mut targ-ty) (Str/as-cstr (ref (. cg cur-emit-fn)))
+            Str/push-str! (mut targ-ty) (Str/as-cstr (ref tnm))
+            Str/push-str! (mut tramp-fn) (Str/as-cstr (ref (. cg cur-emit-fn)))
+            Str/push-str! (mut tramp-fn) (Str/as-cstr (ref tnm))
+            ;; Emit trampoline struct + static entry function into cg.tramp-out
+            $when ($or has-arg has-ret)
+              Str/push-str! (mut (. cg tramp-out)) "typedef struct { "
+              $when has-arg
+                Str/push-str! (mut (. cg tramp-out)) (Str/as-cstr (ref ac))
+                Str/push-str! (mut (. cg tramp-out)) " arg; "
+              $when has-ret
+                Str/push-str! (mut (. cg tramp-out)) (Str/as-cstr (ref rc))
+                Str/push-str! (mut (. cg tramp-out)) " *result_slot; "
+              Str/push-str! (mut (. cg tramp-out)) "} "
+              Str/push-str! (mut (. cg tramp-out)) (Str/as-cstr (ref targ-ty))
+              Str/push-str! (mut (. cg tramp-out)) ";\n"
+            Str/push-str! (mut (. cg tramp-out)) "static void *"
+            Str/push-str! (mut (. cg tramp-out)) (Str/as-cstr (ref tramp-fn))
+            Str/push-str! (mut (. cg tramp-out)) "(void *_raw) {\n"
+            $if ($or has-arg has-ret)
+              $begin
+                Str/push-str! (mut (. cg tramp-out)) "  "
+                Str/push-str! (mut (. cg tramp-out)) (Str/as-cstr (ref targ-ty))
+                Str/push-str! (mut (. cg tramp-out)) " *_p = ("
+                Str/push-str! (mut (. cg tramp-out)) (Str/as-cstr (ref targ-ty))
+                Str/push-str! (mut (. cg tramp-out)) " *)_raw;\n"
+                $when has-arg
+                  Str/push-str! (mut (. cg tramp-out)) "  "
+                  Str/push-str! (mut (. cg tramp-out)) (Str/as-cstr (ref ac))
+                  Str/push-str! (mut (. cg tramp-out)) " _arg = _p->arg;\n"
+                $when has-ret
+                  Str/push-str! (mut (. cg tramp-out)) "  "
+                  Str/push-str! (mut (. cg tramp-out)) (Str/as-cstr (ref rc))
+                  Str/push-str! (mut (. cg tramp-out)) " *_res = _p->result_slot;\n"
+                Str/push-str! (mut (. cg tramp-out)) "  free(_p);\n  "
+              Str/push-str! (mut (. cg tramp-out)) "  (void)_raw;\n  "
+            $when has-ret
+              Str/push-str! (mut (. cg tramp-out)) "*_res = "
+            Str/push-str! (mut (. cg tramp-out)) (Str/as-cstr (ref target-fn))
+            $if has-arg
+              Str/push-str! (mut (. cg tramp-out)) "(_arg);\n  return NULL;\n}\n\n"
+              Str/push-str! (mut (. cg tramp-out)) "();\n  return NULL;\n}\n\n"
+            ;; Emit spawn call site
+            $let ((rslot (fresh-tmp! cg "_rs"))
+                  (pkt (fresh-tmp! cg "_tp"))
+                  (jhv (fresh-tmp! cg "_jh")))
+              $when has-ret
+                emit-indent! cg
+                emit-s! cg (ref rc)
+                emit-str! cg " *"
+                emit-s! cg (ref rslot)
+                emit-str! cg " = ("
+                emit-s! cg (ref rc)
+                emit-str! cg " *)malloc(sizeof("
+                emit-s! cg (ref rc)
+                emit-str! cg "));\n"
+              $when ($or has-arg has-ret)
+                emit-indent! cg
+                emit-s! cg (ref targ-ty)
+                emit-str! cg " *"
+                emit-s! cg (ref pkt)
+                emit-str! cg " = ("
+                emit-s! cg (ref targ-ty)
+                emit-str! cg " *)malloc(sizeof("
+                emit-s! cg (ref targ-ty)
+                emit-str! cg "));\n"
+                $when has-arg
+                  emit-indent! cg
+                  emit-s! cg (ref pkt)
+                  emit-str! cg "->arg = ("
+                  emit-s! cg (ref av)
+                  emit-str! cg ");\n"
+                $when has-ret
+                  emit-indent! cg
+                  emit-s! cg (ref pkt)
+                  emit-str! cg "->result_slot = "
+                  emit-s! cg (ref rslot)
+                  emit-str! cg ";\n"
+              emit-indent! cg
+              emit-s! cg (ref jcn)
+              emit-str! cg " "
+              emit-s! cg (ref jhv)
+              emit-str! cg " = { os_thread_spawn("
+              emit-s! cg (ref tramp-fn)
+              $if ($or has-arg has-ret)
+                $begin
+                  emit-str! cg ", (void *)"
+                  emit-s! cg (ref pkt)
+                emit-str! cg ", NULL"
+              $if has-ret
+                $begin
+                  emit-str! cg "), (void *)"
+                  emit-s! cg (ref rslot)
+                  emit-str! cg " };\n"
+                emit-str! cg ") };\n"
+              $begin jhv
+
+      $: emit-thread-join! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-thread-join! cg reg jh-e ret-ty)
+        $let ((jv (emit-expr! cg reg jh-e))
+              (jt (IR/expr-ty jh-e))
+              (has-ret ($and (not (Ty/is-void? ret-ty)) (not (Ty/is-never? ret-ty)))))
+          $let ((jcn (Ty/jh-cname (ref jt)))
+                (jtmp (fresh-tmp! cg "_tj")))
+            emit-indent! cg
+            emit-s! cg (ref jcn)
+            emit-str! cg " "
+            emit-s! cg (ref jtmp)
+            emit-str! cg " = ("
+            emit-s! cg (ref jv)
+            emit-str! cg ");\n"
+            emit-indent! cg
+            emit-str! cg "os_thread_join("
+            emit-s! cg (ref jtmp)
+            emit-str! cg ".handle);\n"
+            emit-indent! cg
+            emit-s! cg (ref jtmp)
+            emit-str! cg ".handle = 0;\n"
+            $if has-ret
+              $let ((rc (Ty/ty-to-c reg ret-ty))
+                    (rtmp (fresh-tmp! cg "_jr")))
+                emit-indent! cg
+                emit-s! cg (ref rc)
+                emit-str! cg " "
+                emit-s! cg (ref rtmp)
+                emit-str! cg " = *("
+                emit-s! cg (ref rc)
+                emit-str! cg " *)"
+                emit-s! cg (ref jtmp)
+                emit-str! cg ".result_slot;\n"
+                emit-indent! cg
+                emit-str! cg "free("
+                emit-s! cg (ref jtmp)
+                emit-str! cg ".result_slot);\n"
+                emit-indent! cg
+                emit-s! cg (ref jtmp)
+                emit-str! cg ".result_slot = NULL;\n"
+                $begin rtmp
+              Str/new
+
+      $: emit-thread-op! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) i32 (Ref IR/ExprIR)) Str/String)
+      $def! (emit-thread-op! cg reg kind arg-e)
+        $cond
+          (= kind 0) ($begin (emit-line! cg "os_thread_yield();") (Str/new))
+          (= kind 1) ($let ((av (emit-expr! cg reg arg-e))) (emit-indent! cg) (emit-str! cg "os_thread_sleep_ms((uint64_t)(") (emit-s! cg (ref av)) (emit-str! cg "));\n") (Str/new))
+          true (Str/from-str "os_thread_cpus()")
+
+      ;; =======================================================================
       ;; Function, Handler & Top-Level Program Emission
       ;; =======================================================================
       $: take-cg-out! (fn ((Mut Codegen)) Str/String)
@@ -1938,9 +2476,18 @@ $module
               ptr-write! pout (Str/new)
               $begin r
 
+      $: take-tramp-out! (fn ((Mut Codegen)) Str/String)
+      $def! (take-tramp-out! cg)
+        $unsafe
+          $let ((pt (cast (mut (. cg tramp-out)) (MutPtr Str/String))))
+            $let ((r (ptr-read pt)))
+              ptr-write! pt (Str/new)
+              $begin r
+
       $: emit-handler-op-def! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Str/String) (Ref Str/String) (Ref IR/HandlerOpIR)) void)
       $def! (emit-handler-op-def! cg reg eff hid op)
         set! (. cg tmp-id) (cast 0 usize)
+        set-str-field! (mut (. cg cur-emit-fn)) (handler-op-cname eff hid (ref (. op op-name)))
         $let ((sig (format-handler-op-sig reg eff hid op (not (. cg split-mode)))))
           Str/push-str! (mut (. cg proto-out)) (Str/as-cstr (ref sig))
           Str/push-str! (mut (. cg proto-out)) ";\n"
@@ -1963,6 +2510,7 @@ $module
       $: emit-fn-def! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/FnIR) (Ref Str/String) (Ref Str/String)) void)
       $def! (emit-fn-def! cg reg f emit-name hid)
         set! (. cg tmp-id) (cast 0 usize)
+        set-str-field! (mut (. cg cur-emit-fn)) (Str/clone emit-name)
         $let ((sig (format-fn-sig reg f emit-name (not (. cg split-mode))))
               (has-ab (> (Str/len (ref (. f abort-eff))) (cast 0 usize))))
           $unless (. cg split-mode)
@@ -2028,11 +2576,17 @@ $module
                     og (+ oi (cast 1 usize))
               hg (+ hi (cast 1 usize))
 
+      $: prog-uses-threads? (fn ((Ref IR/ProgramIR)) bool)
+      $def! (prog-uses-threads? prog)
+        $let ((mut cg (new-codegen)))
+          init-fn-maps! (mut cg) prog
+          $begin (. cg uses-threads)
+
       $: emit-c-program (fn ((Ref IR/ProgramIR)) Str/String)
       $def! (emit-c-program prog)
         $let ((mut cg (new-codegen)))
           init-fn-maps! (mut cg) prog
-          ;; Section 1: Header, Types, Externs, Globals, Drop Prototypes -> header-out
+          ;; Section 1: Header, Types, Externs, Globals, Thread PAL, Drop Prototypes -> header-out
           emit-header! (mut cg)
           emit-all-types! (mut cg) (ref (. prog reg))
           $let ((ne (Vec/len (ref (. prog externs)))))
@@ -2051,6 +2605,8 @@ $module
                 gg (+ i (cast 1 usize))
             $when (> ng (cast 0 usize))
               emit-str! (mut cg) "\n"
+          emit-thread-pal-protos! (mut cg)
+          emit-thread-pal-defs! (mut cg)
           emit-drop-protos! (mut cg) (ref (. prog reg))
           ;; Swap out header-out cleanly, reset cg.out for definitions section
           $let ((mut header-out (take-cg-out! (mut cg)))
@@ -2086,6 +2642,7 @@ $module
                 $when has-main
                   set! (. cg tmp-id) (cast 0 usize)
                   set-str-field! (mut (. cg active-hid)) (Str/from-str "def")
+                  set-str-field! (mut (. cg cur-emit-fn)) (Str/from-str "main")
                   set-str-field! (mut (. cg cur-abort-eff)) (Str/new)
                   set-str-field! (mut (. cg cur-abort-res)) (Str/new)
                   set! (. cg cur-abort-err-void) false
@@ -2123,9 +2680,10 @@ $module
                   drain-spec-queue! (mut cg) prog (mut q-idx)
                   emit-handlers! (mut cg) prog has-main
                   drain-spec-queue! (mut cg) prog (mut q-idx)
-                  ;; Concatenate: header-out + proto-out + "\n" + defs-out + extra-defs + main-out
+                  ;; Concatenate: header-out + proto-out + "\n" + tramp-out + defs-out + extra-defs + main-out
                   Str/push-str! (mut header-out) (Str/as-cstr (ref (. cg proto-out)))
                   Str/push-str! (mut header-out) "\n"
+                  Str/push-str! (mut header-out) (Str/as-cstr (ref (. cg tramp-out)))
                   Str/push-str! (mut header-out) (Str/as-cstr (ref defs-out))
                   Str/push-str! (mut header-out) (Str/as-cstr (ref (. cg out)))
                   Str/push-str! (mut header-out) (Str/as-cstr (ref main-out))
@@ -2201,10 +2759,18 @@ $module
                   $let ((sig ($unsafe (format-fn-sig (ref (. prog reg)) (ptr-as-ref (ptr-add (. (. prog fns) data) fidx)) (ref scn) false))))
                     $unsafe
                       emit-fn-def! cg (ref (. prog reg)) (ptr-as-ref (ptr-add (. (. prog fns) data) fidx)) (ref scn) (ref hid)
-                    $let ((body-code (take-cg-out! cg)))
-                      Map/insert! fn-protos (Str/clone (ref scn)) sig
-                      Map/insert! fn-bodies scn body-code
-                      $begin
+                    $let ((mut tramps (take-tramp-out! cg))
+                          (body-code (take-cg-out! cg)))
+                      $if (> (Str/len (ref tramps)) (cast 0 usize))
+                        $begin
+                          Str/push-str! (mut tramps) (Str/as-cstr (ref body-code))
+                          Map/insert! fn-protos (Str/clone (ref scn)) sig
+                          Map/insert! fn-bodies scn tramps
+                          $begin
+                        $begin
+                          Map/insert! fn-protos (Str/clone (ref scn)) sig
+                          Map/insert! fn-bodies scn body-code
+                          $begin
             go
 
       $: emit-c-units (fn ((Ref IR/ProgramIR)) CUnits)
@@ -2212,7 +2778,7 @@ $module
         $let ((mut cg (new-codegen)))
           set! (. cg split-mode) true
           init-fn-maps! (mut cg) prog
-          ;; Section 1: _opus_common.h header, types, externs, extern globals, drop prototypes
+          ;; Section 1: _opus_common.h header, types, externs, extern globals, thread PAL protos, drop prototypes
           emit-header! (mut cg)
           emit-all-types! (mut cg) (ref (. prog reg))
           $let ((ne (Vec/len (ref (. prog externs)))))
@@ -2231,6 +2797,7 @@ $module
                 gg (+ i (cast 1 usize))
             $when (> ng (cast 0 usize))
               emit-str! (mut cg) "\n"
+          emit-thread-pal-protos! (mut cg)
           emit-drop-protos! (mut cg) (ref (. prog reg))
           $let ((mut common-h (take-cg-out! (mut cg)))
                 (mut q-idx (cast 0 usize))
@@ -2263,7 +2830,7 @@ $module
                       fg (+ i (cast 1 usize))
                 ;; Drain reachable functions into per-fn body map
                 drain-spec-units! (mut cg) prog (mut q-idx) (mut fn-protos) (mut fn-bodies)
-                ;; Emit non-static globals + main() into main-code
+                ;; Emit non-static globals + thread PAL defs + main() into main-code
                 emit-line! (mut cg) "int os_sys_argc = 0;"
                 emit-line! (mut cg) "char **os_sys_argv = NULL;"
                 $let ((ng (Vec/len (ref (. prog globals)))))
@@ -2273,9 +2840,11 @@ $module
                         emit-global-def! (mut cg) (ref (. prog reg)) (ptr-as-ref (ptr-add (. (. prog globals) data) i))
                       gg (+ i (cast 1 usize))
                 emit-str! (mut cg) "\n"
+                emit-thread-pal-defs! (mut cg)
                 $when has-main
                   set! (. cg tmp-id) (cast 0 usize)
                   set-str-field! (mut (. cg active-hid)) (Str/from-str "def")
+                  set-str-field! (mut (. cg cur-emit-fn)) (Str/from-str "main")
                   set-str-field! (mut (. cg cur-abort-eff)) (Str/new)
                   set-str-field! (mut (. cg cur-abort-res)) (Str/new)
                   set! (. cg cur-abort-err-void) false
@@ -2312,7 +2881,9 @@ $module
                   ;; Drain globals-triggered fns, emit used handlers, and drain once more
                   drain-spec-units! (mut cg) prog (mut q-idx) (mut fn-protos) (mut fn-bodies)
                   emit-handlers! (mut cg) prog has-main
-                  $let ((handlers-code (take-cg-out! (mut cg))))
+                  $let ((mut htramps (take-tramp-out! (mut cg)))
+                        (handlers-code (take-cg-out! (mut cg))))
+                    Str/push-str! (mut htramps) (Str/as-cstr (ref handlers-code))
                     drain-spec-units! (mut cg) prog (mut q-idx) (mut fn-protos) (mut fn-bodies)
                     ;; Collect canonical ordered list of handler IDs ("def", "h0", "h1", ...)
                     $let ((mut all-hids ({Vec/new Str/String}))
@@ -2382,6 +2953,6 @@ $module
                           Str/push-str! (mut common-h) (Str/as-cstr (ref (. cg proto-out)))
                           Str/push-str! (mut common-h) "\n#endif\n"
                           ;; Append handlers + globals + main into _main unit
-                          append-to-unit! (mut units) (mut unit-idx) (ref main-nm) (ref handlers-code)
+                          append-to-unit! (mut units) (mut unit-idx) (ref main-nm) (ref htramps)
                           append-to-unit! (mut units) (mut unit-idx) (ref main-nm) (ref main-code)
-                          CUnits common-h units
+                          CUnits common-h units (. cg uses-threads)
