@@ -2653,7 +2653,9 @@ $module
                                   $let ((rty (parse-type! ck (ref rast))))
                                     set! (. ck cur-mod) prev-mod
                                     $let ((base (Vec/len (ref (. ck vars))))
+                                          (prev-nt (. ck next-tmp))
                                           (mut params ({Vec/new IR/ParamDef})))
+                                      set! (. ck next-tmp) (cast 0 usize)
                                       set! (. ck scope-depth) (+ (. ck scope-depth) (cast 1 usize))
                                       $loop bg ((pi (cast 0 usize)))
                                         $when (< pi np)
@@ -2665,6 +2667,7 @@ $module
                                           bg (+ pi (cast 1 usize))
                                       $let ((b-ir (check-begin! ck (ref cl) (cast 1 usize) true (ref rty)))
                                             (_ds (pop-vars-collect-drops! ck base)))
+                                        set! (. ck next-tmp) prev-nt
                                         set! (. ck scope-depth) (- (. ck scope-depth) (cast 1 usize))
                                         Vec/push! (mut hops) (IR/mk-handler-op (Str/clone (ref opnm)) params rty b-ir)
                             fg (+ oi (cast 1 usize))
@@ -3770,6 +3773,7 @@ $module
 
       $: check-fn-body-common! (fn ((Mut Checker) Str/String Str/String (Ref {Vec/Vec Str/String}) (Ref {Vec/Vec Ty/Ty}) Ty/Ty Str/String Ty/Ty bool (Ref {Vec/Vec Ast/SExpr})) void)
       $def! (check-fn-body-common! ck fname fcn pnms ptys rty aeff aty ut2 basts)
+        set! (. ck next-tmp) (cast 0 usize)
         set-str-field! (mut (. ck cur-fn)) (Str/clone (ref fname))
         set-str-field! (mut (. ck cur-abort-eff)) (Str/clone (ref aeff))
         set-ty-field! (mut (. ck cur-abort-ty)) (Ty/ty-clone (ref aty))

@@ -27,16 +27,18 @@ diff -u seed/opus-sys-seed.c /tmp/stage1.c && sha256sum seed/opus-sys-seed.c /tm
 
 ## Regenerating the Seed After Compiler Changes
 
+Default `build` uses fast parallel Split-C incremental compilation (`.opus-cache`), while `--emit-c` outputs the single-file amalgamation:
+
 ```bash
-./opus-sys-sh build --cc clang sys/selfhost/opus_sys_sh.opi -o /tmp/opus-sys-next
+./opus-sys-sh build --cc clang -j 4 sys/selfhost/opus_sys_sh.opi -o /tmp/opus-sys-next
 /tmp/opus-sys-next build --emit-c sys/selfhost/opus_sys_sh.opi > seed/opus-sys-seed.c
 ```
 
 ## Properties
 
-- **Lines**: 91,278 lines of pure ISO C11 (`-std=c11`)
+- **Version**: `opus-sys-sh 0.4.0` (Split-C CGU incremental parallel build + `--single-c`/`--emit-c` amalgamation)
 - **Warnings**: 0 warnings on GCC 13 and Clang 18 (`-O2 -std=c11 -Wall -Wextra -Wno-unused-parameter`)
 - **Runtime dependencies**: `libc.so.6` only (0 GC)
 - **Function pointers**: 0 (all Tier-2 effects such as `Alloc` are statically monomorphized)
-- **Memory safety**: 0 bytes leaked under ASan/LSan across full 17-file self-compilation
-- **SHA-256**: `99bb3d16d1af2a60332aad557bd4caf6381df7be195a8a7de766b16818c28386`
+- **Memory safety**: 0 bytes leaked under ASan/LSan across full 17-file self-compilation (both Single-C and Split-C modes)
+- **SHA-256**: `76dbcbd325d6654e76afb3ccda5407c3d3bdd7041f76215bbf26b7bc944bd841`

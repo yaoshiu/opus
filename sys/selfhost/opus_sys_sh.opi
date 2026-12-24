@@ -1,10 +1,12 @@
-;; sys/selfhost/opus_sys_sh.opi - Self-Hosted Zero-GC Opus-Sys Compiler (Phase 2: End-to-End Compiler)
-;; Compiled by host `opus-sys` into a standalone zero-GC native Linux binary (`libc.so.6` only!).
+;; sys/selfhost/opus_sys_sh.opi - Self-Hosted Zero-GC Opus-Sys Compiler (v0.4.0)
+;; Full self-hosting compiler with Rust-CGU-style Split-C incremental parallel builds (.opus-cache)
+;; and single-file portable C11 amalgamation (--single-c / --emit-c).
 ;;
 ;; Commands:
 ;;   opus-sys-sh parse [--dump] [--stats] <file1.op|.opi> [file2 ...]
 ;;   opus-sys-sh check [--stats] <file.op|.opi>
-;;   opus-sys-sh build [--emit-c] [--keep-c] [--cc <gcc|clang>] [--asan] [-l <lib>] [-o <out>] [--stats] <file.op|.opi>
+;;   opus-sys-sh build [--emit-c] [--single-c] [--no-cache] [--cache-dir <dir>] [-j <N>]
+;;                     [--keep-c] [--cc <gcc|clang>] [--asan] [-l <lib>] [-o <out>] [--stats] <file>
 ;;   opus-sys-sh help
 
 $import "sys/std/alloc.opi" (Alloc Sys)
@@ -43,7 +45,78 @@ $: str-eq? (fn (str str) bool)
 $def! (str-eq? a b)
   str-eq-slices? (str-as-bytes a) (str-as-bytes b)
 
+$: parse-pos-bytes (fn ((Slice u8) i32) i32)
+$def! (parse-pos-bytes bs fallback)
+  $let ((n (slice-len bs))
+        (mut acc 0i32)
+        (mut ok (> n (cast 0 usize))))
+    $loop go ((i (cast 0 usize)))
+      $when ($and (< i n) ok)
+        $let ((c (cast (slice-get bs i) i32)))
+          $if ($and (>= c 48i32) (<= c 57i32))
+            set! acc (+ (* acc 10i32) (- c 48i32))
+            set! ok false
+        go (+ i (cast 1 usize))
+    $if ($and ok (> acc 0i32)) acc fallback
+
+$: parse-pos-i32 (fn (str i32) i32)
+$def! (parse-pos-i32 s fallback)
+  parse-pos-bytes (str-as-bytes s) fallback
+
+;; 128-bit double-FNV1a content hashing for incremental .opus-cache keys
+$: hash-bytes-step (fn (u64 u64 (Slice u8)) u64)
+$def! (hash-bytes-step init prime bs)
+  $let ((n (slice-len bs))
+        (mut h init))
+    $loop go ((i (cast 0 usize)))
+      $when (< i n)
+        set! h (bit-xor h (cast (slice-get bs i) u64))
+        set! h (* h prime)
+        go (+ i (cast 1 usize))
+    $begin h
+
+$: hash-str-step (fn (u64 u64 (Ref Str/String)) u64)
+$def! (hash-str-step init prime s)
+  $let ((n (Str/len s))
+        (mut h init))
+    $loop go ((i (cast 0 usize)))
+      $when (< i n)
+        set! h (bit-xor h (cast (Str/byte-at s i) u64))
+        set! h (* h prime)
+        go (+ i (cast 1 usize))
+    $begin h
+
 $eff (Alloc)
+  $: push-hex64! (fn ((Mut Str/String) u64) void)
+  $def! (push-hex64! out v)
+    $loop go ((sh 60i32))
+      $when (>= sh 0i32)
+        $let ((nib (cast (bit-and (shr v (cast sh u64)) (cast 15 u64)) i32)))
+          $if (< nib 10i32)
+            Str/push-byte! out (cast (+ nib 48i32) u8)
+            Str/push-byte! out (cast (+ (- nib 10i32) 97i32) u8)
+        go (- sh 4i32)
+
+  $: unit-cache-hash (fn (str bool u64 u64 (Ref Str/String)) Str/String)
+  $def! (unit-cache-hash cc asan? hdr1 hdr2 code)
+    $let ((p1 (cast 1099511628211 u64))
+          (p2 (cast 11400714819323198485 u64)))
+      $let ((mut h1 (bit-xor (cast 14695981039346656037 u64) hdr1))
+            (mut h2 (bit-xor (cast 6364136223846793005 u64) hdr2)))
+        set! h1 (hash-bytes-step h1 p1 (str-as-bytes cc))
+        set! h2 (hash-bytes-step h2 p2 (str-as-bytes cc))
+        $when asan?
+          set! h1 (bit-xor h1 (cast 165 u64))
+          set! h2 (bit-xor h2 (cast 90 u64))
+        set! h1 (* (bit-xor h1 (cast (Str/len code) u64)) p1)
+        set! h2 (* (bit-xor h2 (cast (Str/len code) u64)) p2)
+        set! h1 (hash-str-step h1 p1 code)
+        set! h2 (hash-str-step h2 p2 code)
+        $let ((mut out (Str/new)))
+          push-hex64! (mut out) h1
+          push-hex64! (mut out) h2
+          $begin out
+
   $: parse-one-file! (fn (str bool) i32)
   $def! (parse-one-file! path dump?)
     $handle
@@ -103,8 +176,136 @@ $eff (Alloc)
             (SyntaxErr/fail se) ($let ((d (Diag/format-error (ref sm) (. se span) (. se msg) ""))) (Io/eprintln! (Str/as-cstr (ref d))) 2)
       (IoErr/fail _) ($begin (Io/eprint! "error: cannot open file '") (Io/eprint! path) (Io/eprintln! "'") 1)
 
-  $: build-one-file! (fn (str str str bool bool bool (Ref {Vec/Vec str})) i32)
-  $def! (build-one-file! path out-path cc emit-c? keep-c? asan? libs)
+  $eff (IoErr)
+    $: build-split-units! (fn ((Ref Cgen/CUnits) str str str bool bool bool i32 (Ref {Vec/Vec str})) i32)
+    $def! (build-split-units! cunits out-path cc cache-dir keep-c? asan? no-cache? jobs libs)
+      ;; 1. Ensure cache directory exists
+      $let ((mut mkcmd (Str/from-str "mkdir -p \"")))
+        Str/push-str! (mut mkcmd) cache-dir
+        Str/push-str! (mut mkcmd) "\""
+        $let ((_mrc (Env/exec! (Str/as-cstr (ref mkcmd)))))
+          $begin
+      ;; 2. Hash common header & partition units into cached vs dirty
+      $let ((p1 (cast 1099511628211 u64))
+            (p2 (cast 11400714819323198485 u64)))
+        $let ((hdr1 (hash-str-step (cast 14695981039346656037 u64) p1 (ref (. cunits common-h))))
+              (hdr2 (hash-str-step (cast 6364136223846793005 u64) p2 (ref (. cunits common-h))))
+              (nu (Vec/len (ref (. cunits units))))
+              (mut all-objs ({Vec/new Str/String}))
+              (mut dirty-cs ({Vec/new Str/String}))
+              (mut dirty-os ({Vec/new Str/String}))
+              (mut cached-cnt (cast 0 usize)))
+          $loop ug ((i (cast 0 usize)))
+            $when (< i nu)
+              $let ((unm ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. cunits units) data) i)) name)))))
+                    (uh ($unsafe (unit-cache-hash cc asan? hdr1 hdr2 (ref (. (ptr-as-ref (ptr-add (. (. cunits units) data) i)) code))))))
+                $let ((mut base (Str/from-str cache-dir)))
+                  Str/push-str! (mut base) "/u_"
+                  Str/push-str! (mut base) (Str/as-cstr (ref unm))
+                  Str/push-byte! (mut base) (cast 95 u8)
+                  Str/push-str! (mut base) (Str/as-cstr (ref uh))
+                  $let ((mut opath (Str/clone (ref base))))
+                    Str/push-str! (mut opath) ".o"
+                    $if ($and (not no-cache?) (Fs/exists? (Str/as-cstr (ref opath))))
+                      set! cached-cnt (+ cached-cnt (cast 1 usize))
+                      $let ((mut cpath (Str/clone (ref base))))
+                        Str/push-str! (mut cpath) ".c"
+                        $unsafe
+                          Fs/write-str! (Str/as-cstr (ref cpath)) (Str/as-cstr (ref (. (ptr-as-ref (ptr-add (. (. cunits units) data) i)) code)))
+                        Vec/push! (mut dirty-cs) cpath
+                        Vec/push! (mut dirty-os) (Str/clone (ref opath))
+                    Vec/push! (mut all-objs) opath
+              ug (+ i (cast 1 usize))
+          ;; 3. Compile dirty units in parallel batches of `jobs`
+          $let ((ndirty (Vec/len (ref dirty-cs)))
+                (mut compile-rc 0i32))
+            $when (> ndirty (cast 0 usize))
+              $let ((mut hpath (Str/from-str cache-dir))
+                    (mut spath (Str/from-str cache-dir)))
+                Str/push-str! (mut hpath) "/_opus_common.h"
+                Str/push-str! (mut spath) "/_build.sh"
+                Fs/write-str! (Str/as-cstr (ref hpath)) (Str/as-cstr (ref (. cunits common-h)))
+                $let ((mut sh (Str/from-str "#!/bin/sh\nrc=0\n"))
+                      (batch (cast jobs usize)))
+                  $loop bg ((start (cast 0 usize)))
+                    $when (< start ndirty)
+                      Str/push-str! (mut sh) "pids=\"\"\n"
+                      $loop ig ((k (cast 0 usize)))
+                        $when ($and (< k batch) (< (+ start k) ndirty))
+                          $let ((idx (+ start k)))
+                            Str/push-str! (mut sh) cc
+                            Str/push-str! (mut sh) " -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter "
+                            $when asan?
+                              Str/push-str! (mut sh) "-fsanitize=address,leak -g "
+                            Str/push-str! (mut sh) "-I\""
+                            Str/push-str! (mut sh) cache-dir
+                            Str/push-str! (mut sh) "\" -c \""
+                            $unsafe
+                              Str/push-str! (mut sh) (Str/as-cstr (ptr-as-ref (ptr-add (. dirty-cs data) idx)))
+                            Str/push-str! (mut sh) "\" -o \""
+                            $unsafe
+                              Str/push-str! (mut sh) (Str/as-cstr (ptr-as-ref (ptr-add (. dirty-os data) idx)))
+                            Str/push-str! (mut sh) "\" &\npids=\"$pids $!\"\n"
+                          ig (+ k (cast 1 usize))
+                      Str/push-str! (mut sh) "for p in $pids; do wait \"$p\" || rc=1; done\n[ \"$rc\" -eq 0 ] || exit $rc\n"
+                      bg (+ start batch)
+                  Fs/write-str! (Str/as-cstr (ref spath)) (Str/as-cstr (ref sh))
+                  $let ((mut runcmd (Str/from-str "sh \"")))
+                    Str/push-str! (mut runcmd) (Str/as-cstr (ref spath))
+                    Str/push-str! (mut runcmd) "\""
+                    set! compile-rc (Env/exec! (Str/as-cstr (ref runcmd)))
+                  $unless keep-c?
+                    Fs/remove! (Str/as-cstr (ref spath))
+                    $loop rmg ((i (cast 0 usize)))
+                      $when (< i ndirty)
+                        $unsafe
+                          Fs/remove! (Str/as-cstr (ptr-as-ref (ptr-add (. dirty-cs data) i)))
+                        rmg (+ i (cast 1 usize))
+            $if (!= compile-rc 0i32)
+              $begin
+                Io/eprintln! "error: C compiler failed"
+                $begin 3i32
+              ;; 4. Link all cached + newly compiled .o files into final binary
+              $let ((mut lcmd (Str/from-str cc)))
+                $when asan?
+                  Str/push-str! (mut lcmd) " -fsanitize=address,leak -g"
+                $let ((no (Vec/len (ref all-objs))))
+                  $loop og ((i (cast 0 usize)))
+                    $when (< i no)
+                      Str/push-str! (mut lcmd) " \""
+                      $unsafe
+                        Str/push-str! (mut lcmd) (Str/as-cstr (ptr-as-ref (ptr-add (. all-objs data) i)))
+                      Str/push-str! (mut lcmd) "\""
+                      og (+ i (cast 1 usize))
+                Str/push-str! (mut lcmd) " -o \""
+                Str/push-str! (mut lcmd) out-path
+                Str/push-str! (mut lcmd) "\""
+                $let ((nl (Vec/len libs)))
+                  $loop lg ((i (cast 0 usize)))
+                    $when (< i nl)
+                      Str/push-str! (mut lcmd) " -l"
+                      Str/push-str! (mut lcmd) (Vec/get libs i)
+                      lg (+ i (cast 1 usize))
+                $let ((lrc (Env/exec! (Str/as-cstr (ref lcmd)))))
+                  $if (= lrc 0i32)
+                    $begin
+                      $let ((mut msg (Str/from-str "BUILT: ")))
+                        Str/push-str! (mut msg) out-path
+                        Str/push-str! (mut msg) " ("
+                        Str/push-usize! (mut msg) nu
+                        Str/push-str! (mut msg) " units: "
+                        Str/push-usize! (mut msg) cached-cnt
+                        Str/push-str! (mut msg) " cached, "
+                        Str/push-usize! (mut msg) ndirty
+                        Str/push-str! (mut msg) " compiled)"
+                        Io/println! (Str/as-cstr (ref msg))
+                      $begin 0i32
+                    $begin
+                      Io/eprintln! "error: C linker failed"
+                      $begin 3i32
+
+  $: build-one-file! (fn (str str str str bool bool bool bool bool i32 (Ref {Vec/Vec str})) i32)
+  $def! (build-one-file! path out-path cc cache-dir emit-c? single-c? keep-c? asan? no-cache? jobs libs)
     $handle
       $let ((raw (Fs/read-to-string path))
             (mut sm (Diag/new-source-map)))
@@ -114,39 +315,42 @@ $eff (Alloc)
                   (mut ck (Check/new-checker)))
               $handle
                 $let ((prog (Check/check-file-with! (mut ck) (mut sm) path (ref forms))))
-                  $let ((c-src (Cgen/emit-c-program (ref prog))))
-                    $if emit-c?
-                      $begin
-                        Io/print! (Str/as-cstr (ref c-src))
-                        $begin 0
-                      $let ((mut c-path (Str/from-str out-path)))
-                        Str/push-str! (mut c-path) ".c"
-                        Fs/write-str! (Str/as-cstr (ref c-path)) (Str/as-cstr (ref c-src))
-                        $let ((mut cmd (Str/from-str cc)))
-                          Str/push-str! (mut cmd) " -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter "
-                          $when asan?
-                            Str/push-str! (mut cmd) "-fsanitize=address,leak -g "
-                          Str/push-str! (mut cmd) (Str/as-cstr (ref c-path))
-                          Str/push-str! (mut cmd) " -o "
-                          Str/push-str! (mut cmd) out-path
-                          $let ((nl (Vec/len libs)))
-                            $loop lg ((i (cast 0 usize)))
-                              $when (< i nl)
-                                Str/push-str! (mut cmd) " -l"
-                                Str/push-str! (mut cmd) (Vec/get libs i)
-                                lg (+ i (cast 1 usize))
-                          $let ((rc (Env/exec! (Str/as-cstr (ref cmd)))))
-                            $unless keep-c?
-                              Fs/remove! (Str/as-cstr (ref c-path))
-                            $if (= rc 0)
-                              $begin
-                                $let ((mut msg (Str/from-str "BUILT: ")))
-                                  Str/push-str! (mut msg) out-path
-                                  Io/println! (Str/as-cstr (ref msg))
-                                $begin 0
-                              $begin
-                                Io/eprintln! "error: C compiler failed"
-                                $begin 3
+                  $if ($or emit-c? single-c?)
+                    $let ((c-src (Cgen/emit-c-program (ref prog))))
+                      $if emit-c?
+                        $begin
+                          Io/print! (Str/as-cstr (ref c-src))
+                          $begin 0i32
+                        $let ((mut c-path (Str/from-str out-path)))
+                          Str/push-str! (mut c-path) ".c"
+                          Fs/write-str! (Str/as-cstr (ref c-path)) (Str/as-cstr (ref c-src))
+                          $let ((mut cmd (Str/from-str cc)))
+                            Str/push-str! (mut cmd) " -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter "
+                            $when asan?
+                              Str/push-str! (mut cmd) "-fsanitize=address,leak -g "
+                            Str/push-str! (mut cmd) (Str/as-cstr (ref c-path))
+                            Str/push-str! (mut cmd) " -o "
+                            Str/push-str! (mut cmd) out-path
+                            $let ((nl (Vec/len libs)))
+                              $loop lg ((i (cast 0 usize)))
+                                $when (< i nl)
+                                  Str/push-str! (mut cmd) " -l"
+                                  Str/push-str! (mut cmd) (Vec/get libs i)
+                                  lg (+ i (cast 1 usize))
+                            $let ((rc (Env/exec! (Str/as-cstr (ref cmd)))))
+                              $unless keep-c?
+                                Fs/remove! (Str/as-cstr (ref c-path))
+                              $if (= rc 0i32)
+                                $begin
+                                  $let ((mut msg (Str/from-str "BUILT: ")))
+                                    Str/push-str! (mut msg) out-path
+                                    Io/println! (Str/as-cstr (ref msg))
+                                  $begin 0i32
+                                $begin
+                                  Io/eprintln! "error: C compiler failed"
+                                  $begin 3i32
+                    $let ((cunits (Cgen/emit-c-units (ref prog))))
+                      build-split-units! (ref cunits) out-path cc cache-dir keep-c? asan? no-cache? jobs libs
                 (CheckErr/check-fail! ce) ($let ((d (Diag/format-error (ref sm) (. ce span) (Str/as-cstr (ref (. ce msg))) (Str/as-cstr (ref (. ce note)))))) (Io/eprintln! (Str/as-cstr (ref d))) 2)
             (SyntaxErr/fail se) ($let ((d (Diag/format-error (ref sm) (. se span) (. se msg) ""))) (Io/eprintln! (Str/as-cstr (ref d))) 2)
       (IoErr/fail _) ($begin (Io/eprint! "error: I/O failure on '") (Io/eprint! path) (Io/eprintln! "'") 1)
@@ -162,11 +366,23 @@ $eff (Alloc)
 
 $: print-help! (fn () void)
 $def! (print-help!)
-  Io/println! "opus-sys-sh 0.3.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Phase 3: Full Bootstrap)"
+  Io/println! "opus-sys-sh 0.4.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Incremental Split-C CGU)"
   Io/println! "Usage:"
   Io/println! "  opus-sys-sh parse [--dump] [--stats] <file.op|.opi> [more files...]"
   Io/println! "  opus-sys-sh check [--stats] <file.op|.opi>"
-  Io/println! "  opus-sys-sh build [--emit-c] [--keep-c] [--cc <cc>] [--asan] [-l <lib>] [-o <out>] [--stats] <file>"
+  Io/println! "  opus-sys-sh build [options] <file.op|.opi>"
+  Io/println! "Build options:"
+  Io/println! "  -o <out>           Output executable path (default: a.out)"
+  Io/println! "  --cc <cc>          C compiler (default: cc)"
+  Io/println! "  -j <N>             Parallel C compile jobs in split-C mode (default: 4)"
+  Io/println! "  --cache-dir <dir>  Object cache directory (default: .opus-cache)"
+  Io/println! "  --no-cache         Recompile all split-C units without reading .o cache"
+  Io/println! "  --single-c         Compile via single-file C11 unity build"
+  Io/println! "  --emit-c           Emit single-file portable ISO C11 amalgamation to stdout"
+  Io/println! "  --keep-c           Keep generated C source files"
+  Io/println! "  --asan             Build with AddressSanitizer + LeakSanitizer"
+  Io/println! "  -l <lib>           Link external C library"
+  Io/println! "  --stats            Print Tier-2 Alloc effect allocation counts"
 
 $: main (fn () i32)
 $def! (main)
@@ -174,9 +390,13 @@ $def! (main)
         (mut dump? false)
         (mut stats? false)
         (mut emit-c? false)
+        (mut single-c? false)
         (mut keep-c? false)
         (mut asan? false)
+        (mut no-cache? false)
+        (mut jobs 4i32)
         (mut cc "cc")
+        (mut cache-dir ".opus-cache")
         (mut out-path "a.out")
         (mut libs ({Vec/new str}))
         (mut files ({Vec/new str})))
@@ -194,9 +414,13 @@ $def! (main)
               (str-eq? a "--dump") ($begin (set! dump? true) (scan (+ i 1)))
               (str-eq? a "--stats") ($begin (set! stats? true) (scan (+ i 1)))
               (str-eq? a "--emit-c") ($begin (set! emit-c? true) (scan (+ i 1)))
+              (str-eq? a "--single-c") ($begin (set! single-c? true) (scan (+ i 1)))
               (str-eq? a "--keep-c") ($begin (set! keep-c? true) (scan (+ i 1)))
               (str-eq? a "--asan") ($begin (set! asan? true) (scan (+ i 1)))
+              (str-eq? a "--no-cache") ($begin (set! no-cache? true) (scan (+ i 1)))
               ($and (str-eq? a "--cc") (< (+ i 1) argc)) ($begin (set! cc (Opt/unwrap-or (Env/arg-at (+ i 1)) "cc")) (scan (+ i 2)))
+              ($and (str-eq? a "--cache-dir") (< (+ i 1) argc)) ($begin (set! cache-dir (Opt/unwrap-or (Env/arg-at (+ i 1)) ".opus-cache")) (scan (+ i 2)))
+              ($and (str-eq? a "-j") (< (+ i 1) argc)) ($begin (set! jobs (parse-pos-i32 (Opt/unwrap-or (Env/arg-at (+ i 1)) "4") 4i32)) (scan (+ i 2)))
               ($and (str-eq? a "-o") (< (+ i 1) argc)) ($begin (set! out-path (Opt/unwrap-or (Env/arg-at (+ i 1)) "a.out")) (scan (+ i 2)))
               ($and (str-eq? a "-l") (< (+ i 1) argc)) ($begin (Vec/push! (mut libs) (Opt/unwrap-or (Env/arg-at (+ i 1)) "")) (scan (+ i 2)))
               true ($begin (Vec/push! (mut files) a) (scan (+ i 1)))
@@ -218,7 +442,7 @@ $def! (main)
                                   ($when stats? (print-alloc-stats!))
                                   rc))
         (str-eq? cmd "build") ($let ((p (Vec/get (ref files) (cast 0 usize))))
-                                ($let ((rc ($if stats? ($handle (build-one-file! p out-path cc emit-c? keep-c? asan? (ref libs)) ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz)) ((Alloc/realloc ptr sz) ($unsafe (set! g-reallocs (+ g-reallocs 1))) (Sys/realloc ptr sz)) ((Alloc/free ptr) (Sys/free ptr))) (build-one-file! p out-path cc emit-c? keep-c? asan? (ref libs)))))
+                                ($let ((rc ($if stats? ($handle (build-one-file! p out-path cc cache-dir emit-c? single-c? keep-c? asan? no-cache? jobs (ref libs)) ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz)) ((Alloc/realloc ptr sz) ($unsafe (set! g-reallocs (+ g-reallocs 1))) (Sys/realloc ptr sz)) ((Alloc/free ptr) (Sys/free ptr))) (build-one-file! p out-path cc cache-dir emit-c? single-c? keep-c? asan? no-cache? jobs (ref libs)))))
                                   ($when stats? (print-alloc-stats!))
                                   rc))
         true ($begin (Io/eprintln! "error: unknown command (expected parse, check, build, or help)") 1)
