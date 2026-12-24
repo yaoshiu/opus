@@ -1,0 +1,101 @@
+;; sys/examples/m17_first_class_ops_demo.opi - Milestone 17 Demo:
+;;   First-Class Built-in Operatives ($struct, $enum, $sig, $:, $let, $begin, $if, ...)
+;;   ZERO `quote` (`'`) in the entire file!
+;;
+;;   1. First-class aliasing: `$def! Record $struct`, `$def! Choice $enum`, `$def! field $:`, `$def! bind $let`
+;;   2. Environment-driven `$struct` & `$sig`: `def-fields` directly invokes first-class `$:` in `$struct`'s env
+;;      (preserving exact field order even when mixed with direct `$:` fields!)
+;;   3. First-class `$enum` invoked directly in `ct-eval`: `make-enum` returns a `Type` directly (NOT AST!)
+;;   4. First-class `$let` embedded hygienically without `quote`: `bind-add` embeds `$let` directly,
+;;      staying 100% immune even when the caller locally shadows `$let`!
+;;   5. Module-exported aliases of built-in operatives (`Ops/Rec`, `Ops/decl`)
+
+;; === 1. Direct First-Class Aliasing of Built-in Operatives ===
+$def! Record $struct
+$def! Choice $enum
+$def! field $:
+$def! bind $let
+
+;; Module exporting first-class built-in operatives!
+$def! Ops
+  $module
+    $pub
+      $def! Rec $struct
+      $def! decl $:
+
+;; === 2. ZERO-QUOTE Environment-Driven `def-fields` Inside `$struct` ===
+;; Directly evaluates first-class `$:` into `$struct`'s open field environment (exact source order!)
+$: def-fields (vau ((Variadic (Tuple Sym (Expr Type)))) AST)
+$def! def-fields
+  $vau fields env
+    $loop go ((fs fields))
+      $if (null? fs) ($begin) ($begin (eval (list $: (car (car fs)) (cadr (car fs))) env) (go (cdr fs)))
+
+;; Mixed direct `$:`, aliased `field`, module-exported `Ops/decl`, and `def-fields` — exact order x, y, z, w!
+$def! Vec4
+  Record
+    $: x i64
+    def-fields (y i64) (z i64)
+    field w i64
+
+$def! Pair2
+  Ops/Rec
+    Ops/decl a i64
+    Ops/decl b i64
+
+;; === 3. ZERO-QUOTE `make-enum` Returning First-Class `Type` Directly ===
+$: make-enum (vau ((Variadic (Union Sym (Pair Sym (List (Expr Type)))))) Type)
+$def! make-enum
+  $vau variants env
+    eval (cons $enum variants) env
+
+$def! NodeVal
+  make-enum Empty (Leaf i64) (Pair i64 i64)
+
+$def! Flag
+  Choice Off (On i64)
+
+;; === 4. ZERO-QUOTE First-Class `$sig` Alias & Environment-Driven Member Generator ===
+$: add-method (vau (Sym AST) AST)
+$def! add-method
+  $vau (mname mtype) env
+    eval (list $: mname mtype) env
+
+$def! Interface $sig
+$def! HasSum
+  Interface
+    add-method sum-all (fn ((Ref Self)) i64)
+
+$impl! HasSum Vec4
+  $def! (sum-all self)
+    + (. self x) (+ (. self y) (+ (. self z) (. self w)))
+
+;; === 5. ZERO-QUOTE Hygienic First-Class `$let` Embedding ===
+$: bind-add (vau (Sym (Expr i64) AST) AST)
+$def! bind-add
+  $vau (nm lhs body) _
+    list $let (list (list nm lhs)) body
+
+$: eval-node (fn ((Ref NodeVal)) i64)
+$def! (eval-node n)
+  $match n
+    Empty 0
+    (Leaf v) v
+    (Pair a b) (+ a b)
+
+$: main (fn () i32)
+$def! (main)
+  print-str! "=== Opus-Sys Milestone 17: First-Class Built-in Operatives (Zero Quote!) ==="
+  ;; Alias `bind` == `$let`, AND caller locally shadows `$let` with runtime value 100!
+  bind ((v (Vec4 1 2 3 4)) (p (Pair2 11 22)) (n1 (: (Leaf 40) NodeVal)) (n2 (: (Pair 10 5) NodeVal)) (fl (: (On 7) Flag)) ($let 100))
+    bind ((sv (HasSum/sum-all (ref v))) (sp (+ (. p a) (. p b))) (sn (+ (eval-node (ref n1)) (eval-node (ref n2)))) (sf ($match fl (Off 0i64) ((On k) k))) (hyg (bind-add tmp 23 (+ tmp $let))))
+      print-str! "Vec4 fields (order 1,2,3,4) & HasSum/sum-all (expect 10), Pair2 (expect 33):"
+      print-i64! (. v x)
+      print-i64! (. v w)
+      print-i64! sv
+      print-i64! sp
+      print-str! "make-enum NodeVal (expect 55), Choice Flag (expect 7), hygienic bind-add with shadowed $let=100 (expect 123):"
+      print-i64! sn
+      print-i64! sf
+      print-i64! hyg
+      $if ($and (= (. v x) 1) ($and (= (. v y) 2) ($and (= (. v z) 3) ($and (= (. v w) 4) ($and (= sv 10) ($and (= sp 33) ($and (= sn 55) ($and (= sf 7) (= hyg 123))))))))) 0 1

@@ -4,13 +4,14 @@
 ($module
   ($import sys/types
     (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig ct-vau-tenv
+     prim-vau? prim-vau-name fn-ref?
      vau-params ct-type? fn-type? type->string
      syn-tuple? syn-tuple-elems syn-pair? syn-pair-car syn-pair-cdr
      syn-list? syn-list-elem syn-union? syn-union-alts proper-list? split-vau-params
      module-val? module-val-name module-val-ct module-val-val module-val-cnames))
   ($import sys/state
-    (env-new env-def! env-get env-get-local resolve-ct-path resolve-val-path st-fn-cnames st-type-id st-mod-hint
-     st-load-cache hook-parse-file
+    (env-new env-def! env-get env-get-local resolve-ct-path resolve-val-path prim-op-name
+     st-fn-cnames st-type-id st-mod-hint st-load-cache hook-parse-file hook-eval-type-expr
      make-ct-scope ct-scope? ct-scope-prefix ct-scope-ct ct-scope-tenv ct-scope-cnames ct-scope-pub
      hook-scope-eval! hook-extern-decl!))
 
@@ -150,6 +151,9 @@
         ((float? expr) expr)
         ((bool? expr) expr)
         ((string? expr) expr)
+        ((prim-vau? expr) expr)
+        ((ct-vau? expr) expr)
+        ((fn-ref? expr) expr)
         ((sym? expr)
          ($cond
            ((= expr 'true) true)
@@ -164,22 +168,23 @@
                           (error! (string-append "ComptimeError: unbound symbol '" (sym->string expr) "'")))))))))
         ((pair? expr)
          ($let ((hd (car expr))
-                (args (cdr expr)))
+                (args (cdr expr))
+                (op (prim-op-name env (car expr))))
            ($cond
              (($or (= hd 'quote) (= hd '$quote)) (car args))
-             ((= hd '$if)
+             ((= op '$if)
               ($if (ct-eval (car args) env)
                    (ct-eval (cadr args) env)
                    ($if (pair? (cdr (cdr args))) (ct-eval (caddr args) env) ())))
-             ((= hd '$begin) (ct-eval-seq args env))
-             (($or (= hd '$let) (= hd '$let*))
+             ((= op '$begin) (ct-eval-seq args env))
+             (($or (= op '$let) (= hd '$let*))
               ($let ((sub (env-new env)))
                 ($loop go ((bs (car args)))
                   ($when (pair? bs)
                     (env-def! sub (car (car bs)) (ct-eval (cadr (car bs)) sub))
                     (go (cdr bs))))
                 (ct-eval-seq (cdr args) sub)))
-             ((= hd '$loop)
+             ((= op '$loop)
               ($let* ((lnm (car args))
                       (bs (cadr args))
                       (lbody (cdr (cdr args)))
@@ -189,10 +194,27 @@
                       (lfn (list 'ct-fn pnames lbody sub)))
                 (env-def! sub lnm lfn)
                 (ct-apply-fn lfn inits)))
-             ((= hd '$vau)
+             ((= op '$vau)
               (list 'ct-vau (car args) (cadr args) (cdr (cdr args)) env))
-             ((= hd '$lambda)
+             ((= op '$lambda)
               (list 'ct-fn (car args) (cdr args) env))
+             ;; First-class $struct / $enum / $sig operatives callable directly in ct-eval!
+             (($or (= op '$struct) ($or (= op '$enum) (= op '$sig)))
+              ((deref hook-eval-type-expr) env (cons (list 'prim-vau op false) args) (deref st-mod-hint)))
+             ;; First-class $: operative: appends to active $struct / $sig environment accumulator!
+             ((= op '$:)
+              ($let ((facc (env-get-local env '__field_acc))
+                     (sacc (env-get-local env '__sig_acc)))
+                ($cond
+                  (facc
+                   ($begin
+                     (ref-set! facc (cons (list (car args) (cadr args)) (deref facc)))
+                     '($begin)))
+                  (sacc
+                   ($begin
+                     (ref-set! sacc (cons (list (car args) (cadr args)) (deref sacc)))
+                     '($begin)))
+                  (true (cons (list 'prim-vau '$: false) args)))))
              ;; Built-in comptime AST/list/symbol/string/math primitives
              ((= hd 'list)          (map ($lambda (a) (ct-eval a env)) args))
              ((= hd 'cons)          (cons (ct-eval (car args) env) (ct-eval (cadr args) env)))
@@ -356,13 +378,14 @@
 
     ($define! (ct-vau-call? ct-env expr)
       ($and (pair? expr)
-            ($and (sym? (car expr))
-                  ($let ((v (resolve-ct-path ct-env (car expr))))
-                    ($and v (ct-vau? v))))))
+            ($or (ct-vau? (car expr))
+                 ($and (sym? (car expr))
+                       ($let ((v (resolve-ct-path ct-env (car expr))))
+                         ($and v (ct-vau? v)))))))
 
     ($define! (ct-expand-one ct-env expr)
       ($if (ct-vau-call? ct-env expr)
-           ($let* ((op (resolve-ct-path ct-env (car expr)))
+           ($let* ((op ($if (ct-vau? (car expr)) (car expr) (resolve-ct-path ct-env (car expr))))
                    (next (ct-apply-vau op (cdr expr) ct-env)))
              (ct-expand-one ct-env next))
            expr))
@@ -370,7 +393,7 @@
     ($define! (ct-expand-one-in-scope scope expr)
       ($let ((ct-env (ct-scope-ct scope)))
         ($if (ct-vau-call? ct-env expr)
-             ($let* ((op (resolve-ct-path ct-env (car expr)))
+             ($let* ((op ($if (ct-vau? (car expr)) (car expr) (resolve-ct-path ct-env (car expr))))
                      (next (ct-apply-vau op (cdr expr) scope)))
                (ct-expand-one-in-scope scope next))
              expr)))
@@ -380,6 +403,6 @@
         ($if (null? fs)
              (reverse acc)
              ($let ((e (ct-expand-one ct-env (car fs))))
-               ($if ($and (pair? e) (= (car e) '$begin))
+               ($if ($and (pair? e) (= (prim-op-name ct-env (car e)) '$begin))
                     (go (append (cdr e) (cdr fs)) acc)
                     (go (cdr fs) (cons e acc)))))))))

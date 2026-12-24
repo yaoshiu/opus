@@ -4,6 +4,7 @@
 ($module
   ($import sys/types
     (ct-type? struct-type? enum-type? array-type? box-type? box-dyn?
+     prim-vau? prim-vau-name
      module-val? module-val-ct module-val-val module-val-cnames
      array-elem box-elem needs-drop? drop-fn-name independent? ty-drop-impls
      ty-named-defs resolve-type
@@ -108,6 +109,7 @@
 
     ;; Forward hooks set by sys/check.op & sys/opus-sys.op so lower layers stay acyclic
     ($define! hook-eval-gen-type   (ref false))
+    ($define! hook-eval-type-expr  (ref false))
     ($define! hook-peval-ct-int    (ref false))
     ($define! hook-peval-ct-val    (ref false))
     ($define! hook-scope-eval!     (ref false))
@@ -261,7 +263,45 @@
           ($when (pair? cs)
             (env-def! e (car cs) (list 'ct (car cs)))
             (add-cts (cdr cs))))
+        ;; First-class built-in operatives (can be aliased, passed, embedded without quote, and invoked!)
+        ($loop add-ops ((ops (list
+                               (cons '$struct         '(vau ((syn-var (ct AST))) (ct Type)))
+                               (cons '$enum           '(vau ((syn-var (syn-union ((ct Sym) (syn-pair (ct Sym) (syn-list (expr (ct Type)))))))) (ct Type)))
+                               (cons '$sig            '(vau ((syn-var (ct AST))) (ct Sig)))
+                               (cons '$:              '(vau ((ct Sym) (expr (ct Type))) (prim void)))
+                               (cons '$def!           '(vau ((ct AST) (ct AST)) (prim void)))
+                               (cons '$def-mut!       '(vau ((ct Sym) (ct AST)) (prim void)))
+                               (cons '$vau            '(vau ((ct AST) (ct AST) (syn-var (ct AST))) (ct Operative)))
+                               (cons '$let            '(vau ((ct AST) (syn-var (ct AST))) (ct AST)))
+                               (cons '$begin          '(vau ((syn-var (ct AST))) (ct AST)))
+                               (cons '$if             '(vau ((expr (prim bool)) (ct AST) (syn-var (ct AST))) (ct AST)))
+                               (cons '$loop           '(vau ((ct Sym) (ct AST) (syn-var (ct AST))) (ct AST)))
+                               (cons '$match          '(vau ((ct AST) (syn-var (ct AST))) (ct AST)))
+                               (cons '$lambda         '(vau ((ct AST) (syn-var (ct AST))) (ct AST)))
+                               (cons '$move-lambda    '(vau ((ct AST) (syn-var (ct AST))) (ct AST)))
+                               (cons '$impl!          '(vau ((ct AST) (ct AST) (syn-var (ct AST))) (prim void)))
+                               (cons '$forall         '(vau ((ct AST) (syn-var (ct AST))) (prim void)))
+                               (cons '$handle         '(vau ((ct AST) (syn-var (ct AST))) (ct AST)))
+                               (cons '$default-handle '(vau ((ct AST) (syn-var (ct AST))) (prim void)))
+                               (cons '$unsafe         '(vau ((syn-var (ct AST))) (ct AST)))
+                               (cons '$with-ref       '(vau ((ct AST) (syn-var (ct AST))) (ct AST)))
+                               (cons '$with-mut       '(vau ((ct AST) (syn-var (ct AST))) (ct AST)))
+                               (cons '$perform!       '(vau ((ct AST) (syn-var (ct AST))) (ct AST))))))
+          ($when (pair? ops)
+            (env-def! e (car (car ops)) (list 'prim-vau (car (car ops)) (cdr (car ops))))
+            (add-ops (cdr ops))))
         e))
+
+    ;; Resolve a call head to a built-in operative symbol if it is a first-class prim-vau
+    ;; (either embedded directly in AST via `(list $let ...)` or looked up in ct-env, including aliases & module paths!)
+    ($define! (prim-op-name ct-env hd)
+      ($cond
+        ((prim-vau? hd) (prim-vau-name hd))
+        ((sym? hd)
+         ($let* ((ce ($if (ct-scope? ct-env) (ct-scope-ct ct-env) ct-env))
+                 (v ($if ce (resolve-ct-path ce hd) false)))
+           ($if (prim-vau? v) (prim-vau-name v) false)))
+        (true false)))
 
     ;; Resolve a comptime symbol (or chained mod/sub/Member path) via ct-env
     ($define! (resolve-ct-path ct-env sym)

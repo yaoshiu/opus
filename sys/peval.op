@@ -9,9 +9,9 @@
 ($module
   ($import sys/types
     (ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig ct-vau-tenv
-     ct-val? ct-val-val fn-type? type-size))
+     prim-vau? ct-val? ct-val-val fn-type? type-size))
   ($import sys/state
-    (env-new env-def! env-get resolve-ct-path resolve-val-path st-fn-defs))
+    (env-new env-def! env-get resolve-ct-path resolve-val-path prim-op-name st-fn-defs))
   ($import sys/teval
     (eval-type-expr))
 
@@ -46,15 +46,18 @@
   ($define! (pe-pure-expr? expr ct-env)
     ($cond
       ((not (pair? expr)) true)
+      ((prim-vau? expr) true)
       (true
-       ($let ((hd (car expr)))
+       ($let ((hd (car expr))
+              (op (prim-op-name ct-env (car expr))))
          ($cond
            (($or (= hd 'set!) ($or (= hd 'mut) ($or (= hd 'box-new) ($or (= hd 'array-set!)
-            ($or (= hd '$perform!) ($or (= hd '$handle) ($or (= hd 'live-boxes)
-            ($or (= hd '$lambda) ($or (= hd '$move-lambda) ($or (= hd '$match)
-            ($or (= hd '$unsafe) ($or (= hd '$with-ref) ($or (= hd '$with-mut)
-            ($or (= hd 'print-i64!) ($or (= hd 'print-usize!) ($or (= hd 'print-f64!)
-            ($or (= hd 'print-bool!) (= hd 'print-str!))))))))))))))))))
+            ($or (= hd 'live-boxes) ($or (= hd 'print-i64!) ($or (= hd 'print-usize!)
+            ($or (= hd 'print-f64!) ($or (= hd 'print-bool!) (= hd 'print-str!))))))))))
+            false)
+           (($or (= op '$perform!) ($or (= op '$handle) ($or (= op '$lambda)
+            ($or (= op '$move-lambda) ($or (= op '$match) ($or (= op '$unsafe)
+            ($or (= op '$with-ref) (= op '$with-mut))))))))
             false)
            (($and (sym? hd) ($and (resolve-ct-path ct-env hd)
                   ($and (ct-vau? (resolve-ct-path ct-env hd)) (ct-vau-sig (resolve-ct-path ct-env hd)))))
@@ -73,16 +76,17 @@
     ($define! (ok? e)
       ($cond
         ((not (pair? e)) true)
+        ((prim-vau? e) true)
         (true
-         ($let ((hd (car e)) (args (cdr e)))
+         ($let ((hd (car e)) (args (cdr e)) (op (prim-op-name ct-env (car e))))
            ($cond
              (($or (= hd 'set!) ($or (= hd 'ref) ($or (= hd 'mut) (= hd 'array-set!))))
               ($if ($and (pair? args) ($or (= (car args) nm)
                      ($and (pair? (car args)) ($and (= (car (car args)) '.) (= (cadr (car args)) nm)))))
                    false
                    (all? ok? args)))
-             (($or (= hd '$lambda) ($or (= hd '$move-lambda) ($or (= hd '$match)
-              ($or (= hd '$handle) ($or (= hd '$with-ref) ($or (= hd '$with-mut) (= hd '$unsafe)))))))
+             (($or (= op '$lambda) ($or (= op '$move-lambda) ($or (= op '$match)
+              ($or (= op '$handle) ($or (= op '$with-ref) ($or (= op '$with-mut) (= op '$unsafe)))))))
               (not (pe-mentions? nm args)))
              (($and (sym? hd) ($and (resolve-ct-path ct-env hd)
                     ($and (ct-vau? (resolve-ct-path ct-env hd)) (ct-vau-sig (resolve-ct-path ct-env hd)))))
@@ -201,6 +205,7 @@
       ((float? expr)  (list 'static expr))
       ((bool? expr)   (list 'static expr))
       ((string? expr) (list 'static expr))
+      ((prim-vau? expr) (list 'static expr))
       ((sym? expr)
        ($cond
          ((= expr 'true)  '(static true))
@@ -212,6 +217,7 @@
                  ($let ((cv (resolve-ct-path ct-env expr)))
                    ($cond
                      (($and cv (ct-val? cv)) (list 'static (ct-val-val cv)))
+                     (($and in-vau? ($and cv (prim-vau? cv))) (list 'static cv))
                      (($and (pair? in-vau?) (car in-vau?))
                       ($let ((vp (resolve-val-path (car in-vau?) (cdr in-vau?) expr)))
                         ($if ($and vp (fn-type? (car vp)))
@@ -219,7 +225,7 @@
                              (list 'dynamic expr))))
                      (true (list 'dynamic expr)))))))))
       ((pair? expr)
-       ($let ((hd (car expr)) (args (cdr expr)))
+       ($let ((hd (car expr)) (args (cdr expr)) (op (prim-op-name ct-env (car expr))))
          ($cond
            ;; Quoted AST (for $vau)
            (($or (= hd 'quote) (= hd '$quote))
@@ -239,7 +245,7 @@
               (list 'static (type-size t))))
 
            ;; ($if cond then [else]) -> dead-branch pruning when cond is Static!
-           ((= hd '$if)
+           ((= op '$if)
             ($let ((c (pe-eval (car args) pe-env ct-env fuel in-vau?)))
               ($cond
                 ((pe-bail? c) '(pe-bail))
@@ -262,11 +268,11 @@
                                    (list '$if (pe-residualize c) (pe-residualize t))))))))))
 
            ;; ($begin e1 e2 ...)
-           ((= hd '$begin)
+           ((= op '$begin)
             (pe-eval-seq args pe-env ct-env fuel in-vau?))
 
            ;; ($let bindings body...) — $let* now lives in sys/prelude.op as $vau!
-           ((= hd '$let)
+           ((= op '$let)
             ($let ((sub (env-new pe-env))
                    (kept-rev (ref ()))
                    (body (cdr args))
@@ -308,7 +314,7 @@
                        (true (list 'dynamic (list '$let (reverse (deref kept-rev)) (pe-residualize br)))))))))
 
            ;; ($loop lnm ((v init) ...) body...)
-           ((= hd '$loop)
+           ((= op '$loop)
             ($let* ((lnm (car args))
                     (bs (cadr args))
                     (body (cdr (cdr args)))
@@ -391,9 +397,9 @@
                    (list 'dynamic (list 'array-fill (car args) (cadr args) (pe-residualize pv))))))
 
            ;; Do not transform closures, $match, $handle, $with-ref/$with-mut, $perform!, $unsafe, ptr-null
-           (($or (= hd '$lambda) ($or (= hd '$move-lambda) ($or (= hd '$match)
-            ($or (= hd '$handle) ($or (= hd '$with-ref) ($or (= hd '$with-mut)
-            ($or (= hd '$perform!) ($or (= hd '$unsafe) ($or (= hd 'ptr-null)
+           (($or (= op '$lambda) ($or (= op '$move-lambda) ($or (= op '$match)
+            ($or (= op '$handle) ($or (= op '$with-ref) ($or (= op '$with-mut)
+            ($or (= op '$perform!) ($or (= op '$unsafe) ($or (= hd 'ptr-null)
             ($or (= hd 'mut-ptr-null) ($or (= hd 'ref) (= hd 'mut))))))))))))
             (list 'dynamic expr))
 

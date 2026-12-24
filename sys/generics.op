@@ -40,7 +40,7 @@
      make-ct-scope ct-scope-prefix ct-scope-ct ct-scope-tenv ct-scope-cnames ct-scope-pub
      closure-struct? check-reset!
      register-drop-type! register-type-def! assert-runtime-type! assert-independent!
-     ir-type default-runtime-type make-init-ct-env resolve-ct-path resolve-val-path))
+     ir-type default-runtime-type make-init-ct-env resolve-ct-path resolve-val-path prim-op-name))
   ($import sys/own
     (check-not-borrowed! own-bind! own-check-alive! own-move! own-pop-scope!
      wrap-drops own-abort-drops own-snapshot join-if-ownership
@@ -519,17 +519,17 @@
         ($loop fp1 ((fs expanded))
           ($when (pair? fs)
             ($let ((f (car fs)))
-              ($when ($and (pair? f) (= (car f) '$:))
+              ($when ($and (pair? f) (= (prim-op-name ct-env (car f)) '$:))
                 (dict-set! sig-map (cadr f) (caddr f))))
             (fp1 (cdr fs))))
         ;; Sub-pass 1.5: register $forall-scoped generic types ($struct/$enum/$if or any $: Name Type)
         ($loop fp15 ((fs expanded))
           ($when (pair? fs)
             ($let ((f (car fs)))
-              ($when ($and (pair? f) (= (car f) '$def!))
+              ($when ($and (pair? f) (= (prim-op-name ct-env (car f)) '$def!))
                 ($let ((args (cdr f)))
                   ($when ($and (sym? (car args))
-                               ($or ((deref hook-is-type-def-rhs?) (cadr args))
+                               ($or ((deref hook-is-type-def-rhs?) ct-env (cadr args))
                                     ($and (dict-has? sig-map (car args)) (= (dict-get sig-map (car args)) 'Type))))
                     ($let* ((tnm (car args))
                             (canon ($if mod-name
@@ -547,9 +547,9 @@
             ($when (pair? fs)
               ($let ((f (car fs)))
                 ($when (pair? f)
-                  ($let ((hd (car f)) (args (cdr f)))
+                  ($let ((op (prim-op-name ct-env (car f))) (args (cdr f)))
                     ($cond
-                      (($and (= hd '$def!) (pair? (car args)))
+                      (($and (= op '$def!) (pair? (car args)))
                        ($let* ((lhs (car args))
                                (fnm (car lhs))
                                (canon ($if mod-name
@@ -564,7 +564,7 @@
                                     (list binders (dict-get sig-map fnm) pnames fbody tenv ct-env local-gtypes))
                          (env-def! ct-env fnm (list 'gen-fn-ref canon))
                          ($when ($and mark-pub? pub-set) (dict-set! pub-set fnm true))))
-                      ((= hd '$impl!)
+                      ((= op '$impl!)
                        ($let* ((raw-tsym (car args))
                                (tsym (resolve-trait-sym ct-env raw-tsym))
                                (target-ast (cadr args))

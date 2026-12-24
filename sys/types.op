@@ -65,6 +65,12 @@
     ($define! (ct-vau-with-sig v sig def-tenv)
       (list 'ct-vau (ct-vau-params v) (ct-vau-eparam v) (ct-vau-body v) (ct-vau-env v) sig def-tenv))
 
+    ;; First-class built-in operative value bound in ct-env: ('prim-vau sym sig-or-false)
+    ($define! (prim-vau? t)
+      ($and (pair? t) (= (car t) 'prim-vau)))
+    ($define! (prim-vau-name t) (cadr t))
+    ($define! (prim-vau-sig t)  (caddr t))
+
     ;; First-class hygienic function reference embedded in ASTs: ('fn-ref sym fn-type cname)
     ($define! (fn-ref? t)
       ($and (pair? t) (= (car t) 'fn-ref)))
@@ -200,6 +206,7 @@
         ((sig-val? t) true)
         ((module-val? t) true)
         ((ct-vau? t) true)
+        ((prim-vau? t) true)
         ((gen-type-ref? t) true)
         ((gen-fn-ref? t) true)
         (true false)))
@@ -500,6 +507,8 @@
         (($and (ct-val? a) (ct-val? b))
          ($and (type-eq? (ct-val-type a) (ct-val-type b))
                (= (ct-val-val a) (ct-val-val b))))
+        (($and (prim-vau? a) (prim-vau? b))
+         (= (prim-vau-name a) (prim-vau-name b)))
         (($and (ptr-type? a) (ptr-type? b)) (type-eq? (cadr a) (cadr b)))
         (($and (cptr-type? a) (cptr-type? b)) (type-eq? (cadr a) (cadr b)))
         (($and (slice-type? a) (slice-type? b)) (type-eq? (slice-elem a) (slice-elem b)))
@@ -539,6 +548,7 @@
       ($cond
         ((prim-type? t)      (sym->string (cadr t)))
         ((ct-type? t)        (sym->string (cadr t)))
+        ((prim-vau? t)       (string-append "<vau " (sym->string (prim-vau-name t)) ">"))
         ((expr-type? t)      (string-append "(Expr " (type->string (expr-inner t)) ")"))
         ((syn-tuple? t)      (string-append "(Tuple " (string-join " " (map type->string (syn-tuple-elems t))) ")"))
         ((syn-pair? t)       (string-append "(Pair " (type->string (syn-pair-car t)) " " (type->string (syn-pair-cdr t)) ")"))

@@ -7,6 +7,7 @@
      sig-val? sig-val-name sig-val-msigs sig-val-impls
      module-val? module-val-name module-val-ct module-val-val module-val-cnames
      ct-vau? ct-vau-params ct-vau-eparam ct-vau-body ct-vau-env ct-vau-sig ct-vau-with-sig
+     prim-vau? prim-vau-name
      fn-ref? fn-ref-sym fn-ref-type fn-ref-cname
      expr-type? expr-inner vau-type? vau-params vau-ret ct-val? ct-val-type ct-val-val
      syn-tuple? syn-tuple-elems syn-pair? syn-pair-car syn-pair-cdr
@@ -44,7 +45,7 @@
      make-ct-scope ct-scope-prefix ct-scope-ct ct-scope-tenv ct-scope-cnames ct-scope-pub
      closure-struct? check-reset!
      register-drop-type! register-type-def! assert-runtime-type! assert-independent!
-     ir-type default-runtime-type make-init-ct-env resolve-ct-path resolve-val-path))
+     ir-type default-runtime-type make-init-ct-env resolve-ct-path resolve-val-path prim-op-name))
   ($import sys/own
     (check-not-borrowed! own-bind! own-check-alive! own-move! own-pop-scope!
      wrap-drops own-abort-drops own-snapshot join-if-ownership
@@ -366,17 +367,17 @@
              ($let ((r (scan-expr (car xs))))
                ($if r r (scan-list (cdr xs))))))
       ($define! (scan-expr e)
-        ($if (not (pair? e))
+        ($if ($or (not (pair? e)) (prim-vau? e))
              false
-             ($let ((hd (car e)) (args (cdr e)))
+             ($let ((hd (car e)) (args (cdr e)) (op (prim-op-name ct-env (car e))))
                ($cond
                  ;; Expand prelude/untyped $vau like $when / $unless / $and / $or when scanning!
                  ((ct-vau-call? ct-env e)
-                  ($let ((op (resolve-ct-path ct-env hd)))
-                    ($if (ct-vau-sig op)
+                  ($let ((vop ($if (ct-vau? hd) hd (resolve-ct-path ct-env hd))))
+                    ($if (ct-vau-sig vop)
                          (scan-list args)
                          (scan-expr (ct-expand-one ct-env e)))))
-                 ((= hd '$let)
+                 ((= op '$let)
                   ($let* ((bs (car args))
                           (shadowed (ref false))
                           (r1 ($loop sb ((xs bs))
@@ -390,7 +391,7 @@
                                        ($when (= bnm nm) (ref-set! shadowed true))
                                        ($if hit hit (sb (cdr xs))))))))
                     ($if r1 r1 ($if (deref shadowed) false (scan-list (cdr args))))))
-                 ((= hd '$loop)
+                 ((= op '$loop)
                   ($let* ((bs (cadr args))
                           (shadowed (ref false))
                           (r1 ($loop sb ((xs bs))
@@ -450,7 +451,7 @@
                   ($let ((tail (car (reverse exprs))))
                     ($cond
                       ((= tail nm) expected)
-                      (($and (pair? tail) ($and (= (car tail) '$if) ($or (= (caddr tail) nm)
+                      (($and (pair? tail) ($and (= (prim-op-name ct-env (car tail)) '$if) ($or (= (caddr tail) nm)
                              ($and (pair? (cdr (cdr (cdr tail)))) (= (car (cdr (cdr (cdr tail)))) nm)))))
                        expected)
                       (true false)))
@@ -676,7 +677,7 @@
                                  (cons (check-expr tenv ct-env (car as) (car fs)) acc))))))
              (list 'enum-init et vname tag-idx p-irs))))
 
-        (($and (pair? expr) (= (car expr) '$if))
+        (($and (pair? expr) (= (prim-op-name ct-env (car expr)) '$if))
          ($let* ((args (cdr expr))
                  (c-ir (check-expr tenv ct-env (car args) '(prim bool)))
                  (before (own-snapshot))
@@ -692,33 +693,33 @@
                    (joined-irs (join-if-ownership before after-t after-e t-ir e-ir)))
              (list 'if expected c-ir (car joined-irs) (cadr joined-irs)))))
 
-        (($and (pair? expr) (= (car expr) '$begin))
+        (($and (pair? expr) (= (prim-op-name ct-env (car expr)) '$begin))
          (check-seq tenv ct-env (cdr expr) expected ()))
 
-        (($and (pair? expr) (= (car expr) '$unsafe))
+        (($and (pair? expr) (= (prim-op-name ct-env (car expr)) '$unsafe))
          ($let ((prev (deref st-unsafe-depth)))
            (ref-set! st-unsafe-depth (+ prev 1))
            ($let ((res (check-seq tenv ct-env (cdr expr) expected ())))
              (ref-set! st-unsafe-depth prev)
              res)))
 
-        (($and (pair? expr) (= (car expr) '$let))
+        (($and (pair? expr) (= (prim-op-name ct-env (car expr)) '$let))
          (check-let tenv ct-env (cadr expr) (cdr (cdr expr)) expected))
 
-        (($and (pair? expr) (= (car expr) '$match))
+        (($and (pair? expr) (= (prim-op-name ct-env (car expr)) '$match))
          (check-match tenv ct-env (cadr expr) (cdr (cdr expr)) expected))
 
-        (($and (pair? expr) (= (car expr) '$loop))
+        (($and (pair? expr) (= (prim-op-name ct-env (car expr)) '$loop))
          (check-loop tenv ct-env (cadr expr) (caddr expr) (cdr (cdr (cdr expr))) expected))
 
-        (($and (pair? expr) (= (car expr) '$handle))
+        (($and (pair? expr) (= (prim-op-name ct-env (car expr)) '$handle))
          (check-handle tenv ct-env (cadr expr) (cdr (cdr expr)) expected))
 
-        (($and (pair? expr) ($or (= (car expr) '$with-ref) (= (car expr) '$with-mut)))
-         (check-with-elem tenv ct-env (= (car expr) '$with-mut) (cadr expr) (cdr (cdr expr)) expected))
+        (($and (pair? expr) ($or (= (prim-op-name ct-env (car expr)) '$with-ref) (= (prim-op-name ct-env (car expr)) '$with-mut)))
+         (check-with-elem tenv ct-env (= (prim-op-name ct-env (car expr)) '$with-mut) (cadr expr) (cdr (cdr expr)) expected))
 
-        (($and (pair? expr) ($or (= (car expr) '$lambda) (= (car expr) '$move-lambda)))
-         (check-lambda-expr tenv ct-env (= (car expr) '$move-lambda) (cadr expr) (cdr (cdr expr)) expected))
+        (($and (pair? expr) ($or (= (prim-op-name ct-env (car expr)) '$lambda) (= (prim-op-name ct-env (car expr)) '$move-lambda)))
+         (check-lambda-expr tenv ct-env (= (prim-op-name ct-env (car expr)) '$move-lambda) (cadr expr) (cdr (cdr expr)) expected))
 
         (true
          ($let ((ir (infer-expr tenv ct-env expr)))
@@ -985,15 +986,23 @@
                                    ((bool? cvv)   (list 'lit-bool '(prim bool) cvv))
                                    ((string? cvv) (list 'lit-str '(prim str) cvv))
                                    (true (error! (string-append "PhaseError: unsupported comptime value '" (sym->string expr) "'"))))))
+                              (($and ctv (prim-vau? ctv))
+                               (error! (string-append "PhaseError: comptime operative '" (sym->string expr)
+                                                      "' cannot be used as a runtime value")))
                               (ctv
                                (error! (string-append "PhaseError: comptime type '" (sym->string expr)
                                                       "' cannot be used as a runtime value")))
                               (true
                                (error! (string-append "TypeError: unbound variable '" (sym->string expr) "'"))))))))))))
 
+        ((prim-vau? expr)
+         (error! (string-append "PhaseError: comptime operative '" (sym->string (prim-vau-name expr))
+                                "' cannot be used as a runtime value")))
+
         ((pair? expr)
          ($let ((hd (car expr))
-                (args (cdr expr)))
+                (args (cdr expr))
+                (op (prim-op-name ct-env (car expr))))
            ($cond
              ;; First-class hygienic function reference embedded in AST: ((fn-ref sym ft cname) args...)
              ((fn-ref? hd)
@@ -1280,16 +1289,16 @@
                 (list 'set! '(prim void) lhs-ir rhs-ir)))
 
              ;; Control flow & algebraic effects
-             ((= hd '$begin)    (infer-seq tenv ct-env args ()))
-             ((= hd '$let)      (check-let tenv ct-env (car args) (cdr args) false))
-             ((= hd '$match)    (check-match tenv ct-env (car args) (cdr args) false))
-             ((= hd '$loop)     (check-loop tenv ct-env (car args) (cadr args) (cdr (cdr args)) false))
-             ((= hd '$with-ref) (check-with-elem tenv ct-env false (car args) (cdr args) false))
-             ((= hd '$with-mut) (check-with-elem tenv ct-env true  (car args) (cdr args) false))
-             ((= hd '$perform!) (check-perform tenv ct-env (car args) (cdr args)))
-             ((= hd '$handle)   (check-handle tenv ct-env (car args) (cdr args) false))
+             ((= op '$begin)    (infer-seq tenv ct-env args ()))
+             ((= op '$let)      (check-let tenv ct-env (car args) (cdr args) false))
+             ((= op '$match)    (check-match tenv ct-env (car args) (cdr args) false))
+             ((= op '$loop)     (check-loop tenv ct-env (car args) (cadr args) (cdr (cdr args)) false))
+             ((= op '$with-ref) (check-with-elem tenv ct-env false (car args) (cdr args) false))
+             ((= op '$with-mut) (check-with-elem tenv ct-env true  (car args) (cdr args) false))
+             ((= op '$perform!) (check-perform tenv ct-env (car args) (cdr args)))
+             ((= op '$handle)   (check-handle tenv ct-env (car args) (cdr args) false))
 
-             ((= hd '$if)
+             ((= op '$if)
               ($let* ((c-ir (check-expr tenv ct-env (car args) '(prim bool)))
                       (before (own-snapshot))
                       (t-ir (infer-expr tenv ct-env (cadr args)))
@@ -1345,7 +1354,7 @@
                 (list 'cast target-t (coerce-ir val-ir src-t))))
 
              ;; ($unsafe body...) — enables raw pointer deref/write/arithmetic, memcpy!, and slice-from-raw
-             ((= hd '$unsafe)
+             ((= op '$unsafe)
               ($let ((prev (deref st-unsafe-depth)))
                 (ref-set! st-unsafe-depth (+ prev 1))
                 ($let ((res (infer-seq tenv ct-env args ())))
@@ -1615,8 +1624,8 @@
                   (list 'enum-init et hd tag-idx p-irs))))
 
              ;; Closures: ($lambda ((x T) ...) body...) & ($move-lambda ((x T) ...) body...)
-             (($or (= hd '$lambda) (= hd '$move-lambda))
-              (check-lambda-expr tenv ct-env (= hd '$move-lambda) (car args) (cdr args) false))
+             (($or (= op '$lambda) (= op '$move-lambda))
+              (check-lambda-expr tenv ct-env (= op '$move-lambda) (car args) (cdr args) false))
 
              ;; Internal closure capture deref: ($clos-deref (. _clos_self v))
              ((= hd '$clos-deref)
