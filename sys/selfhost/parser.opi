@@ -1,0 +1,415 @@
+;; sys/selfhost/parser.opi - Self-Hosted Zero-GC O(n) .op/.opi/{..} Span Parser
+;; Scans raw UTF-8 byte buffers directly (zero per-char linked-list allocation!),
+;; validates raw .opi ()/{} balance, preserves 1:1 line/col numbers with Python-style
+;; multi-line ()/{} continuation, and attaches exact Copy Span to every SExpr node.
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+  $def! Str ($load "sys/std/string.opi")
+  $def! Vec ($load "sys/std/vec.opi")
+  $def! Map ($load "sys/std/hashmap.opi")
+  $def! Ast ($load "sys/selfhost/ast.opi")
+
+  $pub
+    $def! SyntaxError
+      $struct
+        $: span Ast/Span
+        $: msg  str
+
+    ;; Tier-1 zero-overhead aborting effect for parse/syntax errors
+    $def! SyntaxErr
+      $sig
+        $: fail (fn (SyntaxError) never)
+
+    $def! DelimEntry
+      $struct
+        $: kind i32   ;; 1 = '(', 2 = '{'
+        $: line usize
+        $: col  usize
+
+    $def! Reader
+      $struct
+        $: fid        usize
+        $: src        Str/String
+        $: pos        usize
+        $: line       usize
+        $: col        usize
+        $: synth-open {Map/HashMap usize usize}
+
+    $: is-ws? (fn (i32) bool)
+    $def! (is-ws? c)
+      $or (= c 32) ($or (= c 10) ($or (= c 13) (= c 9)))
+
+    $: is-delim? (fn (i32) bool)
+    $def! (is-delim? c)
+      $or (< c 0) ($or (is-ws? c) ($or (= c 40) ($or (= c 41) ($or (= c 123) ($or (= c 125) ($or (= c 34) ($or (= c 59) (= c 39))))))))
+
+    $: byte-at-raw (fn ((Ptr u8) usize usize) i32)
+    $def! (byte-at-raw ptr len pos)
+      $if (< pos len)
+        cast ($unsafe (ptr-read (ptr-add ptr pos))) i32
+        $begin -1
+
+    ;; ============================================================
+    ;; 1. Raw .opi Delimiter Balance Validator (Exact Line & Col!)
+    ;; ============================================================
+    $eff (Alloc SyntaxErr)
+      $: check-opi-delims! (fn (usize (Ptr u8) usize) void)
+      $def! (check-opi-delims! fid ptr len)
+        $let ((mut pstack ({Vec/new DelimEntry}))
+              (mut line (cast 1 usize))
+              (mut col (cast 1 usize))
+              (mut in-str false)
+              (mut esc false)
+              (mut in-cmt false))
+          $loop go ((i (cast 0 usize)))
+            $when (< i len)
+              $let ((c (byte-at-raw ptr len i)))
+                $cond
+                  (= c 10) ($begin (set! line (+ line (cast 1 usize))) (set! col (cast 1 usize)) (set! esc false) (set! in-cmt false) (go (+ i (cast 1 usize))))
+                  (= c 13) (go (+ i (cast 1 usize)))
+                  in-cmt ($begin (set! col (+ col (cast 1 usize))) (go (+ i (cast 1 usize))))
+                  in-str ($begin ($cond (esc (set! esc false)) ((= c 92) (set! esc true)) ((= c 34) (set! in-str false)) (true ($begin))) (set! col (+ col (cast 1 usize))) (go (+ i (cast 1 usize))))
+                  ($and (= c 35) (< (+ i (cast 1 usize)) len)) ($let ((n1 (byte-at-raw ptr len (+ i (cast 1 usize))))) ($if ($and (= n1 92) (< (+ i (cast 2 usize)) len)) ($begin (set! col (+ col (cast 3 usize))) (go (+ i (cast 3 usize)))) ($begin (set! col (+ col (cast 2 usize))) (go (+ i (cast 2 usize))))))
+                  (= c 34) ($begin (set! in-str true) (set! col (+ col (cast 1 usize))) (go (+ i (cast 1 usize))))
+                  (= c 59) ($begin (set! in-cmt true) (set! col (+ col (cast 1 usize))) (go (+ i (cast 1 usize))))
+                  (= c 40) ($begin (Vec/push! (mut pstack) (DelimEntry 1 line col)) (set! col (+ col (cast 1 usize))) (go (+ i (cast 1 usize))))
+                  (= c 123) ($begin (Vec/push! (mut pstack) (DelimEntry 2 line col)) (set! col (+ col (cast 1 usize))) (go (+ i (cast 1 usize))))
+                  (= c 41) ($begin ($when (= (Vec/len (ref pstack)) (cast 0 usize)) (SyntaxErr/fail (SyntaxError (Ast/make-span fid line col line (+ col (cast 1 usize))) "SyntaxError: unexpected ')'"))) ($let ((top (Vec/pop! (mut pstack)))) ($when (= (. top kind) 2) (SyntaxErr/fail (SyntaxError (Ast/make-span fid line col line (+ col (cast 1 usize))) "SyntaxError: mismatched ')' (expected '}')")))) (set! col (+ col (cast 1 usize))) (go (+ i (cast 1 usize))))
+                  (= c 125) ($begin ($when (= (Vec/len (ref pstack)) (cast 0 usize)) (SyntaxErr/fail (SyntaxError (Ast/make-span fid line col line (+ col (cast 1 usize))) "SyntaxError: unexpected '}'"))) ($let ((top (Vec/pop! (mut pstack)))) ($when (= (. top kind) 1) (SyntaxErr/fail (SyntaxError (Ast/make-span fid line col line (+ col (cast 1 usize))) "SyntaxError: mismatched '}' (expected ')')")))) (set! col (+ col (cast 1 usize))) (go (+ i (cast 1 usize))))
+                  true ($begin (set! col (+ col (cast 1 usize))) (go (+ i (cast 1 usize))))
+          $when (> (Vec/len (ref pstack)) (cast 0 usize))
+            $let ((top (Vec/pop! (mut pstack))))
+              $if (= (. top kind) 1)
+                SyntaxErr/fail (SyntaxError (Ast/make-span fid (. top line) (. top col) (. top line) (+ (. top col) (cast 1 usize))) "SyntaxError: unclosed '(' (expected ')')")
+                SyntaxErr/fail (SyntaxError (Ast/make-span fid (. top line) (. top col) (. top line) (+ (. top col) (cast 1 usize))) "SyntaxError: unclosed '{' (expected '}')")
+
+    ;; ============================================================
+    ;; 2. Line-Preserving, Paren-Depth-Aware .opi Preprocessor
+    ;; ============================================================
+    $eff (Alloc)
+      ;; Strip comment from a single raw line slice [start, end), tracking in-str across lines
+      $: scan-line-no-cmt! (fn ((Mut Str/String) (Ptr u8) usize usize bool) bool)
+      $def! (scan-line-no-cmt! dst ptr start end in-str0)
+        $let ((mut s in-str0)
+              (mut esc false))
+          $loop go ((i start))
+            $when (< i end)
+              $let ((c (byte-at-raw ptr end i)))
+                $if s
+                  $begin
+                    Str/push-byte! dst (cast c u8)
+                    $cond
+                      esc (set! esc false)
+                      (= c 92) (set! esc true)
+                      (= c 34) (set! s false)
+                      true ($begin)
+                    go (+ i (cast 1 usize))
+                  $cond
+                    ($and (= c 35) (< (+ i (cast 1 usize)) end)) ($let ((n1 (byte-at-raw ptr end (+ i (cast 1 usize))))) ($if ($and (= n1 92) (< (+ i (cast 2 usize)) end)) ($begin (Str/push-byte! dst (cast c u8)) (Str/push-byte! dst (cast n1 u8)) (Str/push-byte! dst (cast (byte-at-raw ptr end (+ i (cast 2 usize))) u8)) (go (+ i (cast 3 usize)))) ($begin (Str/push-byte! dst (cast c u8)) (Str/push-byte! dst (cast n1 u8)) (go (+ i (cast 2 usize))))))
+                    (= c 34) ($begin (set! s true) (Str/push-byte! dst (cast 34 u8)) (go (+ i (cast 1 usize))))
+                    (= c 59) ($begin)
+                    true ($begin (Str/push-byte! dst (cast c u8)) (go (+ i (cast 1 usize))))
+          $begin s
+
+      $: paren-delta-str (fn ((Ref Str/String) usize usize bool) i64)
+      $def! (paren-delta-str s start end in-str0)
+        $let ((mut st in-str0)
+              (mut esc false)
+              (mut d (cast 0 i64)))
+          $loop go ((i start))
+            $when (< i end)
+              $let ((c (cast (Str/byte-at s i) i32)))
+                $if st
+                  $begin
+                    $cond
+                      esc (set! esc false)
+                      (= c 92) (set! esc true)
+                      (= c 34) (set! st false)
+                      true ($begin)
+                    go (+ i (cast 1 usize))
+                  $cond
+                    ($and (= c 35) (< (+ i (cast 1 usize)) end)) ($let ((n1 (cast (Str/byte-at s (+ i (cast 1 usize))) i32))) ($if ($and (= n1 92) (< (+ i (cast 2 usize)) end)) (go (+ i (cast 3 usize))) (go (+ i (cast 2 usize)))))
+                    (= c 34) ($begin (set! st true) (go (+ i (cast 1 usize))))
+                    ($or (= c 40) (= c 123)) ($begin (set! d (+ d 1)) (go (+ i (cast 1 usize))))
+                    ($or (= c 41) (= c 125)) ($begin (set! d (- d 1)) (go (+ i (cast 1 usize))))
+                    true (go (+ i (cast 1 usize)))
+          $begin d
+
+      $: push-n-bytes! (fn ((Mut Str/String) usize u8) void)
+      $def! (push-n-bytes! out n ch)
+        $loop go ((i (cast 0 usize)))
+          $when (< i n)
+            Str/push-byte! out ch
+            go (+ i (cast 1 usize))
+
+    $eff (Alloc SyntaxErr)
+      $: preprocess-indent! (fn (usize (Ref Str/String)) Reader)
+      $def! (preprocess-indent! fid raw)
+        $let* ((ptr (cast (. raw data) (Ptr u8)))
+               (rlen (Str/len raw)))
+          $when (> rlen (cast 0 usize))
+            check-opi-delims! fid ptr rlen
+          $let ((mut out (Str/new))
+                (mut synth-open ({Map/new usize usize}))
+                (mut ind-stack ({Vec/new usize}))
+                (mut has-out false)
+                (mut in-str false)
+                (mut cont false)
+                (mut pdepth (cast 0 i64))
+                (mut blanks (cast 0 usize))
+                (mut lineno (cast 1 usize)))
+            Str/reserve! (mut out) (+ rlen (cast 256 usize))
+            $loop line-go ((pos (cast 0 usize)))
+              $when (<= pos rlen)
+                ;; Find end of current raw line (stopping at \n or EOF)
+                $let ((line-end ($loop fe ((j pos)) ($if ($and (< j rlen) (!= (byte-at-raw ptr rlen j) 10)) (fe (+ j (cast 1 usize))) j))))
+                  ;; Strip trailing \r
+                  $let ((eff-end ($if ($and (> line-end pos) (= (byte-at-raw ptr rlen (- line-end (cast 1 usize))) 13)) (- line-end (cast 1 usize)) line-end)))
+                    $if ($and in-str has-out)
+                      $let ((mut seg (Str/new)))
+                        $let ((in-after (scan-line-no-cmt! (mut seg) ptr pos eff-end true)))
+                          Str/push-byte! (mut out) (cast 10 u8)
+                          Str/push-str! (mut out) (Str/as-cstr (ref seg))
+                          set! pdepth (+ pdepth (paren-delta-str (ref seg) (cast 0 usize) (Str/len (ref seg)) true))
+                          set! in-str in-after
+                          set! cont false
+                      $let ((mut nc (Str/new)))
+                        $let* ((in-after (scan-line-no-cmt! (mut nc) ptr pos eff-end false))
+                               (nclen (Str/len (ref nc)))
+                               ;; Count leading spaces
+                               (ind ($loop cs ((k (cast 0 usize))) ($if ($and (< k nclen) (= (Str/byte-at (ref nc) k) (cast 32 u8))) (cs (+ k (cast 1 usize))) k)))
+                               ;; Trim trailing whitespace
+                               (trim-end ($loop te ((k nclen)) ($if ($and (> k ind) (is-ws? (cast (Str/byte-at (ref nc) (- k (cast 1 usize))) i32))) (te (- k (cast 1 usize))) k))))
+                          $if (<= trim-end ind)
+                            $begin
+                              set! in-str false
+                              set! blanks (+ blanks (cast 1 usize))
+                            $if (> pdepth 0)
+                              $begin
+                                ;; Python-style continuation inside explicit (...) / {...}: preserve exact lines & cols!
+                                $when has-out
+                                  push-n-bytes! (mut out) (+ blanks (cast 1 usize)) (cast 10 u8)
+                                Str/push-str! (mut out) (Str/as-cstr (ref nc))
+                                set! pdepth (+ pdepth (paren-delta-str (ref nc) (cast 0 usize) nclen false))
+                                set! in-str in-after
+                                set! cont false
+                                set! has-out true
+                                set! blanks (cast 0 usize)
+                              $let* ((has-cont ($and (not in-after) ($and (> trim-end ind) ($and (= (Str/byte-at (ref nc) (- trim-end (cast 1 usize))) (cast 92 u8)) ($or (= (- trim-end ind) (cast 1 usize)) ($or (= (Str/byte-at (ref nc) (- trim-end (cast 2 usize))) (cast 32 u8)) (= (Str/byte-at (ref nc) (- trim-end (cast 2 usize))) (cast 9 u8))))))))
+                                     (body-end ($if has-cont ($loop tb ((k (- trim-end (cast 1 usize)))) ($if ($and (> k ind) (is-ws? (cast (Str/byte-at (ref nc) (- k (cast 1 usize))) i32))) (tb (- k (cast 1 usize))) k)) trim-end)))
+                                $cond
+                                  ($and cont has-out) ($begin ($when (> body-end ind) (Str/push-byte! (mut out) (cast 32 u8)) ($unsafe (Str/push-slice! (mut out) (slice-from-raw (ptr-add (. nc data) ind) (- body-end ind)))) (set! pdepth (+ pdepth (paren-delta-str (ref nc) ind body-end false)))) (set! in-str in-after) (set! cont has-cont) (set! blanks (+ blanks (cast 1 usize))))
+                                  (<= body-end ind) ($begin (set! in-str in-after) (set! cont has-cont) (set! blanks (+ blanks (cast 1 usize))))
+                                  true ($begin ($let ((mut n-close (cast 0 usize))) ($loop pop-go () ($when (> (Vec/len (ref ind-stack)) (cast 0 usize)) ($let ((top (Vec/get (ref ind-stack) (- (Vec/len (ref ind-stack)) (cast 1 usize))))) ($when (>= top ind) (Vec/pop! (mut ind-stack)) (set! n-close (+ n-close (cast 1 usize))) (pop-go))))) ($when has-out (push-n-bytes! (mut out) n-close (cast 41 u8)) (push-n-bytes! (mut out) (+ blanks (cast 1 usize)) (cast 10 u8))) ($unless has-out (push-n-bytes! (mut out) blanks (cast 10 u8)))) (push-n-bytes! (mut out) ind (cast 32 u8)) (Str/push-byte! (mut out) (cast 40 u8)) ($unsafe (Str/push-slice! (mut out) (slice-from-raw (ptr-add (. nc data) ind) (- body-end ind)))) (Map/insert! (mut synth-open) lineno (+ ind (cast 1 usize))) (Vec/push! (mut ind-stack) ind) (set! pdepth (paren-delta-str (ref nc) ind body-end false)) (set! in-str in-after) (set! cont has-cont) (set! has-out true) (set! blanks (cast 0 usize)))
+                  set! lineno (+ lineno (cast 1 usize))
+                  $when (< line-end rlen)
+                    line-go (+ line-end (cast 1 usize))
+            $when ($and has-out (> (Vec/len (ref ind-stack)) (cast 0 usize)))
+              push-n-bytes! (mut out) (Vec/len (ref ind-stack)) (cast 41 u8)
+            push-n-bytes! (mut out) blanks (cast 10 u8)
+            Reader fid out (cast 0 usize) (cast 1 usize) (cast 1 usize) synth-open
+
+    ;; ============================================================
+    ;; 3. O(n) Span-Tracking S-Expr + {..} + 'x + #x Parser
+    ;; ============================================================
+    $: r-peek (fn ((Ref Reader)) i32)
+    $def! (r-peek r)
+      $if (< (. r pos) (Str/len (ref (. r src))))
+        cast (Str/byte-at (ref (. r src)) (. r pos)) i32
+        $begin -1
+
+    $: r-orig-col (fn ((Ref Reader) usize usize) usize)
+    $def! (r-orig-col r line col)
+      $let ((sc (Map/get-or (ref (. r synth-open)) (ref line) (cast 0 usize))))
+        $if ($and (> sc (cast 0 usize)) (> col sc)) (- col (cast 1 usize)) col
+
+    $: r-advance! (fn ((Mut Reader)) i32)
+    $def! (r-advance! r)
+      $let ((c (r-peek (ref r))))
+        $when (>= c 0)
+          set! (. r pos) (+ (. r pos) (cast 1 usize))
+          $if (= c 10)
+            $begin
+              set! (. r line) (+ (. r line) (cast 1 usize))
+              set! (. r col) (cast 1 usize)
+            set! (. r col) (+ (. r col) (cast 1 usize))
+        $begin c
+
+    $: r-skip-ws! (fn ((Mut Reader)) void)
+    $def! (r-skip-ws! r)
+      $loop go ()
+        $let ((c (r-peek (ref r))))
+          $cond
+            (is-ws? c) ($begin (r-advance! r) (go))
+            (= c 59) ($begin ($loop sc () ($let ((k (r-peek (ref r)))) ($when ($and (>= k 0) (!= k 10)) (r-advance! r) (sc)))) (go))
+            true ($begin)
+
+    ;; Try parsing strict decimal integer (no suffix) -> returns true/false via out-val?
+    ;; Simple pure predicate + parser for plain integers & floats (suffixed literals stay ESym!)
+    $: is-plain-int? (fn ((Ref Str/String)) bool)
+    $def! (is-plain-int? s)
+      $let ((n (Str/len s)))
+        $if (= n (cast 0 usize))
+          $begin false
+          $let* ((b0 (cast (Str/byte-at s (cast 0 usize)) i32))
+                 (start ($if ($or (= b0 45) (= b0 43)) (cast 1 usize) (cast 0 usize))))
+            $if (>= start n)
+              $begin false
+              $loop go ((i start))
+                $if (< i n)
+                  $let ((c (cast (Str/byte-at s i) i32)))
+                    $if ($and (>= c 48) (<= c 57)) (go (+ i (cast 1 usize))) false
+                  $begin true
+
+    $: parse-plain-int (fn ((Ref Str/String)) i64)
+    $def! (parse-plain-int s)
+      $let* ((n (Str/len s))
+             (b0 (cast (Str/byte-at s (cast 0 usize)) i32))
+             (neg (= b0 45))
+             (start ($if ($or (= b0 45) (= b0 43)) (cast 1 usize) (cast 0 usize)))
+             (acc ($loop go ((i start) (v (cast 0 i64)))
+                    ($if (< i n)
+                         (go (+ i (cast 1 usize)) (+ (* v 10) (cast (- (cast (Str/byte-at s i) i32) 48) i64)))
+                         v))))
+        $if neg (- 0 acc) acc
+
+    $: is-plain-float? (fn ((Ref Str/String)) bool)
+    $def! (is-plain-float? s)
+      $let ((n (Str/len s)))
+        $if (= n (cast 0 usize))
+          $begin false
+          $let* ((b0 (cast (Str/byte-at s (cast 0 usize)) i32))
+                 (start ($if ($or (= b0 45) (= b0 43)) (cast 1 usize) (cast 0 usize))))
+            $if (>= start n)
+              $begin false
+              $let ((mut saw-dot false)
+                    (mut saw-dig false)
+                    (mut ok true))
+                $loop go ((i start))
+                  $when ($and (< i n) ok)
+                    $let ((c (cast (Str/byte-at s i) i32)))
+                      $cond
+                        ($and (>= c 48) (<= c 57)) ($begin (set! saw-dig true) (go (+ i (cast 1 usize))))
+                        ($and (= c 46) (not saw-dot)) ($begin (set! saw-dot true) (go (+ i (cast 1 usize))))
+                        true (set! ok false)
+                $and ok ($and saw-dot saw-dig)
+
+    $: parse-plain-float (fn ((Ref Str/String)) f64)
+    $def! (parse-plain-float s)
+      $let* ((n (Str/len s))
+             (b0 (cast (Str/byte-at s (cast 0 usize)) i32))
+             (neg (= b0 45))
+             (start ($if ($or (= b0 45) (= b0 43)) (cast 1 usize) (cast 0 usize)))
+             (mut val 0.0)
+             (mut in-frac false)
+             (mut scale 0.1))
+        $loop go ((i start))
+          $when (< i n)
+            $let ((c (cast (Str/byte-at s i) i32)))
+              $if (= c 46)
+                set! in-frac true
+                $if in-frac
+                  $begin
+                    set! val (+ val (* (cast (- c 48) f64) scale))
+                    set! scale (* scale 0.1)
+                  set! val (+ (* val 10.0) (cast (- c 48) f64))
+            go (+ i (cast 1 usize))
+        $if neg (- 0.0 val) val
+
+    $eff (Alloc SyntaxErr)
+      $: fail-at! (fn ((Ref Reader) usize usize str) never)
+      $def! (fail-at! r l c msg)
+        $let ((oc (r-orig-col r l c)))
+          SyntaxErr/fail (SyntaxError (Ast/make-span (. r fid) l oc l (+ oc (cast 1 usize))) msg)
+
+      $: read-string! (fn ((Mut Reader)) Ast/SExpr)
+      $def! (read-string! r)
+        $let ((sl (. r line))
+              (sc (. r col)))
+          r-advance! r
+          $let ((mut out (Str/new)))
+            $loop go ()
+              $let ((c (r-peek (ref r))))
+                $when (< c 0)
+                  fail-at! (ref r) sl sc "SyntaxError: unterminated string literal"
+                r-advance! r
+                $cond
+                  (= c 34) ($begin)
+                  (= c 92) ($let ((e (r-peek (ref r)))) ($when (< e 0) (fail-at! (ref r) sl sc "SyntaxError: unterminated escape in string")) (r-advance! r) ($cond ((= e 110) (Str/push-byte! (mut out) (cast 10 u8))) ((= e 116) (Str/push-byte! (mut out) (cast 9 u8))) ((= e 114) (Str/push-byte! (mut out) (cast 13 u8))) ((= e 34) (Str/push-byte! (mut out) (cast 34 u8))) ((= e 92) (Str/push-byte! (mut out) (cast 92 u8))) (true (Str/push-byte! (mut out) (cast e u8)))) (go))
+                  true ($begin (Str/push-byte! (mut out) (cast c u8)) (go))
+            $let ((oc (r-orig-col (ref r) sl sc))
+                  (ec (r-orig-col (ref r) (. r line) (. r col))))
+              Ast/mk-str out (Ast/make-span (. r fid) sl oc (. r line) ec)
+
+      $: read-char! (fn ((Mut Reader)) Ast/SExpr)
+      $def! (read-char! r)
+        $let ((sl (. r line))
+              (sc (. r col)))
+          r-advance! r
+          $let ((c (r-peek (ref r))))
+            $when (< c 0)
+              fail-at! (ref r) sl sc "SyntaxError: unexpected EOF after '#'"
+            r-advance! r
+            $let ((ch ($if (= c 92)
+                           ($let ((e (r-peek (ref r))))
+                             ($when (< e 0) (fail-at! (ref r) sl sc "SyntaxError: unexpected EOF in char escape"))
+                             (r-advance! r)
+                             ($cond ((= e 110) 10) ((= e 116) 9) ((= e 114) 13) ((= e 119) 32) ((= e 92) 92) (true e)))
+                           c)))
+              $let ((oc (r-orig-col (ref r) sl sc))
+                    (ec (r-orig-col (ref r) (. r line) (. r col))))
+                Ast/mk-int (cast ch i64) (Ast/make-span (. r fid) sl oc (. r line) ec)
+
+      $: read-list! (fn ((Mut Reader) i32 bool) Ast/SExpr)
+      $def! (read-list! r close-ch is-brace?)
+        $let ((sl (. r line))
+              (sc (. r col)))
+          r-advance! r
+          $let ((mut items ({Vec/new Ast/SExpr})))
+            $when is-brace?
+              $let ((oc0 (r-orig-col (ref r) sl sc)))
+                Vec/push! (mut items) (Ast/mk-sym (Str/from-str "$inst") (Ast/make-span (. r fid) sl oc0 sl (+ oc0 (cast 1 usize))))
+            $loop go ()
+              r-skip-ws! r
+              $let ((c (r-peek (ref r))))
+                $cond
+                  (< c 0) ($if is-brace? (fail-at! (ref r) sl sc "SyntaxError: unclosed '{' (expected '}')") (fail-at! (ref r) sl sc "SyntaxError: unclosed '(' (expected ')')"))
+                  (= c close-ch) ($begin (r-advance! r) ($begin))
+                  true ($begin (Vec/push! (mut items) (read-expr! r)) (go))
+            $let ((oc (r-orig-col (ref r) sl sc))
+                  (ec (r-orig-col (ref r) (. r line) (. r col))))
+              Ast/mk-list items (Ast/make-span (. r fid) sl oc (. r line) ec)
+
+      $: read-expr! (fn ((Mut Reader)) Ast/SExpr)
+      $def! (read-expr! r)
+        r-skip-ws! r
+        $let ((sl (. r line))
+              (sc (. r col))
+              (c (r-peek (ref r))))
+          $cond
+            (< c 0) (fail-at! (ref r) sl sc "SyntaxError: unexpected end of file")
+            (= c 41) (fail-at! (ref r) sl sc "SyntaxError: unexpected ')'")
+            (= c 125) (fail-at! (ref r) sl sc "SyntaxError: unexpected '}'")
+            (= c 40) (read-list! r 41 false)
+            (= c 123) (read-list! r 125 true)
+            (= c 34) (read-string! r)
+            (= c 35) (read-char! r)
+            (= c 39) ($begin (r-advance! r) ($let ((inner (read-expr! r)) (mut qlist ({Vec/with-cap Ast/SExpr} (cast 2 usize))) (oc (r-orig-col (ref r) sl sc)) (ec (r-orig-col (ref r) (. r line) (. r col)))) (Vec/push! (mut qlist) (Ast/mk-sym (Str/from-str "quote") (Ast/make-span (. r fid) sl oc sl (+ oc (cast 1 usize))))) (Vec/push! (mut qlist) inner) (Ast/mk-list qlist (Ast/make-span (. r fid) sl oc (. r line) ec))))
+            true ($let ((mut tok (Str/new))) ($loop tgo () ($let ((k (r-peek (ref r)))) ($when (not (is-delim? k)) (Str/push-byte! (mut tok) (cast k u8)) (r-advance! r) (tgo)))) ($let* ((oc (r-orig-col (ref r) sl sc)) (ec (r-orig-col (ref r) (. r line) (. r col))) (sp (Ast/make-span (. r fid) sl oc (. r line) ec))) ($cond ((Str/eq-str? (ref tok) "true") (Ast/mk-bool true sp)) ((Str/eq-str? (ref tok) "false") (Ast/mk-bool false sp)) ((is-plain-int? (ref tok)) (Ast/mk-int (parse-plain-int (ref tok)) sp)) ((is-plain-float? (ref tok)) (Ast/mk-flt (parse-plain-float (ref tok)) sp)) (true (Ast/mk-sym tok sp)))))
+
+      ;; Parse a source string (auto-detecting .opi indent mode by path suffix or `;!indent` header)
+      $: parse-source (fn (usize str (Ref Str/String)) {Vec/Vec Ast/SExpr})
+      $def! (parse-source fid path raw)
+        $let* ((pstr (Str/from-str path))
+               (is-indent? ($or (Str/ends-with? (ref pstr) ".opi") (Str/starts-with? raw ";!indent")))
+               (mut r ($if is-indent?
+                           (preprocess-indent! fid raw)
+                           (Reader fid (Str/clone raw) (cast 0 usize) (cast 1 usize) (cast 1 usize) ({Map/new usize usize}))))
+               (mut forms ({Vec/new Ast/SExpr})))
+          $loop go ()
+            r-skip-ws! (mut r)
+            $when (>= (r-peek (ref r)) 0)
+              Vec/push! (mut forms) (read-expr! (mut r))
+              go
+          $begin forms

@@ -1,0 +1,113 @@
+;; sys/selfhost/diag.opi - Self-Hosted SourceMap & Rust/Clang-Style Diagnostic Engine
+;; Indexes line-start byte offsets in O(n) with zero per-line String allocations,
+;; and formats exact file:line:col + source snippet + caret underline ^^^^^ + notes.
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+  $def! Str ($load "sys/std/string.opi")
+  $def! Vec ($load "sys/std/vec.opi")
+  $def! Ast ($load "sys/selfhost/ast.opi")
+
+  $pub
+    $def! SourceFile
+      $struct
+        $: path        Str/String
+        $: content     Str/String
+        $: line-starts {Vec/Vec usize}
+
+    $def! SourceMap
+      $struct
+        $: files {Vec/Vec SourceFile}
+
+    $: new-source-map (fn () SourceMap)
+    $def! (new-source-map)
+      SourceMap ({Vec/new SourceFile})
+
+    $eff (Alloc)
+      ;; Register a file and pre-index all 1-indexed line start offsets in a single O(n) pass
+      $: add-file! (fn ((Mut SourceMap) str Str/String) usize)
+      $def! (add-file! sm path content)
+        $let* ((fid (Vec/len (ref (. sm files))))
+               (n (Str/len (ref content)))
+               (mut starts ({Vec/with-cap usize} (cast 64 usize))))
+          Vec/push! (mut starts) (cast 0 usize)
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $when (= (Str/byte-at (ref content) i) (cast 10 u8))
+                Vec/push! (mut starts) (+ i (cast 1 usize))
+              go (+ i (cast 1 usize))
+          Vec/push! (mut (. sm files)) (SourceFile (Str/from-str path) content starts)
+          $begin fid
+
+      $: push-repeat! (fn ((Mut Str/String) usize u8) void)
+      $def! (push-repeat! out n ch)
+        $loop go ((i (cast 0 usize)))
+          $when (< i n)
+            Str/push-byte! out ch
+            go (+ i (cast 1 usize))
+
+      ;; Append 1-indexed source line (stripped of \r/\n) into out, returning its byte length
+      $: push-source-line! (fn ((Mut Str/String) (Ref SourceFile) usize) usize)
+      $def! (push-source-line! out sf line1)
+        $let ((nlines (Vec/len (ref (. sf line-starts)))))
+          $if ($or (= line1 (cast 0 usize)) (> line1 nlines))
+            cast 0 usize
+            $let* ((idx (- line1 (cast 1 usize)))
+                   (start (Vec/get (ref (. sf line-starts)) idx))
+                   (total (Str/len (ref (. sf content))))
+                   (raw-end ($if (< (+ idx (cast 1 usize)) nlines)
+                                 (- (Vec/get (ref (. sf line-starts)) (+ idx (cast 1 usize))) (cast 1 usize))
+                                 total))
+                   (end ($if ($and (> raw-end start) (= (Str/byte-at (ref (. sf content)) (- raw-end (cast 1 usize))) (cast 13 u8)))
+                             (- raw-end (cast 1 usize))
+                             raw-end))
+                   (slen (- end start)))
+              $when (> slen (cast 0 usize))
+                $unsafe
+                  Str/push-slice! out (slice-from-raw (ptr-add (. (. sf content) data) start) slen)
+              $begin slen
+
+      $: format-snippet! (fn ((Mut Str/String) (Ref SourceFile) Ast/Span (Ref Str/String) usize) void)
+      $def! (format-snippet! out sf sp lnum pad-n)
+        Str/push-str! out (Str/as-cstr (ref (. sf path)))
+        Str/push-byte! out (cast 58 u8)
+        Str/push-str! out (Str/as-cstr lnum)
+        Str/push-byte! out (cast 58 u8)
+        Str/push-usize! out (. sp col)
+        Str/push-byte! out (cast 10 u8)
+        push-repeat! out pad-n (cast 32 u8)
+        Str/push-str! out " |\n"
+        Str/push-str! out (Str/as-cstr lnum)
+        Str/push-str! out " | "
+        $let* ((slen (push-source-line! out sf (. sp line)))
+               (c-col ($if (> (. sp col) (cast 0 usize)) (. sp col) (cast 1 usize)))
+               (raw-end ($if (= (. sp end-line) (. sp line)) (. sp end-col) (+ slen (cast 1 usize))))
+               (clamped-end ($if (<= raw-end (+ slen (cast 1 usize))) raw-end (+ slen (cast 1 usize))))
+               (c-len ($if (> clamped-end c-col) (- clamped-end c-col) (cast 1 usize))))
+          Str/push-byte! out (cast 10 u8)
+          push-repeat! out pad-n (cast 32 u8)
+          Str/push-str! out " | "
+          push-repeat! out (- c-col (cast 1 usize)) (cast 32 u8)
+          push-repeat! out c-len (cast 94 u8)
+
+      ;; Format a Rust/Clang-style diagnostic with exact file:line:col, source snippet, and ^^^^^ carets!
+      $: format-error (fn ((Ref SourceMap) Ast/Span str str) Str/String)
+      $def! (format-error sm sp msg note)
+        $let ((mut out (Str/from-str "error: ")))
+          Str/push-str! (mut out) msg
+          $let ((nfiles (Vec/len (ref (. sm files)))))
+            $when ($and (< (. sp file-id) nfiles) (> (. sp line) (cast 0 usize)))
+              $let ((mut lnum (Str/new)))
+                Str/push-usize! (mut lnum) (. sp line)
+                $let ((pad-n (Str/len (ref lnum))))
+                  Str/push-byte! (mut out) (cast 10 u8)
+                  push-repeat! (mut out) pad-n (cast 32 u8)
+                  Str/push-str! (mut out) " --> "
+                  $unsafe
+                    format-snippet! (mut out) (ptr-as-ref (ptr-add (. (. sm files) data) (. sp file-id))) sp (ref lnum) pad-n
+                  $when (> (slice-len (str-as-bytes note)) (cast 0 usize))
+                    Str/push-byte! (mut out) (cast 10 u8)
+                    push-repeat! (mut out) pad-n (cast 32 u8)
+                    Str/push-str! (mut out) " = note: "
+                    Str/push-str! (mut out) note
+          $begin out

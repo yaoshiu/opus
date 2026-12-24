@@ -1,0 +1,117 @@
+;; sys/selfhost/ast.opi - Self-Hosted Opus-Sys S-Expression AST with Exact Per-Node Spans
+;; Zero-GC recursive $enum SExpr where every atom and list carries its own Copy Span!
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+  $def! Str ($load "sys/std/string.opi")
+  $def! Vec ($load "sys/std/vec.opi")
+
+  $pub
+    ;; Exact source location (1-indexed line & col); 100% Copy (zero heap allocation!)
+    $def! Span
+      $struct
+        $: file-id  usize
+        $: line     usize
+        $: col      usize
+        $: end-line usize
+        $: end-col  usize
+
+    $: make-span (fn (usize usize usize usize usize) Span)
+    $def! (make-span fid l c el ec)
+      Span fid l c el ec
+
+    $: empty-span (fn () Span)
+    $def! (empty-span)
+      Span (cast 0 usize) (cast 0 usize) (cast 0 usize) (cast 0 usize) (cast 0 usize)
+
+    ;; Recursive S-expression AST (covers .op, .opi, {f T...} -> ($inst f T...), 'x -> (quote x))
+    $def! SExpr
+      $enum
+        EInt  i64 Span
+        EFlt  f64 Span
+        EBool bool Span
+        EStr  Str/String Span
+        ESym  Str/String Span
+        EList {Vec/Vec SExpr} Span
+
+    $: mk-int (fn (i64 Span) SExpr)
+    $def! (mk-int v sp)
+      EInt v sp
+
+    $: mk-flt (fn (f64 Span) SExpr)
+    $def! (mk-flt v sp)
+      EFlt v sp
+
+    $: mk-bool (fn (bool Span) SExpr)
+    $def! (mk-bool v sp)
+      EBool v sp
+
+    $: mk-str (fn (Str/String Span) SExpr)
+    $def! (mk-str v sp)
+      EStr v sp
+
+    $: mk-sym (fn (Str/String Span) SExpr)
+    $def! (mk-sym v sp)
+      ESym v sp
+
+    $: mk-list (fn ({Vec/Vec SExpr} Span) SExpr)
+    $def! (mk-list items sp)
+      EList items sp
+
+    $: expr-span (fn ((Ref SExpr)) Span)
+    $def! (expr-span e)
+      $match e
+        (EInt _ sp) sp
+        (EFlt _ sp) sp
+        (EBool _ sp) sp
+        (EStr _ sp) sp
+        (ESym _ sp) sp
+        (EList _ sp) sp
+
+    $: is-sym? (fn ((Ref SExpr) str) bool)
+    $def! (is-sym? e name)
+      $match e
+        (ESym s _) (Str/eq-str? s name)
+        (EInt _ _) false
+        (EFlt _ _) false
+        (EBool _ _) false
+        (EStr _ _) false
+        (EList _ _) false
+
+    $: is-list? (fn ((Ref SExpr)) bool)
+    $def! (is-list? e)
+      $match e
+        (EList _ _) true
+        (EInt _ _) false
+        (EFlt _ _) false
+        (EBool _ _) false
+        (EStr _ _) false
+        (ESym _ _) false
+
+    ;; Recursive node counter (great for verifying full AST traversal & metrics!)
+    $: count-nodes (fn ((Ref SExpr)) usize)
+    $def! (count-nodes e)
+      $match e
+        (EList xs _) ($let ((n (Vec/len xs))) ($loop go ((i (cast 0 usize)) (acc (cast 1 usize))) ($if (< i n) (go (+ i (cast 1 usize)) (+ acc ($unsafe (count-nodes (ptr-as-ref (ptr-add (. xs data) i)))))) acc)))
+        (EInt _ _) (cast 1 usize)
+        (EFlt _ _) (cast 1 usize)
+        (EBool _ _) (cast 1 usize)
+        (EStr _ _) (cast 1 usize)
+        (ESym _ _) (cast 1 usize)
+
+    $eff (Alloc)
+      $: format-sexpr-into! (fn ((Mut Str/String) (Ref SExpr)) void)
+      $def! (format-sexpr-into! out e)
+        $match e
+          (EInt v _) (Str/push-i64! out v)
+          (EFlt v _) (Str/push-i64! out (cast v i64))
+          (EBool b _) (Str/push-bool! out b)
+          (ESym s _) (Str/push-str! out (Str/as-cstr s))
+          (EStr s _) ($begin (Str/push-byte! out (cast 34 u8)) (Str/push-str! out (Str/as-cstr s)) (Str/push-byte! out (cast 34 u8)))
+          (EList xs _) ($begin (Str/push-byte! out (cast 40 u8)) ($let ((n (Vec/len xs))) ($loop go ((i (cast 0 usize))) ($when (< i n) ($when (> i (cast 0 usize)) (Str/push-byte! out (cast 32 u8))) ($unsafe (format-sexpr-into! out (ptr-as-ref (ptr-add (. xs data) i)))) (go (+ i (cast 1 usize)))))) (Str/push-byte! out (cast 41 u8)))
+
+      $: format-sexpr (fn ((Ref SExpr)) Str/String)
+      $def! (format-sexpr e)
+        $let ((mut out (Str/new)))
+          format-sexpr-into! (mut out) e
+          $begin out
