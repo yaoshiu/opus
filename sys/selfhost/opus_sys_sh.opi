@@ -1,6 +1,6 @@
-;; sys/selfhost/opus_sys_sh.opi - Self-Hosted Zero-GC Opus-Sys Compiler (v0.5.0)
+;; sys/selfhost/opus_sys_sh.opi - Self-Hosted Zero-GC Opus-Sys Compiler (v0.6.0)
 ;; Full self-hosting compiler with Rust-CGU-style Split-C incremental builds (.opus-cache),
-;; native Opus-Sys OS-thread parallel worker pool (thread-spawn + Sync/Channel + Sync/Arc),
+;; native Opus-Sys OS-thread parallel worker pool, $forall+$where trait bounds & Send/Sync auto-traits,
 ;; and single-file portable C11 amalgamation (--single-c / --emit-c).
 ;;
 ;; Commands:
@@ -400,7 +400,7 @@ $eff (Alloc)
 
 $: print-help! (fn () void)
 $def! (print-help!)
-  Io/println! "opus-sys-sh 0.5.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Native Multithreaded Split-C)"
+  Io/println! "opus-sys-sh 0.6.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Send/Sync + Native Split-C)"
   Io/println! "Usage:"
   Io/println! "  opus-sys-sh parse [--dump] [--stats] <file.op|.opi> [more files...]"
   Io/println! "  opus-sys-sh check [--stats] <file.op|.opi>"

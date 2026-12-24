@@ -87,6 +87,8 @@ typedef struct os_check__VariantInfo os_check__VariantInfo;
 typedef struct os_check__VarEntry os_check__VarEntry;
 typedef struct os_check__SigOpDef os_check__SigOpDef;
 typedef struct os_check__SigDef os_check__SigDef;
+typedef struct os_check__WhereClause os_check__WhereClause;
+typedef struct os_check__GenMarkerImpl os_check__GenMarkerImpl;
 typedef struct os_check__GenStructDef os_check__GenStructDef;
 typedef struct os_check__GenEnumDef os_check__GenEnumDef;
 typedef struct os_check__GenFnDef os_check__GenFnDef;
@@ -95,6 +97,7 @@ typedef struct os_check__ModInfo os_check__ModInfo;
 typedef struct os_check__AbortTarget os_check__AbortTarget;
 typedef struct os_check__Checker os_check__Checker;
 typedef struct os_vec__Vec__check__SigOpDef os_vec__Vec__check__SigOpDef;
+typedef struct os_vec__Vec__check__WhereClause os_vec__Vec__check__WhereClause;
 typedef struct os_hashmap__HashMap__string__String__usize os_hashmap__HashMap__string__String__usize;
 typedef struct os_vec__Vec__check__ModInfo os_vec__Vec__check__ModInfo;
 typedef struct os_hashmap__HashMap__string__String__check__SigDef os_hashmap__HashMap__string__String__check__SigDef;
@@ -102,6 +105,8 @@ typedef struct os_hashmap__HashMap__string__String__check__FnSig os_hashmap__Has
 typedef struct os_hashmap__HashMap__string__String__check__GenStructDef os_hashmap__HashMap__string__String__check__GenStructDef;
 typedef struct os_hashmap__HashMap__string__String__check__GenEnumDef os_hashmap__HashMap__string__String__check__GenEnumDef;
 typedef struct os_hashmap__HashMap__string__String__check__GenFnDef os_hashmap__HashMap__string__String__check__GenFnDef;
+typedef struct os_vec__Vec__check__GenMarkerImpl os_vec__Vec__check__GenMarkerImpl;
+typedef struct os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl;
 typedef struct os_hashmap__HashMap__string__String__vec__Vec__types__Ty os_hashmap__HashMap__string__String__vec__Vec__types__Ty;
 typedef struct os_hashmap__HashMap__string__String__types__Ty os_hashmap__HashMap__string__String__types__Ty;
 typedef struct os_vec__Vec__check__PendingGenFn os_vec__Vec__check__PendingGenFn;
@@ -378,6 +383,8 @@ struct os_types__TypeRegistry {
   os_vec__Vec__types__Ty drop_types;
   os_hashmap__HashMap__string__String__bool drop_seen;
   os_hashmap__HashMap__string__String__string__String custom_drops;
+  os_hashmap__HashMap__string__String__bool send_impls;
+  os_hashmap__HashMap__string__String__bool sync_impls;
 };
 
 struct os_ir__DropItem {
@@ -634,10 +641,30 @@ struct os_check__SigDef {
   os_vec__Vec__check__SigOpDef ops;
 };
 
+struct os_check__WhereClause {
+  os_string__String trait_name;
+  os_ast__SExpr target;
+};
+
+struct os_vec__Vec__check__WhereClause {
+  os_check__WhereClause * data;
+  size_t len;
+  size_t cap;
+};
+
+struct os_check__GenMarkerImpl {
+  size_t mod_id;
+  os_vec__Vec__string__String tparams;
+  os_vec__Vec__check__WhereClause bounds;
+  os_string__String trait_nm;
+  bool is_neg;
+};
+
 struct os_check__GenStructDef {
   os_string__String canon_name;
   size_t mod_id;
   os_vec__Vec__string__String tparams;
+  os_vec__Vec__check__WhereClause bounds;
   os_vec__Vec__ast__SExpr fields_ast;
   bool has_drop;
   os_string__String drop_self;
@@ -648,6 +675,7 @@ struct os_check__GenEnumDef {
   os_string__String canon_name;
   size_t mod_id;
   os_vec__Vec__string__String tparams;
+  os_vec__Vec__check__WhereClause bounds;
   os_vec__Vec__ast__SExpr variants_ast;
   bool has_drop;
   os_string__String drop_self;
@@ -658,6 +686,7 @@ struct os_check__GenFnDef {
   os_string__String canon_name;
   size_t mod_id;
   os_vec__Vec__string__String tparams;
+  os_vec__Vec__check__WhereClause bounds;
   os_vec__Vec__ast__SExpr param_asts;
   os_ast__SExpr ret_ast;
   os_vec__Vec__string__String param_nms;
@@ -757,6 +786,15 @@ struct os_hashmap__HashMap__string__String__check__GenFnDef {
   size_t cap;
 };
 
+struct os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl {
+  uint8_t * states;
+  os_string__String * keys;
+  os_vec__Vec__check__GenMarkerImpl * vals;
+  size_t len;
+  size_t used;
+  size_t cap;
+};
+
 struct os_hashmap__HashMap__string__String__vec__Vec__types__Ty {
   uint8_t * states;
   os_string__String * keys;
@@ -821,6 +859,7 @@ struct os_check__Checker {
   os_hashmap__HashMap__string__String__check__GenStructDef gen_structs;
   os_hashmap__HashMap__string__String__check__GenEnumDef gen_enums;
   os_hashmap__HashMap__string__String__check__GenFnDef gen_fns;
+  os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl gen_marker_impls;
   os_hashmap__HashMap__string__String__string__String inst_base;
   os_hashmap__HashMap__string__String__vec__Vec__types__Ty inst_args;
   os_hashmap__HashMap__string__String__types__Ty type_env;
@@ -847,6 +886,12 @@ struct os_check__Checker {
   os_vec__Vec__ir__GlobalIR global_irs;
   os_vec__Vec__ir__FnIR fn_irs;
   size_t next_tmp;
+};
+
+struct os_vec__Vec__check__GenMarkerImpl {
+  os_check__GenMarkerImpl * data;
+  size_t len;
+  size_t cap;
 };
 
 struct os_vec__Vec__bool {
@@ -1217,6 +1262,7 @@ static inline OS_MAYBE_UNUSED void os_drop_fs__File(os_fs__File *p);
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__types__Ty(os_vec__Vec__types__Ty *p);
 static inline OS_MAYBE_UNUSED void os_drop_types__Ty(os_types__Ty *p);
 static inline OS_MAYBE_UNUSED void os_drop__c40Box_c32types__Ty_c41(os_types__Ty * *p);
+static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__bool(os_hashmap__HashMap__string__String__bool *p);
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__ir__ExprIR(os_vec__Vec__ir__ExprIR *p);
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__ir__LetBind(os_vec__Vec__ir__LetBind *p);
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__ir__DropItem(os_vec__Vec__ir__DropItem *p);
@@ -1224,6 +1270,7 @@ static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__ir__MatchArm(os_vec__Vec__i
 static inline OS_MAYBE_UNUSED void os_drop_ir__ExprIR(os_ir__ExprIR *p);
 static inline OS_MAYBE_UNUSED void os_drop__c40Box_c32ir__ExprIR_c41(os_ir__ExprIR * *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__VarEntry(os_check__VarEntry *p);
+static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__check__WhereClause(os_vec__Vec__check__WhereClause *p);
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__string__String(os_vec__Vec__string__String *p);
 static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__types__Ty(os_hashmap__HashMap__string__String__types__Ty *p);
 static inline OS_MAYBE_UNUSED void os_drop_ast__SExpr(os_ast__SExpr *p);
@@ -1234,7 +1281,6 @@ static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__bool(os_vec__Vec__bool *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__AbortTarget(os_check__AbortTarget *p);
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__ir__HandlerOpIR(os_vec__Vec__ir__HandlerOpIR *p);
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__ir__ParamDef(os_vec__Vec__ir__ParamDef *p);
-static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__bool(os_hashmap__HashMap__string__String__bool *p);
 static inline OS_MAYBE_UNUSED void os_drop_codegen__T1Target(os_codegen__T1Target *p);
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__codegen__T1Target(os_vec__Vec__codegen__T1Target *p);
 static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__usize(os_hashmap__HashMap__string__String__usize *p);
@@ -1264,6 +1310,7 @@ static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__che
 static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__check__GenStructDef(os_hashmap__HashMap__string__String__check__GenStructDef *p);
 static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__check__GenEnumDef(os_hashmap__HashMap__string__String__check__GenEnumDef *p);
 static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__check__GenFnDef(os_hashmap__HashMap__string__String__check__GenFnDef *p);
+static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl *p);
 static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__vec__Vec__types__Ty(os_hashmap__HashMap__string__String__vec__Vec__types__Ty *p);
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__check__PendingGenFn(os_vec__Vec__check__PendingGenFn *p);
 static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__check__GlobalSig(os_hashmap__HashMap__string__String__check__GlobalSig *p);
@@ -1292,12 +1339,15 @@ static inline OS_MAYBE_UNUSED void os_drop_ir__GlobalIR(os_ir__GlobalIR *p);
 static inline OS_MAYBE_UNUSED void os_drop_ir__HandlerT2Def(os_ir__HandlerT2Def *p);
 static inline OS_MAYBE_UNUSED void os_drop_ir__FnIR(os_ir__FnIR *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__SigOpDef(os_check__SigOpDef *p);
+static inline OS_MAYBE_UNUSED void os_drop_check__WhereClause(os_check__WhereClause *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__ModInfo(os_check__ModInfo *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__SigDef(os_check__SigDef *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__FnSig(os_check__FnSig *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__GenStructDef(os_check__GenStructDef *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__GenEnumDef(os_check__GenEnumDef *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__GenFnDef(os_check__GenFnDef *p);
+static inline OS_MAYBE_UNUSED void os_drop_check__GenMarkerImpl(os_check__GenMarkerImpl *p);
+static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__check__GenMarkerImpl(os_vec__Vec__check__GenMarkerImpl *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__PendingGenFn(os_check__PendingGenFn *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__GlobalSig(os_check__GlobalSig *p);
 static inline OS_MAYBE_UNUSED void os_drop_check__VariantInfo(os_check__VariantInfo *p);
@@ -1324,10 +1374,12 @@ static void os_impl_Drop_vec__Vec__ast__SExpr__def(os_vec__Vec__ast__SExpr * os_
 static void os_impl_Drop_hashmap__HashMap__usize__usize__def(os_hashmap__HashMap__usize__usize * os_p_self);
 static void os_impl_Drop_fs__File(os_fs__File * os_p_self);
 static void os_impl_Drop_vec__Vec__types__Ty__def(os_vec__Vec__types__Ty * os_p_self);
+static void os_impl_Drop_hashmap__HashMap__string__String__bool__def(os_hashmap__HashMap__string__String__bool * os_p_self);
 static void os_impl_Drop_vec__Vec__ir__ExprIR__def(os_vec__Vec__ir__ExprIR * os_p_self);
 static void os_impl_Drop_vec__Vec__ir__LetBind__def(os_vec__Vec__ir__LetBind * os_p_self);
 static void os_impl_Drop_vec__Vec__ir__DropItem__def(os_vec__Vec__ir__DropItem * os_p_self);
 static void os_impl_Drop_vec__Vec__ir__MatchArm__def(os_vec__Vec__ir__MatchArm * os_p_self);
+static void os_impl_Drop_vec__Vec__check__WhereClause__def(os_vec__Vec__check__WhereClause * os_p_self);
 static void os_impl_Drop_vec__Vec__string__String__def(os_vec__Vec__string__String * os_p_self);
 static void os_impl_Drop_hashmap__HashMap__string__String__types__Ty__def(os_hashmap__HashMap__string__String__types__Ty * os_p_self);
 static void os_impl_Drop_vec__Vec__check__SigOpDef__def(os_vec__Vec__check__SigOpDef * os_p_self);
@@ -1336,7 +1388,6 @@ static void os_impl_Drop_vec__Vec__types__VariantDef__def(os_vec__Vec__types__Va
 static void os_impl_Drop_vec__Vec__bool__def(os_vec__Vec__bool * os_p_self);
 static void os_impl_Drop_vec__Vec__ir__HandlerOpIR__def(os_vec__Vec__ir__HandlerOpIR * os_p_self);
 static void os_impl_Drop_vec__Vec__ir__ParamDef__def(os_vec__Vec__ir__ParamDef * os_p_self);
-static void os_impl_Drop_hashmap__HashMap__string__String__bool__def(os_hashmap__HashMap__string__String__bool * os_p_self);
 static void os_impl_Drop_vec__Vec__codegen__T1Target__def(os_vec__Vec__codegen__T1Target * os_p_self);
 static void os_impl_Drop_hashmap__HashMap__string__String__usize__def(os_hashmap__HashMap__string__String__usize * os_p_self);
 static void os_impl_Drop_vec__Vec__codegen__SpecItem__def(os_vec__Vec__codegen__SpecItem * os_p_self);
@@ -1357,6 +1408,7 @@ static void os_impl_Drop_hashmap__HashMap__string__String__check__FnSig__def(os_
 static void os_impl_Drop_hashmap__HashMap__string__String__check__GenStructDef__def(os_hashmap__HashMap__string__String__check__GenStructDef * os_p_self);
 static void os_impl_Drop_hashmap__HashMap__string__String__check__GenEnumDef__def(os_hashmap__HashMap__string__String__check__GenEnumDef * os_p_self);
 static void os_impl_Drop_hashmap__HashMap__string__String__check__GenFnDef__def(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_self);
+static void os_impl_Drop_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl__def(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_self);
 static void os_impl_Drop_hashmap__HashMap__string__String__vec__Vec__types__Ty__def(os_hashmap__HashMap__string__String__vec__Vec__types__Ty * os_p_self);
 static void os_impl_Drop_vec__Vec__check__PendingGenFn__def(os_vec__Vec__check__PendingGenFn * os_p_self);
 static void os_impl_Drop_hashmap__HashMap__string__String__check__GlobalSig__def(os_hashmap__HashMap__string__String__check__GlobalSig * os_p_self);
@@ -1366,6 +1418,7 @@ static void os_impl_Drop_vec__Vec__check__AbortTarget__def(os_vec__Vec__check__A
 static void os_impl_Drop_vec__Vec___c40JoinHandle_c32i32_c41__def(os_vec__Vec___c40JoinHandle_c32i32_c41 * os_p_self);
 static void os_impl_Drop_vec__Vec__codegen__CUnit__def(os_vec__Vec__codegen__CUnit * os_p_self);
 static void os_impl_Drop_vec__Vec__str__def(os_vec__Vec__str * os_p_self);
+static void os_impl_Drop_vec__Vec__check__GenMarkerImpl__def(os_vec__Vec__check__GenMarkerImpl * os_p_self);
 static void os_impl_Drop_sync__ChanQueue__string__String__def(os_sync__ChanQueue__string__String * os_p_self);
 static void os_impl_Drop_sync__ChanQueue___c40Atomic_c32i32_c41__def(os_sync__ChanQueue___c40Atomic_c32i32_c41 * os_p_self);
 static void os_impl_Drop_sync__MutexGuard__sync__ChanQueue__string__String(os_sync__MutexGuard__sync__ChanQueue__string__String * os_p_self);
@@ -1509,6 +1562,7 @@ static os_hashmap__HashMap__string__String__check__FnSig os_fn_hashmap__new__str
 static os_hashmap__HashMap__string__String__check__GenStructDef os_fn_hashmap__new__string__String__check__GenStructDef(void);
 static os_hashmap__HashMap__string__String__check__GenEnumDef os_fn_hashmap__new__string__String__check__GenEnumDef(void);
 static os_hashmap__HashMap__string__String__check__GenFnDef os_fn_hashmap__new__string__String__check__GenFnDef(void);
+static os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl os_fn_hashmap__new__string__String__vec__Vec__check__GenMarkerImpl(void);
 static os_hashmap__HashMap__string__String__string__String os_fn_hashmap__new__string__String__string__String(void);
 static os_hashmap__HashMap__string__String__vec__Vec__types__Ty os_fn_hashmap__new__string__String__vec__Vec__types__Ty(void);
 static os_hashmap__HashMap__string__String__types__Ty os_fn_hashmap__new__string__String__types__Ty(void);
@@ -1723,6 +1777,7 @@ static size_t os_fn_hashmap__find_insert_slot__string__String__usize__h2(os_hash
 static os_res_void__E__check__CheckError os_fn_check__pass0_forms_bang__h2(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_vec__Vec__ast__SExpr const * os_p_forms);
 static os_res_void__E__check__CheckError os_fn_check__pass1_forms_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_forms);
 static os_res_void__E__check__CheckError os_fn_check__pass2_forms_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_forms, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__apply_gen_marker_impls_bang__h2(os_check__Checker * os_p_ck);
 static os_res_void__E__check__CheckError os_fn_check__pass3_forms_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_forms, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
 static size_t os_fn_vec__len__check__PendingGenFn(os_vec__Vec__check__PendingGenFn const * os_p_v);
 static os_vec__Vec__string__String os_fn_check__clone_str_vec__h2(os_vec__Vec__string__String const * os_p_src);
@@ -1741,6 +1796,7 @@ static size_t os_fn_hashmap__find_insert_slot__string__String__usize__def(os_has
 static os_res_void__E__check__CheckError os_fn_check__pass0_forms_bang__def(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_vec__Vec__ast__SExpr const * os_p_forms);
 static os_res_void__E__check__CheckError os_fn_check__pass1_forms_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_forms);
 static os_res_void__E__check__CheckError os_fn_check__pass2_forms_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_forms, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__apply_gen_marker_impls_bang__def(os_check__Checker * os_p_ck);
 static os_res_void__E__check__CheckError os_fn_check__pass3_forms_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_forms, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
 static os_vec__Vec__string__String os_fn_check__clone_str_vec__def(os_vec__Vec__string__String const * os_p_src);
 static os_vec__Vec__types__Ty os_fn_check__clone_ty_vec__def(os_vec__Vec__types__Ty const * os_p_src);
@@ -1769,6 +1825,7 @@ static size_t os_fn_hashmap__find_insert_slot__string__String__usize__h3(os_hash
 static os_res_void__E__check__CheckError os_fn_check__pass0_forms_bang__h3(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_vec__Vec__ast__SExpr const * os_p_forms);
 static os_res_void__E__check__CheckError os_fn_check__pass1_forms_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_forms);
 static os_res_void__E__check__CheckError os_fn_check__pass2_forms_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_forms, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__apply_gen_marker_impls_bang__h3(os_check__Checker * os_p_ck);
 static os_res_void__E__check__CheckError os_fn_check__pass3_forms_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_forms, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
 static os_vec__Vec__string__String os_fn_check__clone_str_vec__h3(os_vec__Vec__string__String const * os_p_src);
 static os_vec__Vec__types__Ty os_fn_check__clone_ty_vec__h3(os_vec__Vec__types__Ty const * os_p_src);
@@ -1958,9 +2015,14 @@ static size_t os_fn_hashmap__find_insert_slot__usize__usize__h2(os_hashmap__Hash
 static os_res_void__E__check__CheckError os_fn_check__pass0_one_bang__h2(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_ast__SExpr const * os_p_form);
 static os_res_void__E__check__CheckError os_fn_check__pass1_one_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_form);
 static os_res_void__E__check__CheckError os_fn_check__pass2_one_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static bool os_fn_hashmap__contains_q__string__String__vec__Vec__check__GenMarkerImpl(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const * os_p_m, os_string__String const * os_p_key);
+static void os_fn_vec__push_bang__string__String__h2(os_vec__Vec__string__String * os_p_v, os_string__String os_p_val);
+static size_t os_fn_hashmap__find_slot__string__String__vec__Vec__types__Ty(os_hashmap__HashMap__string__String__vec__Vec__types__Ty const * os_p_m, os_string__String const * os_p_key);
+static size_t os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const * os_p_m, os_string__String const * os_p_key);
+static size_t os_fn_vec__len__check__GenMarkerImpl(os_vec__Vec__check__GenMarkerImpl const * os_p_v);
+static os_res_void__E__check__CheckError os_fn_check__try_one_gen_marker_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_inst_nm, os_string__String const * os_p_base_canon, os_vec__Vec__types__Ty const * os_p_targs, size_t os_p_gi, bool * os_p_changed);
 static os_res_void__E__check__CheckError os_fn_check__pass3_one_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_vec__Vec__string__String os_fn_vec__with_cap__string__String__h2(size_t os_p_cap0);
-static void os_fn_vec__push_bang__string__String__h2(os_vec__Vec__string__String * os_p_v, os_string__String os_p_val);
 static os_vec__Vec__types__Ty os_fn_vec__with_cap__types__Ty__h2(size_t os_p_cap0);
 static void os_fn_vec__push_bang__types__Ty__h2(os_vec__Vec__types__Ty * os_p_v, os_types__Ty os_p_val);
 static os_types__Ty os_fn_types__t_ref__h2(os_types__Ty os_p_inner);
@@ -1997,6 +2059,7 @@ static void os_fn_vec__push_bang__ir__FnIR__h2(os_vec__Vec__ir__FnIR * os_p_v, o
 static os_res_void__E__check__CheckError os_fn_check__pass0_one_bang__def(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_ast__SExpr const * os_p_form);
 static os_res_void__E__check__CheckError os_fn_check__pass1_one_bang__def(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_form);
 static os_res_void__E__check__CheckError os_fn_check__pass2_one_bang__def(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__try_one_gen_marker_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_inst_nm, os_string__String const * os_p_base_canon, os_vec__Vec__types__Ty const * os_p_targs, size_t os_p_gi, bool * os_p_changed);
 static os_res_void__E__check__CheckError os_fn_check__pass3_one_bang__def(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_vec__Vec__string__String os_fn_vec__with_cap__string__String__def(size_t os_p_cap0);
 static os_vec__Vec__types__Ty os_fn_vec__with_cap__types__Ty__def(size_t os_p_cap0);
@@ -2033,6 +2096,7 @@ static size_t os_fn_hashmap__find_insert_slot__usize__usize__h3(os_hashmap__Hash
 static os_res_void__E__check__CheckError os_fn_check__pass0_one_bang__h3(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_ast__SExpr const * os_p_form);
 static os_res_void__E__check__CheckError os_fn_check__pass1_one_bang__h3(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_form);
 static os_res_void__E__check__CheckError os_fn_check__pass2_one_bang__h3(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__try_one_gen_marker_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_inst_nm, os_string__String const * os_p_base_canon, os_vec__Vec__types__Ty const * os_p_targs, size_t os_p_gi, bool * os_p_changed);
 static os_res_void__E__check__CheckError os_fn_check__pass3_one_bang__h3(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_vec__Vec__string__String os_fn_vec__with_cap__string__String__h3(size_t os_p_cap0);
 static os_vec__Vec__types__Ty os_fn_vec__with_cap__types__Ty__h3(size_t os_p_cap0);
@@ -2193,8 +2257,11 @@ static void os_fn_vec__reserve_bang__parser__DelimEntry__h2(os_vec__Vec__parser_
 static os_res_void__E__check__CheckError os_fn_check__pass0_list_bang__h2(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass1_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass2_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass3_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static void os_fn_vec__reserve_bang__string__String__h2(os_vec__Vec__string__String * os_p_v, size_t os_p_extra);
+static os_vec__Vec__check__WhereClause os_fn_check__clone_where_vec__h2(os_vec__Vec__check__WhereClause const * os_p_src);
+static os_res_bool__E__check__CheckError os_fn_check__all_where_satisfied_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds);
+static bool os_fn_hashmap__insert_bang__string__String__bool__h2(os_hashmap__HashMap__string__String__bool * os_p_m, os_string__String os_p_key, bool os_p_val);
+static os_res_void__E__check__CheckError os_fn_check__pass3_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static void os_fn_vec__reserve_bang__types__Ty__h2(os_vec__Vec__types__Ty * os_p_v, size_t os_p_extra);
 static os_string__String os_fn_check__make_inst_name__h2(os_string__String const * os_p_base, os_vec__Vec__types__Ty const * os_p_targs);
 static bool os_fn_hashmap__contains_q__string__String__types__StructDef(os_hashmap__HashMap__string__String__types__StructDef const * os_p_m, os_string__String const * os_p_key);
@@ -2237,6 +2304,8 @@ static void os_fn_vec__reserve_bang__ir__FnIR__h2(os_vec__Vec__ir__FnIR * os_p_v
 static os_res_void__E__check__CheckError os_fn_check__pass0_list_bang__def(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass1_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass2_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_vec__Vec__check__WhereClause os_fn_check__clone_where_vec__def(os_vec__Vec__check__WhereClause const * os_p_src);
+static os_res_bool__E__check__CheckError os_fn_check__all_where_satisfied_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds);
 static os_res_void__E__check__CheckError os_fn_check__pass3_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static void os_fn_vec__reserve_bang__types__Ty__def(os_vec__Vec__types__Ty * os_p_v, size_t os_p_extra);
 static os_string__String os_fn_check__make_inst_name__def(os_string__String const * os_p_base, os_vec__Vec__types__Ty const * os_p_targs);
@@ -2264,6 +2333,8 @@ static void os_fn_vec__reserve_bang__parser__DelimEntry__h3(os_vec__Vec__parser_
 static os_res_void__E__check__CheckError os_fn_check__pass0_list_bang__h3(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass1_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass2_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_vec__Vec__check__WhereClause os_fn_check__clone_where_vec__h3(os_vec__Vec__check__WhereClause const * os_p_src);
+static os_res_bool__E__check__CheckError os_fn_check__all_where_satisfied_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds);
 static os_res_void__E__check__CheckError os_fn_check__pass3_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static void os_fn_vec__reserve_bang__types__Ty__h3(os_vec__Vec__types__Ty * os_p_v, size_t os_p_extra);
 static os_string__String os_fn_check__make_inst_name__h3(os_string__String const * os_p_base, os_vec__Vec__types__Ty const * os_p_targs);
@@ -2324,15 +2395,23 @@ static os_res_void__E__check__CheckError os_fn_check__pass0_slice_bang__h2(os_ch
 static os_res_void__E__check__CheckError os_fn_check__pass0_import_bang__h2(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass0_def_load_bang__h2(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_ast__SExpr const * os_p_lhs, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_slice_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start);
+static os_res_void__E__check__CheckError os_fn_check__pass1_unsafe_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_forall_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass1_def_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_sig_name_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_nm_e);
 static os_res_void__E__check__CheckError os_fn_check__pass2_slice_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass2_unsafe_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass2_eff_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass2_sig_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass2_def_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass2_def_mut_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs);
 static os_res_void__E__check__CheckError os_fn_check__pass2_impl_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static size_t os_fn_vec__len__check__WhereClause(os_vec__Vec__check__WhereClause const * os_p_v);
+static os_vec__Vec__check__WhereClause os_fn_vec__with_cap__check__WhereClause__h2(size_t os_p_cap0);
+static void os_fn_vec__push_bang__check__WhereClause__h2(os_vec__Vec__check__WhereClause * os_p_v, os_check__WhereClause os_p_val);
+static os_res_bool__E__check__CheckError os_fn_check__check_one_where_bang__h2(os_check__Checker * os_p_ck, os_check__WhereClause const * os_p_wc, os_string__String * os_p_out_ty_s);
+static void os_fn_hashmap__rehash_bang__string__String__bool__h2(os_hashmap__HashMap__string__String__bool * os_p_m, size_t os_p_new_cap);
+static size_t os_fn_hashmap__find_insert_slot__string__String__bool__h2(os_hashmap__HashMap__string__String__bool const * os_p_m, os_string__String const * os_p_key);
 static os_res_void__E__check__CheckError os_fn_check__pass3_slice_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass3_eff_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass3_default_handle_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
@@ -2373,7 +2452,6 @@ static bool os_fn_types__is_ct_flt_q(os_types__Ty const * os_p_t);
 static os_types__Ty os_fn_types__t_f64(void);
 static void os_fn_vec__reserve_bang__ir__ExprIR__h2(os_vec__Vec__ir__ExprIR * os_p_v, size_t os_p_extra);
 static os_string__String os_fn_types__drop_fn_name__h2(os_types__Ty const * os_p_t);
-static bool os_fn_hashmap__insert_bang__string__String__bool__h2(os_hashmap__HashMap__string__String__bool * os_p_m, os_string__String os_p_key, bool os_p_val);
 static void os_fn_types__register_struct_drops_bang__h2(os_types__TypeRegistry * os_p_reg, os_string__String const * os_p_nm);
 static void os_fn_types__register_enum_drops_bang__h2(os_types__TypeRegistry * os_p_reg, os_string__String const * os_p_nm);
 static void os_fn_vec__reserve_bang__ir__DropItem__h2(os_vec__Vec__ir__DropItem * os_p_v, size_t os_p_extra);
@@ -2381,15 +2459,20 @@ static os_res_void__E__check__CheckError os_fn_check__pass0_slice_bang__def(os_c
 static os_res_void__E__check__CheckError os_fn_check__pass0_import_bang__def(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass0_def_load_bang__def(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_ast__SExpr const * os_p_lhs, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_slice_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start);
+static os_res_void__E__check__CheckError os_fn_check__pass1_unsafe_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_forall_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass1_def_bang__def(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_sig_name_bang__def(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_nm_e);
 static os_res_void__E__check__CheckError os_fn_check__pass2_slice_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass2_unsafe_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass2_eff_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass2_sig_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass2_def_bang__def(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass2_def_mut_bang__def(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs);
 static os_res_void__E__check__CheckError os_fn_check__pass2_impl_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_vec__Vec__check__WhereClause os_fn_vec__with_cap__check__WhereClause__def(size_t os_p_cap0);
+static void os_fn_vec__push_bang__check__WhereClause__def(os_vec__Vec__check__WhereClause * os_p_v, os_check__WhereClause os_p_val);
+static os_res_bool__E__check__CheckError os_fn_check__check_one_where_bang__def(os_check__Checker * os_p_ck, os_check__WhereClause const * os_p_wc, os_string__String * os_p_out_ty_s);
 static os_res_void__E__check__CheckError os_fn_check__pass3_slice_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass3_eff_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass3_default_handle_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
@@ -2416,15 +2499,20 @@ static os_res_void__E__check__CheckError os_fn_check__pass0_slice_bang__h3(os_ch
 static os_res_void__E__check__CheckError os_fn_check__pass0_import_bang__h3(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass0_def_load_bang__h3(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_ast__SExpr const * os_p_lhs, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_slice_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start);
+static os_res_void__E__check__CheckError os_fn_check__pass1_unsafe_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_forall_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass1_def_bang__h3(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_sig_name_bang__h3(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_nm_e);
 static os_res_void__E__check__CheckError os_fn_check__pass2_slice_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass2_unsafe_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass2_eff_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass2_sig_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass2_def_bang__h3(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass2_def_mut_bang__h3(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs);
 static os_res_void__E__check__CheckError os_fn_check__pass2_impl_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_vec__Vec__check__WhereClause os_fn_vec__with_cap__check__WhereClause__h3(size_t os_p_cap0);
+static void os_fn_vec__push_bang__check__WhereClause__h3(os_vec__Vec__check__WhereClause * os_p_v, os_check__WhereClause os_p_val);
+static os_res_bool__E__check__CheckError os_fn_check__check_one_where_bang__h3(os_check__Checker * os_p_ck, os_check__WhereClause const * os_p_wc, os_string__String * os_p_out_ty_s);
 static os_res_void__E__check__CheckError os_fn_check__pass3_slice_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass3_eff_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass3_default_handle_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
@@ -2464,8 +2552,9 @@ static os_res_string__String__E__check__CheckError os_fn_check__expect_str__h2(o
 static os_res_usize__E__check__CheckError os_fn_check__load_module_bang__h2(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, const char * os_p_path, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass0_import_syms_bang__h2(os_check__Checker * os_p_ck, size_t os_p_tmid, os_ast__SExpr const * os_p_se);
 static os_res_void__E__check__CheckError os_fn_check__pass0_def_load_nm_bang__h2(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_string__String const * os_p_alias, os_ast__SExpr const * os_p_rhs);
+static os_vec__Vec__check__WhereClause os_fn_vec__new__check__WhereClause(void);
 static os_res_void__E__check__CheckError os_fn_check__parse_forall_params_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_pe, os_vec__Vec__string__String * os_p_out);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass1_def_nm_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
 static os_string__String os_fn_check__qualify_in_cur_mod__h2(os_check__Checker const * os_p_ck, os_string__String const * os_p_nm);
 static void os_fn_check__register_local_def_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_short_nm, os_string__String const * os_p_canon_nm);
@@ -2476,16 +2565,19 @@ static os_res_void__E__check__CheckError os_fn_check__reg_fn_sig_bang__h2(os_che
 static os_res_void__E__check__CheckError os_fn_check__reg_global_sig_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_types__Ty os_p_ty);
 static os_res_void__E__check__CheckError os_fn_check__pass2_def_nm_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__mark_global_mut_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
+static os_res_bool__E__check__CheckError os_fn_check__is_marker_trait_q__h2(os_string__String const * os_p_s);
 static os_string__String os_fn_types__ty_name__h2(os_types__Ty const * os_p_t);
 static os_string__String os_fn_check__resolve_sym__h2(os_check__Checker const * os_p_ck, os_string__String const * os_p_s);
 static size_t os_fn_hashmap__find_slot__string__String__check__SigDef(os_hashmap__HashMap__string__String__check__SigDef const * os_p_m, os_string__String const * os_p_key);
 static size_t os_fn_vec__len__check__SigOpDef(os_vec__Vec__check__SigOpDef const * os_p_v);
 static os_string__String os_fn_check__make_impl_key__h2(os_string__String const * os_p_trait_canon, os_types__Ty const * os_p_self_ty, os_string__String const * os_p_method_nm);
 static bool os_fn_hashmap__insert_bang__string__String__check__FnSig__h2(os_hashmap__HashMap__string__String__check__FnSig * os_p_m, os_string__String os_p_key, os_check__FnSig os_p_val);
+static void os_fn_vec__reserve_bang__check__WhereClause__h2(os_vec__Vec__check__WhereClause * os_p_v, size_t os_p_extra);
+static bool os_fn_types__ty_is_send_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t);
+static bool os_fn_types__ty_is_sync_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t);
+static os_res_bool__E__check__CheckError os_fn_check__ty_satisfies_sig_q__h2(os_check__Checker const * os_p_ck, os_string__String const * os_p_trait_canon, os_types__Ty const * os_p_target_ty);
 static os_res_void__E__check__CheckError os_fn_check__check_t2_handler_clauses_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_eff_canon, size_t os_p_sslot, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_hid, os_ast__Span os_p_sp);
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
-static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out);
-static size_t os_fn_hashmap__find_slot__string__String__check__FnSig(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key);
+static os_res_void__E__check__CheckError os_fn_check__pass3_impl_body_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_trait_raw, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass3_def_lhs_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static void os_fn_types__ty_to_string_into_bang__h2(os_string__String * os_p_out, os_types__Ty const * os_p_t);
 static os_res_void__E__check__CheckError os_fn_check__parse_one_field_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_fxs, os_ast__Span os_p_sp, os_vec__Vec__types__FieldDef * os_p_out);
@@ -2522,8 +2614,6 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_unsafe_bang__h
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_match_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_handle_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_list_mem_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_head, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
-static void os_fn_hashmap__rehash_bang__string__String__bool__h2(os_hashmap__HashMap__string__String__bool * os_p_m, size_t os_p_new_cap);
-static size_t os_fn_hashmap__find_insert_slot__string__String__bool__h2(os_hashmap__HashMap__string__String__bool const * os_p_m, os_string__String const * os_p_key);
 static void os_fn_types__collect_struct_field_tys_bang__h2(os_types__StructDef const * os_p_sd, os_vec__Vec__types__Ty * os_p_fts);
 static void os_fn_types__collect_enum_field_tys_bang__h2(os_types__EnumDef const * os_p_ed, os_vec__Vec__types__Ty * os_p_fts);
 static os_res_never__E__check__CheckError os_fn_check__fail_str_bang__def(os_check__Checker const * os_p_ck, os_ast__Span os_p_sp, const char * os_p_msg);
@@ -2532,7 +2622,7 @@ static os_res_usize__E__check__CheckError os_fn_check__load_module_bang__def(os_
 static os_res_void__E__check__CheckError os_fn_check__pass0_import_syms_bang__def(os_check__Checker * os_p_ck, size_t os_p_tmid, os_ast__SExpr const * os_p_se);
 static os_res_void__E__check__CheckError os_fn_check__pass0_def_load_nm_bang__def(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_string__String const * os_p_alias, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__parse_forall_params_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_pe, os_vec__Vec__string__String * os_p_out);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass1_def_nm_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
 static os_string__String os_fn_check__qualify_in_cur_mod__def(os_check__Checker const * os_p_ck, os_string__String const * os_p_nm);
 static void os_fn_check__register_local_def_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_short_nm, os_string__String const * os_p_canon_nm);
@@ -2543,12 +2633,16 @@ static os_res_void__E__check__CheckError os_fn_check__reg_fn_sig_bang__def(os_ch
 static os_res_void__E__check__CheckError os_fn_check__reg_global_sig_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_types__Ty os_p_ty);
 static os_res_void__E__check__CheckError os_fn_check__pass2_def_nm_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__mark_global_mut_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
+static os_res_bool__E__check__CheckError os_fn_check__is_marker_trait_q__def(os_string__String const * os_p_s);
 static os_string__String os_fn_check__resolve_sym__def(os_check__Checker const * os_p_ck, os_string__String const * os_p_s);
 static os_string__String os_fn_check__make_impl_key__def(os_string__String const * os_p_trait_canon, os_types__Ty const * os_p_self_ty, os_string__String const * os_p_method_nm);
 static bool os_fn_hashmap__insert_bang__string__String__check__FnSig__def(os_hashmap__HashMap__string__String__check__FnSig * os_p_m, os_string__String os_p_key, os_check__FnSig os_p_val);
+static void os_fn_vec__reserve_bang__check__WhereClause__def(os_vec__Vec__check__WhereClause * os_p_v, size_t os_p_extra);
+static bool os_fn_types__ty_is_send_q__def(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t);
+static bool os_fn_types__ty_is_sync_q__def(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t);
+static os_res_bool__E__check__CheckError os_fn_check__ty_satisfies_sig_q__def(os_check__Checker const * os_p_ck, os_string__String const * os_p_trait_canon, os_types__Ty const * os_p_target_ty);
 static os_res_void__E__check__CheckError os_fn_check__check_t2_handler_clauses_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_eff_canon, size_t os_p_sslot, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_hid, os_ast__Span os_p_sp);
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
-static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass3_impl_body_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_trait_raw, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass3_def_lhs_bang__def(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__parse_one_field_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_fxs, os_ast__Span os_p_sp, os_vec__Vec__types__FieldDef * os_p_out);
 static os_res_void__E__check__CheckError os_fn_check__add_unit_variant_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_ename, os_string__String const * os_p_ecname, size_t os_p_tag, os_string__String const * os_p_vnm, os_vec__Vec__types__VariantDef * os_p_out, bool os_p_reg_global_q);
@@ -2583,7 +2677,7 @@ static os_res_usize__E__check__CheckError os_fn_check__load_module_bang__h3(os_c
 static os_res_void__E__check__CheckError os_fn_check__pass0_import_syms_bang__h3(os_check__Checker * os_p_ck, size_t os_p_tmid, os_ast__SExpr const * os_p_se);
 static os_res_void__E__check__CheckError os_fn_check__pass0_def_load_nm_bang__h3(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_string__String const * os_p_alias, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__parse_forall_params_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_pe, os_vec__Vec__string__String * os_p_out);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass1_def_nm_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
 static os_string__String os_fn_check__qualify_in_cur_mod__h3(os_check__Checker const * os_p_ck, os_string__String const * os_p_nm);
 static void os_fn_check__register_local_def_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_short_nm, os_string__String const * os_p_canon_nm);
@@ -2594,12 +2688,16 @@ static os_res_void__E__check__CheckError os_fn_check__reg_fn_sig_bang__h3(os_che
 static os_res_void__E__check__CheckError os_fn_check__reg_global_sig_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_types__Ty os_p_ty);
 static os_res_void__E__check__CheckError os_fn_check__pass2_def_nm_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__mark_global_mut_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
+static os_res_bool__E__check__CheckError os_fn_check__is_marker_trait_q__h3(os_string__String const * os_p_s);
 static os_string__String os_fn_check__resolve_sym__h3(os_check__Checker const * os_p_ck, os_string__String const * os_p_s);
 static os_string__String os_fn_check__make_impl_key__h3(os_string__String const * os_p_trait_canon, os_types__Ty const * os_p_self_ty, os_string__String const * os_p_method_nm);
 static bool os_fn_hashmap__insert_bang__string__String__check__FnSig__h3(os_hashmap__HashMap__string__String__check__FnSig * os_p_m, os_string__String os_p_key, os_check__FnSig os_p_val);
+static void os_fn_vec__reserve_bang__check__WhereClause__h3(os_vec__Vec__check__WhereClause * os_p_v, size_t os_p_extra);
+static bool os_fn_types__ty_is_send_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t);
+static bool os_fn_types__ty_is_sync_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t);
+static os_res_bool__E__check__CheckError os_fn_check__ty_satisfies_sig_q__h3(os_check__Checker const * os_p_ck, os_string__String const * os_p_trait_canon, os_types__Ty const * os_p_target_ty);
 static os_res_void__E__check__CheckError os_fn_check__check_t2_handler_clauses_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_eff_canon, size_t os_p_sslot, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_hid, os_ast__Span os_p_sp);
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
-static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass3_impl_body_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_trait_raw, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__pass3_def_lhs_bang__h3(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__parse_one_field_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_fxs, os_ast__Span os_p_sp, os_vec__Vec__types__FieldDef * os_p_out);
 static os_res_void__E__check__CheckError os_fn_check__add_unit_variant_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_ename, os_string__String const * os_p_ecname, size_t os_p_tag, os_string__String const * os_p_vnm, os_vec__Vec__types__VariantDef * os_p_out, bool os_p_reg_global_q);
@@ -2634,7 +2732,7 @@ static os_string__String os_fn_check__path_to_prefix__h2(const char * os_p_path)
 static os_res_void__E__check__CheckError os_fn_check__pass0_import_sym_vec_bang__h2(os_check__Checker * os_p_ck, size_t os_p_tmid, os_vec__Vec__ast__SExpr const * os_p_sxs);
 static os_res_void__E__check__CheckError os_fn_check__pass0_def_load_rhs_bang__h2(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_string__String const * os_p_alias, os_vec__Vec__ast__SExpr const * os_p_rxs, os_ast__Span os_p_rsp);
 static os_res_void__E__check__CheckError os_fn_check__parse_forall_param_vec_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_pxs, os_vec__Vec__string__String * os_p_out);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass1_def_rhs_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs);
 static os_string__String os_fn_check__cur_mod_prefix__h2(os_check__Checker const * os_p_ck);
 static os_res_void__E__check__CheckError os_fn_check__parse_eff_vec_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_exs, os_string__String * os_p_out_aeff, os_types__Ty * os_p_out_aty, bool * os_p_out_ut2);
@@ -2649,12 +2747,17 @@ static os_string__String os_fn_check__resolve_qual_in_mod__h2(os_check__Checker 
 static os_string__String os_fn_check__resolve_unqual_in_mod__h2(os_check__Checker const * os_p_ck, os_check__ModInfo const * os_p_m, os_string__String const * os_p_s);
 static void os_fn_hashmap__rehash_bang__string__String__check__FnSig__h2(os_hashmap__HashMap__string__String__check__FnSig * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__FnSig__h2(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key);
+static bool os_fn_types__ty_is_send_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__ty_is_sync_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_hashmap__contains_q__string__String__check__FnSig(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key);
 static os_vec__Vec__ir__HandlerOpIR os_fn_vec__new__ir__HandlerOpIR(void);
+static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out);
 static bool os_fn_check__str_eq_q__h2(os_string__String const * os_p_a, os_string__String const * os_p_b);
 static os_ir__HandlerOpIR os_fn_ir__mk_handler_op__h2(os_string__String os_p_nm, os_vec__Vec__ir__ParamDef os_p_ps, os_types__Ty os_p_rt, os_ir__ExprIR os_p_body);
 static void os_fn_vec__push_bang__ir__HandlerOpIR__h2(os_vec__Vec__ir__HandlerOpIR * os_p_v, os_ir__HandlerOpIR os_p_val);
 static void os_fn_vec__push_bang__ir__HandlerT2Def__h2(os_vec__Vec__ir__HandlerT2Def * os_p_v, os_ir__HandlerT2Def os_p_val);
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
+static size_t os_fn_hashmap__find_slot__string__String__check__FnSig(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key);
 static os_res_void__E__check__CheckError os_fn_check__check_fn_def_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_lxs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__check_global_init_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_gnm, os_vec__Vec__ast__SExpr const * os_p_xs);
 static bool os_fn_types__is_independent_q(os_types__Ty const * os_p_t);
@@ -2712,7 +2815,7 @@ static os_string__String os_fn_check__path_to_prefix__def(const char * os_p_path
 static os_res_void__E__check__CheckError os_fn_check__pass0_import_sym_vec_bang__def(os_check__Checker * os_p_ck, size_t os_p_tmid, os_vec__Vec__ast__SExpr const * os_p_sxs);
 static os_res_void__E__check__CheckError os_fn_check__pass0_def_load_rhs_bang__def(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_string__String const * os_p_alias, os_vec__Vec__ast__SExpr const * os_p_rxs, os_ast__Span os_p_rsp);
 static os_res_void__E__check__CheckError os_fn_check__parse_forall_param_vec_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_pxs, os_vec__Vec__string__String * os_p_out);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass1_def_rhs_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs);
 static os_string__String os_fn_check__cur_mod_prefix__def(os_check__Checker const * os_p_ck);
 static os_res_void__E__check__CheckError os_fn_check__parse_eff_vec_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_exs, os_string__String * os_p_out_aeff, os_types__Ty * os_p_out_aty, bool * os_p_out_ut2);
@@ -2727,11 +2830,14 @@ static os_string__String os_fn_check__resolve_qual_in_mod__def(os_check__Checker
 static os_string__String os_fn_check__resolve_unqual_in_mod__def(os_check__Checker const * os_p_ck, os_check__ModInfo const * os_p_m, os_string__String const * os_p_s);
 static void os_fn_hashmap__rehash_bang__string__String__check__FnSig__def(os_hashmap__HashMap__string__String__check__FnSig * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__FnSig__def(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key);
+static bool os_fn_types__ty_is_send_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__ty_is_sync_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out);
 static bool os_fn_check__str_eq_q__def(os_string__String const * os_p_a, os_string__String const * os_p_b);
 static os_ir__HandlerOpIR os_fn_ir__mk_handler_op__def(os_string__String os_p_nm, os_vec__Vec__ir__ParamDef os_p_ps, os_types__Ty os_p_rt, os_ir__ExprIR os_p_body);
 static void os_fn_vec__push_bang__ir__HandlerOpIR__def(os_vec__Vec__ir__HandlerOpIR * os_p_v, os_ir__HandlerOpIR os_p_val);
 static void os_fn_vec__push_bang__ir__HandlerT2Def__def(os_vec__Vec__ir__HandlerT2Def * os_p_v, os_ir__HandlerT2Def os_p_val);
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
 static os_res_void__E__check__CheckError os_fn_check__check_fn_def_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_lxs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__check_global_init_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_gnm, os_vec__Vec__ast__SExpr const * os_p_xs);
 static void os_fn_vec__push_bang__types__FieldDef__def(os_vec__Vec__types__FieldDef * os_p_v, os_types__FieldDef os_p_val);
@@ -2784,7 +2890,7 @@ static os_string__String os_fn_check__path_to_prefix__h3(const char * os_p_path)
 static os_res_void__E__check__CheckError os_fn_check__pass0_import_sym_vec_bang__h3(os_check__Checker * os_p_ck, size_t os_p_tmid, os_vec__Vec__ast__SExpr const * os_p_sxs);
 static os_res_void__E__check__CheckError os_fn_check__pass0_def_load_rhs_bang__h3(os_check__Checker * os_p_ck, os_diag__SourceMap * os_p_sm, os_string__String const * os_p_alias, os_vec__Vec__ast__SExpr const * os_p_rxs, os_ast__Span os_p_rsp);
 static os_res_void__E__check__CheckError os_fn_check__parse_forall_param_vec_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_pxs, os_vec__Vec__string__String * os_p_out);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__pass1_def_rhs_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs);
 static os_string__String os_fn_check__cur_mod_prefix__h3(os_check__Checker const * os_p_ck);
 static os_res_void__E__check__CheckError os_fn_check__parse_eff_vec_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_exs, os_string__String * os_p_out_aeff, os_types__Ty * os_p_out_aty, bool * os_p_out_ut2);
@@ -2799,11 +2905,14 @@ static os_string__String os_fn_check__resolve_qual_in_mod__h3(os_check__Checker 
 static os_string__String os_fn_check__resolve_unqual_in_mod__h3(os_check__Checker const * os_p_ck, os_check__ModInfo const * os_p_m, os_string__String const * os_p_s);
 static void os_fn_hashmap__rehash_bang__string__String__check__FnSig__h3(os_hashmap__HashMap__string__String__check__FnSig * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__FnSig__h3(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key);
+static bool os_fn_types__ty_is_send_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__ty_is_sync_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out);
 static bool os_fn_check__str_eq_q__h3(os_string__String const * os_p_a, os_string__String const * os_p_b);
 static os_ir__HandlerOpIR os_fn_ir__mk_handler_op__h3(os_string__String os_p_nm, os_vec__Vec__ir__ParamDef os_p_ps, os_types__Ty os_p_rt, os_ir__ExprIR os_p_body);
 static void os_fn_vec__push_bang__ir__HandlerOpIR__h3(os_vec__Vec__ir__HandlerOpIR * os_p_v, os_ir__HandlerOpIR os_p_val);
 static void os_fn_vec__push_bang__ir__HandlerT2Def__h3(os_vec__Vec__ir__HandlerT2Def * os_p_v, os_ir__HandlerT2Def os_p_val);
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
 static os_res_void__E__check__CheckError os_fn_check__check_fn_def_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_lxs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__check_global_init_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_gnm, os_vec__Vec__ast__SExpr const * os_p_xs);
 static void os_fn_vec__push_bang__types__FieldDef__h3(os_vec__Vec__types__FieldDef * os_p_v, os_types__FieldDef os_p_val);
@@ -2855,7 +2964,7 @@ static void os_fn_types__collect_variant_field_tys_bang__h3(os_types__VariantDef
 static os_string__String os_fn_check__bytes_to_prefix__h2(os_slice_u8 os_p_bs);
 static os_string__String os_fn_check__resolve_in_target_mod__h2(os_check__ModInfo const * os_p_tm, os_string__String const * os_p_tail);
 static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__string__String * os_p_out);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__reg_empty_struct_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
 static os_res_void__E__check__CheckError os_fn_check__reg_empty_enum_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
 static os_res_void__E__check__CheckError os_fn_check__reg_empty_sig_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
@@ -2873,15 +2982,20 @@ static void os_fn_hashmap__rehash_bang__string__String__check__GlobalSig__h2(os_
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__GlobalSig__h2(os_hashmap__HashMap__string__String__check__GlobalSig const * os_p_m, os_string__String const * os_p_key);
 static os_res_void__E__check__CheckError os_fn_check__parse_extern_block_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_vec__Vec__ast__SExpr const * os_p_rxs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__parse_sig_def_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_rxs);
+static bool os_fn_types__struct_is_send_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__enum_is_send_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__struct_is_sync_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__enum_is_sync_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited);
 static void os_fn_vec__reserve_bang__ir__HandlerOpIR__h2(os_vec__Vec__ir__HandlerOpIR * os_p_v, size_t os_p_extra);
 static void os_fn_vec__reserve_bang__ir__HandlerT2Def__h2(os_vec__Vec__ir__HandlerT2Def * os_p_v, size_t os_p_extra);
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
 static void os_fn_vec__push_bang__ir__GlobalIR__h2(os_vec__Vec__ir__GlobalIR * os_p_v, os_ir__GlobalIR os_p_val);
 static void os_fn_vec__reserve_bang__types__FieldDef__h2(os_vec__Vec__types__FieldDef * os_p_v, size_t os_p_extra);
 static void os_fn_hashmap__rehash_bang__string__String__check__VariantInfo__h2(os_hashmap__HashMap__string__String__check__VariantInfo * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__VariantInfo__h2(os_hashmap__HashMap__string__String__check__VariantInfo const * os_p_m, os_string__String const * os_p_key);
 static void os_fn_vec__reserve_bang__types__VariantDef__h2(os_vec__Vec__types__VariantDef * os_p_v, size_t os_p_extra);
-static bool os_fn_hashmap__contains_q__string__String__check__FnSig(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key);
 static size_t os_fn_hashmap__find_slot__string__String__check__GenFnDef(os_hashmap__HashMap__string__String__check__GenFnDef const * os_p_m, os_string__String const * os_p_key);
+static os_res_void__E__check__CheckError os_fn_check__enforce_where_bounds_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__Span os_p_sp);
 static size_t os_fn_check__find_abort_var_base__h2(os_check__Checker const * os_p_ck, os_string__String const * os_p_eff_nm);
 static os_ir__ExprIR os_fn_ir__mk_call_t1(os_string__String os_p_cnm, os_vec__Vec__ir__ExprIR os_p_args, os_string__String os_p_aeff, os_types__Ty os_p_aty, os_vec__Vec__ir__DropItem os_p_drops, bool os_p_uses_t2, os_types__Ty os_p_ok_ty);
 static os_ir__ExprIR os_fn_ir__mk_call(os_string__String os_p_cnm, os_vec__Vec__ir__ExprIR os_p_args, bool os_p_uses_t2, os_types__Ty os_p_t);
@@ -2934,7 +3048,7 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_list_conc_bang
 static os_string__String os_fn_check__bytes_to_prefix__def(os_slice_u8 os_p_bs);
 static os_string__String os_fn_check__resolve_in_target_mod__def(os_check__ModInfo const * os_p_tm, os_string__String const * os_p_tail);
 static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__string__String * os_p_out);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__reg_empty_struct_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
 static os_res_void__E__check__CheckError os_fn_check__reg_empty_enum_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
 static os_res_void__E__check__CheckError os_fn_check__reg_empty_sig_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
@@ -2950,13 +3064,19 @@ static void os_fn_hashmap__rehash_bang__string__String__check__GlobalSig__def(os
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__GlobalSig__def(os_hashmap__HashMap__string__String__check__GlobalSig const * os_p_m, os_string__String const * os_p_key);
 static os_res_void__E__check__CheckError os_fn_check__parse_extern_block_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_vec__Vec__ast__SExpr const * os_p_rxs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__parse_sig_def_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_rxs);
+static bool os_fn_types__struct_is_send_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__enum_is_send_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__struct_is_sync_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__enum_is_sync_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited);
 static void os_fn_vec__reserve_bang__ir__HandlerOpIR__def(os_vec__Vec__ir__HandlerOpIR * os_p_v, size_t os_p_extra);
 static void os_fn_vec__reserve_bang__ir__HandlerT2Def__def(os_vec__Vec__ir__HandlerT2Def * os_p_v, size_t os_p_extra);
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
 static void os_fn_vec__push_bang__ir__GlobalIR__def(os_vec__Vec__ir__GlobalIR * os_p_v, os_ir__GlobalIR os_p_val);
 static void os_fn_vec__reserve_bang__types__FieldDef__def(os_vec__Vec__types__FieldDef * os_p_v, size_t os_p_extra);
 static void os_fn_hashmap__rehash_bang__string__String__check__VariantInfo__def(os_hashmap__HashMap__string__String__check__VariantInfo * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__VariantInfo__def(os_hashmap__HashMap__string__String__check__VariantInfo const * os_p_m, os_string__String const * os_p_key);
 static void os_fn_vec__reserve_bang__types__VariantDef__def(os_vec__Vec__types__VariantDef * os_p_v, size_t os_p_extra);
+static os_res_void__E__check__CheckError os_fn_check__enforce_where_bounds_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__Span os_p_sp);
 static size_t os_fn_check__find_abort_var_base__def(os_check__Checker const * os_p_ck, os_string__String const * os_p_eff_nm);
 static os_res_void__E__check__CheckError os_fn_check__check_let_bindings_vec_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_bs, bool os_p_force_mut, os_vec__Vec__ir__LetBind * os_p_out);
 static os_vec__Vec__bool os_fn_vec__with_cap__bool__def(size_t os_p_cap0);
@@ -2996,7 +3116,7 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_list_conc_bang
 static os_string__String os_fn_check__bytes_to_prefix__h3(os_slice_u8 os_p_bs);
 static os_string__String os_fn_check__resolve_in_target_mod__h3(os_check__ModInfo const * os_p_tm, os_string__String const * os_p_tail);
 static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__string__String * os_p_out);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
 static os_res_void__E__check__CheckError os_fn_check__reg_empty_struct_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
 static os_res_void__E__check__CheckError os_fn_check__reg_empty_enum_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
 static os_res_void__E__check__CheckError os_fn_check__reg_empty_sig_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_nm);
@@ -3012,13 +3132,19 @@ static void os_fn_hashmap__rehash_bang__string__String__check__GlobalSig__h3(os_
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__GlobalSig__h3(os_hashmap__HashMap__string__String__check__GlobalSig const * os_p_m, os_string__String const * os_p_key);
 static os_res_void__E__check__CheckError os_fn_check__parse_extern_block_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_vec__Vec__ast__SExpr const * os_p_rxs, os_ast__Span os_p_sp);
 static os_res_void__E__check__CheckError os_fn_check__parse_sig_def_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_rxs);
+static bool os_fn_types__struct_is_send_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__enum_is_send_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__struct_is_sync_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__enum_is_sync_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited);
 static void os_fn_vec__reserve_bang__ir__HandlerOpIR__h3(os_vec__Vec__ir__HandlerOpIR * os_p_v, size_t os_p_extra);
 static void os_fn_vec__reserve_bang__ir__HandlerT2Def__h3(os_vec__Vec__ir__HandlerT2Def * os_p_v, size_t os_p_extra);
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body);
 static void os_fn_vec__push_bang__ir__GlobalIR__h3(os_vec__Vec__ir__GlobalIR * os_p_v, os_ir__GlobalIR os_p_val);
 static void os_fn_vec__reserve_bang__types__FieldDef__h3(os_vec__Vec__types__FieldDef * os_p_v, size_t os_p_extra);
 static void os_fn_hashmap__rehash_bang__string__String__check__VariantInfo__h3(os_hashmap__HashMap__string__String__check__VariantInfo * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__VariantInfo__h3(os_hashmap__HashMap__string__String__check__VariantInfo const * os_p_m, os_string__String const * os_p_key);
 static void os_fn_vec__reserve_bang__types__VariantDef__h3(os_vec__Vec__types__VariantDef * os_p_v, size_t os_p_extra);
+static os_res_void__E__check__CheckError os_fn_check__enforce_where_bounds_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__Span os_p_sp);
 static size_t os_fn_check__find_abort_var_base__h3(os_check__Checker const * os_p_ck, os_string__String const * os_p_eff_nm);
 static os_res_void__E__check__CheckError os_fn_check__check_let_bindings_vec_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_bs, bool os_p_force_mut, os_vec__Vec__ir__LetBind * os_p_out);
 static os_vec__Vec__bool os_fn_vec__with_cap__bool__h3(size_t os_p_cap0);
@@ -3055,10 +3181,13 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_arith_bang__h3
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_bitwise_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_op, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_cmp_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_op, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_list_conc_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_head, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_list_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_vec__Vec__string__String * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_where_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_unsafe_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static bool os_fn_hashmap__contains_q__string__String__check__SigDef(os_hashmap__HashMap__string__String__check__SigDef const * os_p_m, os_string__String const * os_p_key);
 static os_vec__Vec__check__SigOpDef os_fn_vec__new__check__SigOpDef(void);
 static bool os_fn_hashmap__insert_bang__string__String__check__SigDef__h2(os_hashmap__HashMap__string__String__check__SigDef * os_p_m, os_string__String os_p_key, os_check__SigDef os_p_val);
@@ -3073,6 +3202,8 @@ static os_res_void__E__check__CheckError os_fn_check__parse_fn_param_list_bang__
 static void os_fn_vec__reserve_bang__types__ResultTyDef__h2(os_vec__Vec__types__ResultTyDef * os_p_v, size_t os_p_extra);
 static os_res_void__E__check__CheckError os_fn_check__parse_extern_sig_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_ast__SExpr const * os_p_se);
 static os_res_void__E__check__CheckError os_fn_check__parse_one_sig_op_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__check__SigOpDef * os_p_out, bool * os_p_is_ab, os_string__String * os_p_ab_op, os_types__Ty * os_p_ab_ty);
+static bool os_fn_types__variant_is_send_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__variant_is_sync_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited);
 static void os_fn_vec__reserve_bang__ir__GlobalIR__h2(os_vec__Vec__ir__GlobalIR * os_p_v, size_t os_p_extra);
 static size_t os_fn_vec__len__check__AbortTarget(os_vec__Vec__check__AbortTarget const * os_p_v);
 static os_res_void__E__check__CheckError os_fn_check__parse_let_binding_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_be, bool os_p_force_mut, os_vec__Vec__ir__LetBind * os_p_out);
@@ -3113,10 +3244,13 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_spawn_b
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_join_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_op_bang__h2(os_check__Checker * os_p_ck, int32_t os_p_k, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_call_or_ctor_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_head, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_list_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_vec__Vec__string__String * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_where_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_unsafe_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static bool os_fn_hashmap__insert_bang__string__String__check__SigDef__def(os_hashmap__HashMap__string__String__check__SigDef * os_p_m, os_string__String os_p_key, os_check__SigDef os_p_val);
 static void os_fn_types__register_slice_bang__def(os_types__TypeRegistry * os_p_reg, os_types__Ty const * os_p_t);
 static os_res_i64__E__check__CheckError os_fn_check__expect_int__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, const char * os_p_what);
@@ -3126,6 +3260,8 @@ static os_res_void__E__check__CheckError os_fn_check__parse_fn_param_list_bang__
 static void os_fn_vec__reserve_bang__types__ResultTyDef__def(os_vec__Vec__types__ResultTyDef * os_p_v, size_t os_p_extra);
 static os_res_void__E__check__CheckError os_fn_check__parse_extern_sig_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_ast__SExpr const * os_p_se);
 static os_res_void__E__check__CheckError os_fn_check__parse_one_sig_op_bang__def(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__check__SigOpDef * os_p_out, bool * os_p_is_ab, os_string__String * os_p_ab_op, os_types__Ty * os_p_ab_ty);
+static bool os_fn_types__variant_is_send_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__variant_is_sync_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited);
 static void os_fn_vec__reserve_bang__ir__GlobalIR__def(os_vec__Vec__ir__GlobalIR * os_p_v, size_t os_p_extra);
 static os_res_void__E__check__CheckError os_fn_check__parse_let_binding_bang__def(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_be, bool os_p_force_mut, os_vec__Vec__ir__LetBind * os_p_out);
 static void os_fn_vec__reserve_bang__bool__def(os_vec__Vec__bool * os_p_v, size_t os_p_extra);
@@ -3157,10 +3293,13 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_spawn_b
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_join_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_op_bang__def(os_check__Checker * os_p_ck, int32_t os_p_k, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_call_or_ctor_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_head, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_list_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_vec__Vec__string__String * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_where_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_unsafe_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
 static bool os_fn_hashmap__insert_bang__string__String__check__SigDef__h3(os_hashmap__HashMap__string__String__check__SigDef * os_p_m, os_string__String os_p_key, os_check__SigDef os_p_val);
 static void os_fn_types__register_slice_bang__h3(os_types__TypeRegistry * os_p_reg, os_types__Ty const * os_p_t);
 static os_res_i64__E__check__CheckError os_fn_check__expect_int__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, const char * os_p_what);
@@ -3170,6 +3309,8 @@ static os_res_void__E__check__CheckError os_fn_check__parse_fn_param_list_bang__
 static void os_fn_vec__reserve_bang__types__ResultTyDef__h3(os_vec__Vec__types__ResultTyDef * os_p_v, size_t os_p_extra);
 static os_res_void__E__check__CheckError os_fn_check__parse_extern_sig_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_ast__SExpr const * os_p_se);
 static os_res_void__E__check__CheckError os_fn_check__parse_one_sig_op_bang__h3(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__check__SigOpDef * os_p_out, bool * os_p_is_ab, os_string__String * os_p_ab_op, os_types__Ty * os_p_ab_ty);
+static bool os_fn_types__variant_is_send_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited);
+static bool os_fn_types__variant_is_sync_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited);
 static void os_fn_vec__reserve_bang__ir__GlobalIR__h3(os_vec__Vec__ir__GlobalIR * os_p_v, size_t os_p_extra);
 static os_res_void__E__check__CheckError os_fn_check__parse_let_binding_bang__h3(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_be, bool os_p_force_mut, os_vec__Vec__ir__LetBind * os_p_out);
 static void os_fn_vec__reserve_bang__bool__h3(os_vec__Vec__bool * os_p_v, size_t os_p_extra);
@@ -3201,8 +3342,10 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_spawn_b
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_join_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_op_bang__h3(os_check__Checker * os_p_ck, int32_t os_p_k, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_call_or_ctor_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_head, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__parse_where_list_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_we, os_vec__Vec__check__WhereClause * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__reg_gen_marker_impl_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_target_canon, os_check__GenMarkerImpl os_p_gm);
 static void os_fn_hashmap__rehash_bang__string__String__check__SigDef__h2(os_hashmap__HashMap__string__String__check__SigDef * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__SigDef__h2(os_hashmap__HashMap__string__String__check__SigDef const * os_p_m, os_string__String const * os_p_key);
 static os_string__String os_fn_types__slice_cname__h2(os_types__Ty const * os_p_t);
@@ -3238,8 +3381,10 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_enum_ctor_in_e
 static bool os_fn_hashmap__contains_q__string__String__check__GenFnDef(os_hashmap__HashMap__string__String__check__GenFnDef const * os_p_m, os_string__String const * os_p_key);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_implicit_gen_call_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_print_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, int32_t os_p_kind, os_types__Ty const * os_p_arg_ty, bool os_p_has_exp, os_types__Ty const * os_p_expected);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__parse_where_list_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_we, os_vec__Vec__check__WhereClause * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__reg_gen_marker_impl_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_target_canon, os_check__GenMarkerImpl os_p_gm);
 static void os_fn_hashmap__rehash_bang__string__String__check__SigDef__def(os_hashmap__HashMap__string__String__check__SigDef * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__SigDef__def(os_hashmap__HashMap__string__String__check__SigDef const * os_p_m, os_string__String const * os_p_key);
 static os_res_void__E__check__CheckError os_fn_check__parse_fn_param_vec_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_pxs, os_vec__Vec__types__Ty * os_p_out);
@@ -3268,8 +3413,10 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_sig_op_call_ba
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_enum_ctor_in_enum_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_ename, os_string__String const * os_p_vnm, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_implicit_gen_call_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_print_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, int32_t os_p_kind, os_types__Ty const * os_p_arg_ty, bool os_p_has_exp, os_types__Ty const * os_p_expected);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__parse_where_list_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_we, os_vec__Vec__check__WhereClause * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__reg_gen_marker_impl_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_target_canon, os_check__GenMarkerImpl os_p_gm);
 static void os_fn_hashmap__rehash_bang__string__String__check__SigDef__h3(os_hashmap__HashMap__string__String__check__SigDef * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__SigDef__h3(os_hashmap__HashMap__string__String__check__SigDef const * os_p_m, os_string__String const * os_p_key);
 static os_res_void__E__check__CheckError os_fn_check__parse_fn_param_vec_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_pxs, os_vec__Vec__types__Ty * os_p_out);
@@ -3298,9 +3445,13 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_sig_op_call_ba
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_enum_ctor_in_enum_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_ename, os_string__String const * os_p_vnm, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_implicit_gen_call_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, bool os_p_has_exp, os_types__Ty const * os_p_expected);
 static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_print_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, int32_t os_p_kind, os_types__Ty const * os_p_arg_ty, bool os_p_has_exp, os_types__Ty const * os_p_expected);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
+static os_res_void__E__check__CheckError os_fn_check__parse_where_vec_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_wxs, os_vec__Vec__check__WhereClause * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_fn_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_lxs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static void os_fn_vec__push_bang__check__GenMarkerImpl__h2(os_vec__Vec__check__GenMarkerImpl * os_p_v, os_check__GenMarkerImpl os_p_val);
+static os_vec__Vec__check__GenMarkerImpl os_fn_vec__new__check__GenMarkerImpl(void);
+static bool os_fn_hashmap__insert_bang__string__String__vec__Vec__check__GenMarkerImpl__h2(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, os_string__String os_p_key, os_vec__Vec__check__GenMarkerImpl os_p_val);
 static os_res_void__E__check__CheckError os_fn_check__reg_extern_fn_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_string__String os_p_fnm, os_vec__Vec__types__Ty const * os_p_ps, os_types__Ty const * os_p_ret);
 static os_res_void__E__check__CheckError os_fn_check__parse_sig_op_fn_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_opnm, os_ast__SExpr const * os_p_fne, os_vec__Vec__check__SigOpDef * os_p_out, bool * os_p_is_ab, os_string__String * os_p_ab_op, os_types__Ty * os_p_ab_ty);
 static os_ir__LetBind os_fn_ir__mk_let_bind__h2(os_string__String os_p_nm, os_types__Ty os_p_t, os_ir__ExprIR os_p_rhs);
@@ -3312,9 +3463,12 @@ static os_ir__ExprIR os_fn_ir__mk_abort__h2(os_string__String os_p_eff, os_ir__E
 static os_ir__ExprIR os_fn_ir__mk_perform(os_string__String os_p_eff, os_string__String os_p_op, os_vec__Vec__ir__ExprIR os_p_args, os_types__Ty os_p_t);
 static os_res_void__E__check__CheckError os_fn_check__unify_type_ast_bang__h2(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_ast__SExpr const * os_p_past, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
 static os_ir__ExprIR os_fn_ir__mk_print__h2(int32_t os_p_k, os_ir__ExprIR os_p_e);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
+static os_res_void__E__check__CheckError os_fn_check__parse_where_vec_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_wxs, os_vec__Vec__check__WhereClause * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_fn_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_lxs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static void os_fn_vec__push_bang__check__GenMarkerImpl__def(os_vec__Vec__check__GenMarkerImpl * os_p_v, os_check__GenMarkerImpl os_p_val);
+static bool os_fn_hashmap__insert_bang__string__String__vec__Vec__check__GenMarkerImpl__def(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, os_string__String os_p_key, os_vec__Vec__check__GenMarkerImpl os_p_val);
 static os_res_void__E__check__CheckError os_fn_check__reg_extern_fn_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_string__String os_p_fnm, os_vec__Vec__types__Ty const * os_p_ps, os_types__Ty const * os_p_ret);
 static os_res_void__E__check__CheckError os_fn_check__parse_sig_op_fn_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_opnm, os_ast__SExpr const * os_p_fne, os_vec__Vec__check__SigOpDef * os_p_out, bool * os_p_is_ab, os_string__String * os_p_ab_op, os_types__Ty * os_p_ab_ty);
 static os_ir__LetBind os_fn_ir__mk_let_bind__def(os_string__String os_p_nm, os_types__Ty os_p_t, os_ir__ExprIR os_p_rhs);
@@ -3324,9 +3478,12 @@ static os_res_vec__Vec__types__Ty__E__check__CheckError os_fn_check__clone_struc
 static os_ir__ExprIR os_fn_ir__mk_abort__def(os_string__String os_p_eff, os_ir__ExprIR os_p_payload, os_vec__Vec__ir__DropItem os_p_drops);
 static os_res_void__E__check__CheckError os_fn_check__unify_type_ast_bang__def(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_ast__SExpr const * os_p_past, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
 static os_ir__ExprIR os_fn_ir__mk_print__def(int32_t os_p_k, os_ir__ExprIR os_p_e);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
+static os_res_void__E__check__CheckError os_fn_check__parse_where_vec_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_wxs, os_vec__Vec__check__WhereClause * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs);
 static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_fn_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_lxs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp);
+static void os_fn_vec__push_bang__check__GenMarkerImpl__h3(os_vec__Vec__check__GenMarkerImpl * os_p_v, os_check__GenMarkerImpl os_p_val);
+static bool os_fn_hashmap__insert_bang__string__String__vec__Vec__check__GenMarkerImpl__h3(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, os_string__String os_p_key, os_vec__Vec__check__GenMarkerImpl os_p_val);
 static os_res_void__E__check__CheckError os_fn_check__reg_extern_fn_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_string__String os_p_fnm, os_vec__Vec__types__Ty const * os_p_ps, os_types__Ty const * os_p_ret);
 static os_res_void__E__check__CheckError os_fn_check__parse_sig_op_fn_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_opnm, os_ast__SExpr const * os_p_fne, os_vec__Vec__check__SigOpDef * os_p_out, bool * os_p_is_ab, os_string__String * os_p_ab_op, os_types__Ty * os_p_ab_ty);
 static os_ir__LetBind os_fn_ir__mk_let_bind__h3(os_string__String os_p_nm, os_types__Ty os_p_t, os_ir__ExprIR os_p_rhs);
@@ -3336,27 +3493,40 @@ static os_res_vec__Vec__types__Ty__E__check__CheckError os_fn_check__clone_struc
 static os_ir__ExprIR os_fn_ir__mk_abort__h3(os_string__String os_p_eff, os_ir__ExprIR os_p_payload, os_vec__Vec__ir__DropItem os_p_drops);
 static os_res_void__E__check__CheckError os_fn_check__unify_type_ast_bang__h3(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_ast__SExpr const * os_p_past, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
 static os_ir__ExprIR os_fn_ir__mk_print__h3(int32_t os_p_k, os_ir__ExprIR os_p_e);
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__check__WhereClause * os_p_out);
 static bool os_fn_hashmap__insert_bang__string__String__check__GenFnDef__h2(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_m, os_string__String os_p_key, os_check__GenFnDef os_p_val);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs);
+static void os_fn_vec__reserve_bang__check__GenMarkerImpl__h2(os_vec__Vec__check__GenMarkerImpl * os_p_v, size_t os_p_extra);
+static void os_fn_hashmap__rehash_bang__string__String__vec__Vec__check__GenMarkerImpl__h2(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, size_t os_p_new_cap);
+static size_t os_fn_hashmap__find_insert_slot__string__String__vec__Vec__check__GenMarkerImpl__h2(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const * os_p_m, os_string__String const * os_p_key);
 static void os_fn_vec__push_bang__ir__ExternFnIR__h2(os_vec__Vec__ir__ExternFnIR * os_p_v, os_ir__ExternFnIR os_p_val);
 static os_res_void__E__check__CheckError os_fn_check__parse_sig_op_fn_list_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_opnm, os_vec__Vec__ast__SExpr const * os_p_fxs, os_ast__Span os_p_sp, os_vec__Vec__check__SigOpDef * os_p_out, bool * os_p_is_ab, os_string__String * os_p_ab_op, os_types__Ty * os_p_ab_ty);
 static void os_fn_vec__reserve_bang__ir__LetBind__h2(os_vec__Vec__ir__LetBind * os_p_v, size_t os_p_extra);
 static os_res_void__E__check__CheckError os_fn_check__unify_sym_ast_bang__h2(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_string__String const * os_p_s, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
 static os_res_void__E__check__CheckError os_fn_check__unify_list_ast_bang__h2(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_vec__Vec__ast__SExpr const * os_p_xs, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__check__WhereClause * os_p_out);
 static bool os_fn_hashmap__insert_bang__string__String__check__GenFnDef__def(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_m, os_string__String os_p_key, os_check__GenFnDef os_p_val);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs);
+static void os_fn_vec__reserve_bang__check__GenMarkerImpl__def(os_vec__Vec__check__GenMarkerImpl * os_p_v, size_t os_p_extra);
+static void os_fn_hashmap__rehash_bang__string__String__vec__Vec__check__GenMarkerImpl__def(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, size_t os_p_new_cap);
+static size_t os_fn_hashmap__find_insert_slot__string__String__vec__Vec__check__GenMarkerImpl__def(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const * os_p_m, os_string__String const * os_p_key);
 static void os_fn_vec__push_bang__ir__ExternFnIR__def(os_vec__Vec__ir__ExternFnIR * os_p_v, os_ir__ExternFnIR os_p_val);
 static os_res_void__E__check__CheckError os_fn_check__parse_sig_op_fn_list_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_opnm, os_vec__Vec__ast__SExpr const * os_p_fxs, os_ast__Span os_p_sp, os_vec__Vec__check__SigOpDef * os_p_out, bool * os_p_is_ab, os_string__String * os_p_ab_op, os_types__Ty * os_p_ab_ty);
 static void os_fn_vec__reserve_bang__ir__LetBind__def(os_vec__Vec__ir__LetBind * os_p_v, size_t os_p_extra);
 static os_res_void__E__check__CheckError os_fn_check__unify_sym_ast_bang__def(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_string__String const * os_p_s, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
 static os_res_void__E__check__CheckError os_fn_check__unify_list_ast_bang__def(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_vec__Vec__ast__SExpr const * os_p_xs, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__check__WhereClause * os_p_out);
 static bool os_fn_hashmap__insert_bang__string__String__check__GenFnDef__h3(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_m, os_string__String os_p_key, os_check__GenFnDef os_p_val);
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs);
+static void os_fn_vec__reserve_bang__check__GenMarkerImpl__h3(os_vec__Vec__check__GenMarkerImpl * os_p_v, size_t os_p_extra);
+static void os_fn_hashmap__rehash_bang__string__String__vec__Vec__check__GenMarkerImpl__h3(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, size_t os_p_new_cap);
+static size_t os_fn_hashmap__find_insert_slot__string__String__vec__Vec__check__GenMarkerImpl__h3(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const * os_p_m, os_string__String const * os_p_key);
 static void os_fn_vec__push_bang__ir__ExternFnIR__h3(os_vec__Vec__ir__ExternFnIR * os_p_v, os_ir__ExternFnIR os_p_val);
 static os_res_void__E__check__CheckError os_fn_check__parse_sig_op_fn_list_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_opnm, os_vec__Vec__ast__SExpr const * os_p_fxs, os_ast__Span os_p_sp, os_vec__Vec__check__SigOpDef * os_p_out, bool * os_p_is_ab, os_string__String * os_p_ab_op, os_types__Ty * os_p_ab_ty);
 static void os_fn_vec__reserve_bang__ir__LetBind__h3(os_vec__Vec__ir__LetBind * os_p_v, size_t os_p_extra);
 static os_res_void__E__check__CheckError os_fn_check__unify_sym_ast_bang__h3(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_string__String const * os_p_s, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
 static os_res_void__E__check__CheckError os_fn_check__unify_list_ast_bang__h3(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_vec__Vec__ast__SExpr const * os_p_xs, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_list_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_cxs, os_ast__Span os_p_sp, os_vec__Vec__check__WhereClause * os_p_out);
 static void os_fn_hashmap__rehash_bang__string__String__check__GenFnDef__h2(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__GenFnDef__h2(os_hashmap__HashMap__string__String__check__GenFnDef const * os_p_m, os_string__String const * os_p_key);
 static bool os_fn_hashmap__insert_bang__string__String__check__GenStructDef__h2(os_hashmap__HashMap__string__String__check__GenStructDef * os_p_m, os_string__String os_p_key, os_check__GenStructDef os_p_val);
@@ -3365,8 +3535,8 @@ static void os_fn_vec__reserve_bang__ir__ExternFnIR__h2(os_vec__Vec__ir__ExternF
 static void os_fn_vec__push_bang__check__SigOpDef__h2(os_vec__Vec__check__SigOpDef * os_p_v, os_check__SigOpDef os_p_val);
 static os_res_bool__E__check__CheckError os_fn_check__is_in_str_vec_q__h2(os_vec__Vec__string__String const * os_p_xs, os_string__String const * os_p_s);
 static bool os_fn_hashmap__contains_q__string__String__types__Ty(os_hashmap__HashMap__string__String__types__Ty const * os_p_m, os_string__String const * os_p_key);
-static size_t os_fn_hashmap__find_slot__string__String__vec__Vec__types__Ty(os_hashmap__HashMap__string__String__vec__Vec__types__Ty const * os_p_m, os_string__String const * os_p_key);
 static os_res_void__E__check__CheckError os_fn_check__unify_inst_ast_bang__h2(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_vec__Vec__ast__SExpr const * os_p_xs, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_list_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_cxs, os_ast__Span os_p_sp, os_vec__Vec__check__WhereClause * os_p_out);
 static void os_fn_hashmap__rehash_bang__string__String__check__GenFnDef__def(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__GenFnDef__def(os_hashmap__HashMap__string__String__check__GenFnDef const * os_p_m, os_string__String const * os_p_key);
 static bool os_fn_hashmap__insert_bang__string__String__check__GenStructDef__def(os_hashmap__HashMap__string__String__check__GenStructDef * os_p_m, os_string__String os_p_key, os_check__GenStructDef os_p_val);
@@ -3375,6 +3545,7 @@ static void os_fn_vec__reserve_bang__ir__ExternFnIR__def(os_vec__Vec__ir__Extern
 static void os_fn_vec__push_bang__check__SigOpDef__def(os_vec__Vec__check__SigOpDef * os_p_v, os_check__SigOpDef os_p_val);
 static os_res_bool__E__check__CheckError os_fn_check__is_in_str_vec_q__def(os_vec__Vec__string__String const * os_p_xs, os_string__String const * os_p_s);
 static os_res_void__E__check__CheckError os_fn_check__unify_inst_ast_bang__def(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_vec__Vec__ast__SExpr const * os_p_xs, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out);
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_list_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_cxs, os_ast__Span os_p_sp, os_vec__Vec__check__WhereClause * os_p_out);
 static void os_fn_hashmap__rehash_bang__string__String__check__GenFnDef__h3(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_m, size_t os_p_new_cap);
 static size_t os_fn_hashmap__find_insert_slot__string__String__check__GenFnDef__h3(os_hashmap__HashMap__string__String__check__GenFnDef const * os_p_m, os_string__String const * os_p_key);
 static bool os_fn_hashmap__insert_bang__string__String__check__GenStructDef__h3(os_hashmap__HashMap__string__String__check__GenStructDef * os_p_m, os_string__String os_p_key, os_check__GenStructDef os_p_val);
@@ -3529,6 +3700,10 @@ static inline OS_MAYBE_UNUSED void os_drop__c40Box_c32types__Ty_c41(os_types__Ty
     free(*p);
     *p = NULL;
   }
+}
+
+static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__bool(os_hashmap__HashMap__string__String__bool *p) {
+  os_impl_Drop_hashmap__HashMap__string__String__bool__def(p);
 }
 
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__ir__ExprIR(os_vec__Vec__ir__ExprIR *p) {
@@ -3801,6 +3976,10 @@ static inline OS_MAYBE_UNUSED void os_drop_check__VarEntry(os_check__VarEntry *p
   os_drop_types__Ty(&p->ty);
 }
 
+static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__check__WhereClause(os_vec__Vec__check__WhereClause *p) {
+  os_impl_Drop_vec__Vec__check__WhereClause__def(p);
+}
+
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__string__String(os_vec__Vec__string__String *p) {
   os_impl_Drop_vec__Vec__string__String__def(p);
 }
@@ -3853,10 +4032,6 @@ static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__ir__HandlerOpIR(os_vec__Vec
 
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__ir__ParamDef(os_vec__Vec__ir__ParamDef *p) {
   os_impl_Drop_vec__Vec__ir__ParamDef__def(p);
-}
-
-static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__bool(os_hashmap__HashMap__string__String__bool *p) {
-  os_impl_Drop_hashmap__HashMap__string__String__bool__def(p);
 }
 
 static inline OS_MAYBE_UNUSED void os_drop_codegen__T1Target(os_codegen__T1Target *p) {
@@ -3962,6 +4137,8 @@ static inline OS_MAYBE_UNUSED void os_drop_types__TypeRegistry(os_types__TypeReg
   os_drop_vec__Vec__types__Ty(&p->drop_types);
   os_drop_hashmap__HashMap__string__String__bool(&p->drop_seen);
   os_drop_hashmap__HashMap__string__String__string__String(&p->custom_drops);
+  os_drop_hashmap__HashMap__string__String__bool(&p->send_impls);
+  os_drop_hashmap__HashMap__string__String__bool(&p->sync_impls);
 }
 
 static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__ir__ExternFnIR(os_vec__Vec__ir__ExternFnIR *p) {
@@ -4017,6 +4194,10 @@ static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__che
   os_impl_Drop_hashmap__HashMap__string__String__check__GenFnDef__def(p);
 }
 
+static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl *p) {
+  os_impl_Drop_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl__def(p);
+}
+
 static inline OS_MAYBE_UNUSED void os_drop_hashmap__HashMap__string__String__vec__Vec__types__Ty(os_hashmap__HashMap__string__String__vec__Vec__types__Ty *p) {
   os_impl_Drop_hashmap__HashMap__string__String__vec__Vec__types__Ty__def(p);
 }
@@ -4050,6 +4231,7 @@ static inline OS_MAYBE_UNUSED void os_drop_check__Checker(os_check__Checker *p) 
   os_drop_hashmap__HashMap__string__String__check__GenStructDef(&p->gen_structs);
   os_drop_hashmap__HashMap__string__String__check__GenEnumDef(&p->gen_enums);
   os_drop_hashmap__HashMap__string__String__check__GenFnDef(&p->gen_fns);
+  os_drop_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl(&p->gen_marker_impls);
   os_drop_hashmap__HashMap__string__String__string__String(&p->inst_base);
   os_drop_hashmap__HashMap__string__String__vec__Vec__types__Ty(&p->inst_args);
   os_drop_hashmap__HashMap__string__String__types__Ty(&p->type_env);
@@ -4197,6 +4379,11 @@ static inline OS_MAYBE_UNUSED void os_drop_check__SigOpDef(os_check__SigOpDef *p
   os_drop_ast__SExpr(&p->ret_ast);
 }
 
+static inline OS_MAYBE_UNUSED void os_drop_check__WhereClause(os_check__WhereClause *p) {
+  os_drop_string__String(&p->trait_name);
+  os_drop_ast__SExpr(&p->target);
+}
+
 static inline OS_MAYBE_UNUSED void os_drop_check__ModInfo(os_check__ModInfo *p) {
   os_drop_string__String(&p->path);
   os_drop_string__String(&p->prefix);
@@ -4224,6 +4411,7 @@ static inline OS_MAYBE_UNUSED void os_drop_check__FnSig(os_check__FnSig *p) {
 static inline OS_MAYBE_UNUSED void os_drop_check__GenStructDef(os_check__GenStructDef *p) {
   os_drop_string__String(&p->canon_name);
   os_drop_vec__Vec__string__String(&p->tparams);
+  os_drop_vec__Vec__check__WhereClause(&p->bounds);
   os_drop_vec__Vec__ast__SExpr(&p->fields_ast);
   os_drop_string__String(&p->drop_self);
   os_drop_vec__Vec__ast__SExpr(&p->drop_body);
@@ -4232,6 +4420,7 @@ static inline OS_MAYBE_UNUSED void os_drop_check__GenStructDef(os_check__GenStru
 static inline OS_MAYBE_UNUSED void os_drop_check__GenEnumDef(os_check__GenEnumDef *p) {
   os_drop_string__String(&p->canon_name);
   os_drop_vec__Vec__string__String(&p->tparams);
+  os_drop_vec__Vec__check__WhereClause(&p->bounds);
   os_drop_vec__Vec__ast__SExpr(&p->variants_ast);
   os_drop_string__String(&p->drop_self);
   os_drop_vec__Vec__ast__SExpr(&p->drop_body);
@@ -4240,12 +4429,23 @@ static inline OS_MAYBE_UNUSED void os_drop_check__GenEnumDef(os_check__GenEnumDe
 static inline OS_MAYBE_UNUSED void os_drop_check__GenFnDef(os_check__GenFnDef *p) {
   os_drop_string__String(&p->canon_name);
   os_drop_vec__Vec__string__String(&p->tparams);
+  os_drop_vec__Vec__check__WhereClause(&p->bounds);
   os_drop_vec__Vec__ast__SExpr(&p->param_asts);
   os_drop_ast__SExpr(&p->ret_ast);
   os_drop_vec__Vec__string__String(&p->param_nms);
   os_drop_vec__Vec__ast__SExpr(&p->body_ast);
   os_drop_string__String(&p->abort_eff);
   os_drop_types__Ty(&p->abort_ty);
+}
+
+static inline OS_MAYBE_UNUSED void os_drop_check__GenMarkerImpl(os_check__GenMarkerImpl *p) {
+  os_drop_vec__Vec__string__String(&p->tparams);
+  os_drop_vec__Vec__check__WhereClause(&p->bounds);
+  os_drop_string__String(&p->trait_nm);
+}
+
+static inline OS_MAYBE_UNUSED void os_drop_vec__Vec__check__GenMarkerImpl(os_vec__Vec__check__GenMarkerImpl *p) {
+  os_impl_Drop_vec__Vec__check__GenMarkerImpl__def(p);
 }
 
 static inline OS_MAYBE_UNUSED void os_drop_check__PendingGenFn(os_check__PendingGenFn *p) {
@@ -4478,6 +4678,40 @@ static void os_impl_Drop_vec__Vec__types__Ty__def(os_vec__Vec__types__Ty * os_p_
   }
 }
 
+static void os_impl_Drop_hashmap__HashMap__string__String__bool__def(os_hashmap__HashMap__string__String__bool * os_p_self) {
+  if (!(((((os_p_self)->states)) == NULL))) {
+    {
+      size_t os_l_c_0 = ((os_p_self)->cap);
+      {
+        size_t os_l_i_1 = ((size_t)(INT64_C(0)));
+        while (1) {
+          if (os_l_i_1 < os_l_c_0) {
+            {
+              uint8_t os_l_st_2 = (*((((os_p_self)->states) + os_l_i_1)));
+              if (os_l_st_2 == ((uint8_t)(INT64_C(1)))) {
+                os_drop_string__String((((os_p_self)->keys) + os_l_i_1));
+              }
+            }
+            size_t _rc0 = (os_l_i_1 + ((size_t)(INT64_C(1))));
+            os_l_i_1 = _rc0;
+            continue;
+          }
+          break;
+        }
+      }
+    }
+    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->states))));
+    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->keys))));
+    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->vals))));
+    ((os_p_self)->states) = ((uint8_t *)NULL);
+    ((os_p_self)->keys) = ((os_string__String *)NULL);
+    ((os_p_self)->vals) = ((bool *)NULL);
+    ((os_p_self)->len) = ((size_t)(INT64_C(0)));
+    ((os_p_self)->used) = ((size_t)(INT64_C(0)));
+    ((os_p_self)->cap) = ((size_t)(INT64_C(0)));
+  }
+}
+
 static void os_impl_Drop_vec__Vec__ir__ExprIR__def(os_vec__Vec__ir__ExprIR * os_p_self) {
   if (!(((((os_p_self)->data)) == NULL))) {
     {
@@ -4569,6 +4803,30 @@ static void os_impl_Drop_vec__Vec__ir__MatchArm__def(os_vec__Vec__ir__MatchArm *
     }
     os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->data))));
     ((os_p_self)->data) = ((os_ir__MatchArm *)NULL);
+    ((os_p_self)->len) = ((size_t)(INT64_C(0)));
+    ((os_p_self)->cap) = ((size_t)(INT64_C(0)));
+  }
+}
+
+static void os_impl_Drop_vec__Vec__check__WhereClause__def(os_vec__Vec__check__WhereClause * os_p_self) {
+  if (!(((((os_p_self)->data)) == NULL))) {
+    {
+      size_t os_l_n_0 = ((os_p_self)->len);
+      {
+        size_t os_l_i_1 = ((size_t)(INT64_C(0)));
+        while (1) {
+          if (os_l_i_1 < os_l_n_0) {
+            os_drop_check__WhereClause((((os_p_self)->data) + os_l_i_1));
+            size_t _rc0 = (os_l_i_1 + ((size_t)(INT64_C(1))));
+            os_l_i_1 = _rc0;
+            continue;
+          }
+          break;
+        }
+      }
+    }
+    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->data))));
+    ((os_p_self)->data) = ((os_check__WhereClause *)NULL);
     ((os_p_self)->len) = ((size_t)(INT64_C(0)));
     ((os_p_self)->cap) = ((size_t)(INT64_C(0)));
   }
@@ -4772,40 +5030,6 @@ static void os_impl_Drop_vec__Vec__ir__ParamDef__def(os_vec__Vec__ir__ParamDef *
     os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->data))));
     ((os_p_self)->data) = ((os_ir__ParamDef *)NULL);
     ((os_p_self)->len) = ((size_t)(INT64_C(0)));
-    ((os_p_self)->cap) = ((size_t)(INT64_C(0)));
-  }
-}
-
-static void os_impl_Drop_hashmap__HashMap__string__String__bool__def(os_hashmap__HashMap__string__String__bool * os_p_self) {
-  if (!(((((os_p_self)->states)) == NULL))) {
-    {
-      size_t os_l_c_0 = ((os_p_self)->cap);
-      {
-        size_t os_l_i_1 = ((size_t)(INT64_C(0)));
-        while (1) {
-          if (os_l_i_1 < os_l_c_0) {
-            {
-              uint8_t os_l_st_2 = (*((((os_p_self)->states) + os_l_i_1)));
-              if (os_l_st_2 == ((uint8_t)(INT64_C(1)))) {
-                os_drop_string__String((((os_p_self)->keys) + os_l_i_1));
-              }
-            }
-            size_t _rc0 = (os_l_i_1 + ((size_t)(INT64_C(1))));
-            os_l_i_1 = _rc0;
-            continue;
-          }
-          break;
-        }
-      }
-    }
-    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->states))));
-    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->keys))));
-    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->vals))));
-    ((os_p_self)->states) = ((uint8_t *)NULL);
-    ((os_p_self)->keys) = ((os_string__String *)NULL);
-    ((os_p_self)->vals) = ((bool *)NULL);
-    ((os_p_self)->len) = ((size_t)(INT64_C(0)));
-    ((os_p_self)->used) = ((size_t)(INT64_C(0)));
     ((os_p_self)->cap) = ((size_t)(INT64_C(0)));
   }
 }
@@ -5367,6 +5591,41 @@ static void os_impl_Drop_hashmap__HashMap__string__String__check__GenFnDef__def(
   }
 }
 
+static void os_impl_Drop_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl__def(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_self) {
+  if (!(((((os_p_self)->states)) == NULL))) {
+    {
+      size_t os_l_c_0 = ((os_p_self)->cap);
+      {
+        size_t os_l_i_1 = ((size_t)(INT64_C(0)));
+        while (1) {
+          if (os_l_i_1 < os_l_c_0) {
+            {
+              uint8_t os_l_st_2 = (*((((os_p_self)->states) + os_l_i_1)));
+              if (os_l_st_2 == ((uint8_t)(INT64_C(1)))) {
+                os_drop_string__String((((os_p_self)->keys) + os_l_i_1));
+                os_drop_vec__Vec__check__GenMarkerImpl((((os_p_self)->vals) + os_l_i_1));
+              }
+            }
+            size_t _rc0 = (os_l_i_1 + ((size_t)(INT64_C(1))));
+            os_l_i_1 = _rc0;
+            continue;
+          }
+          break;
+        }
+      }
+    }
+    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->states))));
+    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->keys))));
+    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->vals))));
+    ((os_p_self)->states) = ((uint8_t *)NULL);
+    ((os_p_self)->keys) = ((os_string__String *)NULL);
+    ((os_p_self)->vals) = ((os_vec__Vec__check__GenMarkerImpl *)NULL);
+    ((os_p_self)->len) = ((size_t)(INT64_C(0)));
+    ((os_p_self)->used) = ((size_t)(INT64_C(0)));
+    ((os_p_self)->cap) = ((size_t)(INT64_C(0)));
+  }
+}
+
 static void os_impl_Drop_hashmap__HashMap__string__String__vec__Vec__types__Ty__def(os_hashmap__HashMap__string__String__vec__Vec__types__Ty * os_p_self) {
   if (!(((((os_p_self)->states)) == NULL))) {
     {
@@ -5610,6 +5869,30 @@ static void os_impl_Drop_vec__Vec__str__def(os_vec__Vec__str * os_p_self) {
     }
     os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->data))));
     ((os_p_self)->data) = ((const char * *)NULL);
+    ((os_p_self)->len) = ((size_t)(INT64_C(0)));
+    ((os_p_self)->cap) = ((size_t)(INT64_C(0)));
+  }
+}
+
+static void os_impl_Drop_vec__Vec__check__GenMarkerImpl__def(os_vec__Vec__check__GenMarkerImpl * os_p_self) {
+  if (!(((((os_p_self)->data)) == NULL))) {
+    {
+      size_t os_l_n_0 = ((os_p_self)->len);
+      {
+        size_t os_l_i_1 = ((size_t)(INT64_C(0)));
+        while (1) {
+          if (os_l_i_1 < os_l_n_0) {
+            os_drop_check__GenMarkerImpl((((os_p_self)->data) + os_l_i_1));
+            size_t _rc0 = (os_l_i_1 + ((size_t)(INT64_C(1))));
+            os_l_i_1 = _rc0;
+            continue;
+          }
+          break;
+        }
+      }
+    }
+    os_h_alloc__Alloc_def_free(((void *)(((os_p_self)->data))));
+    ((os_p_self)->data) = ((os_check__GenMarkerImpl *)NULL);
     ((os_p_self)->len) = ((size_t)(INT64_C(0)));
     ((os_p_self)->cap) = ((size_t)(INT64_C(0)));
   }
@@ -6015,7 +6298,7 @@ static os_vec__Vec__str os_fn_vec__new__str(void) {
 }
 
 static void os_fn_print_help_bang(void) {
-  os_fn_io__println_bang("opus-sys-sh 0.5.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Native Multithreaded Split-C)");
+  os_fn_io__println_bang("opus-sys-sh 0.6.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Send/Sync + Native Split-C)");
   os_fn_io__println_bang("Usage:");
   os_fn_io__println_bang("  opus-sys-sh parse [--dump] [--stats] <file.op|.opi> [more files...]");
   os_fn_io__println_bang("  opus-sys-sh check [--stats] <file.op|.opi>");
@@ -7926,26 +8209,27 @@ static os_check__Checker os_fn_check__new_checker__h2(void) {
     os_hashmap__HashMap__string__String__check__GenStructDef os_l_gsts_5 = os_fn_hashmap__new__string__String__check__GenStructDef();
     os_hashmap__HashMap__string__String__check__GenEnumDef os_l_gens_6 = os_fn_hashmap__new__string__String__check__GenEnumDef();
     os_hashmap__HashMap__string__String__check__GenFnDef os_l_gfns_7 = os_fn_hashmap__new__string__String__check__GenFnDef();
-    os_hashmap__HashMap__string__String__string__String os_l_ib_8 = os_fn_hashmap__new__string__String__string__String();
-    os_hashmap__HashMap__string__String__vec__Vec__types__Ty os_l_ia_9 = os_fn_hashmap__new__string__String__vec__Vec__types__Ty();
-    os_hashmap__HashMap__string__String__types__Ty os_l_tenv_10 = os_fn_hashmap__new__string__String__types__Ty();
-    os_vec__Vec__check__PendingGenFn os_l_pfns_11 = os_fn_vec__new__check__PendingGenFn();
-    os_hashmap__HashMap__string__String__check__FnSig os_l_fns_12 = os_fn_hashmap__new__string__String__check__FnSig();
-    os_hashmap__HashMap__string__String__check__GlobalSig os_l_globs_13 = os_fn_hashmap__new__string__String__check__GlobalSig();
-    os_hashmap__HashMap__string__String__check__VariantInfo os_l_vmap_14 = os_fn_hashmap__new__string__String__check__VariantInfo();
-    os_vec__Vec__check__VarEntry os_l_vs_15 = os_fn_vec__new__check__VarEntry();
-    os_string__String os_l_lnm_16 = os_fn_string__new();
-    os_vec__Vec__types__Ty os_l_lpt_17 = os_fn_vec__new__types__Ty();
-    os_string__String os_l_cfn_18 = os_fn_string__new();
-    os_string__String os_l_caeff_19 = os_fn_string__new();
-    os_types__Ty os_l_caty_20 = os_fn_types__t_void();
-    os_vec__Vec__check__AbortTarget os_l_atg_21 = os_fn_vec__new__check__AbortTarget();
-    os_vec__Vec__ir__HandlerT2Def os_l_hs_22 = os_fn_vec__new__ir__HandlerT2Def();
-    os_vec__Vec__ir__ExternFnIR os_l_exts_23 = os_fn_vec__new__ir__ExternFnIR();
-    os_hashmap__HashMap__string__String__bool os_l_exseen_24 = os_fn_hashmap__new__string__String__bool();
-    os_vec__Vec__ir__GlobalIR os_l_girs_25 = os_fn_vec__new__ir__GlobalIR();
-    os_vec__Vec__ir__FnIR os_l_firs_26 = os_fn_vec__new__ir__FnIR();
-    _lr0 = ((os_check__Checker){ os_l_reg_0, os_l_mods_1, os_l_mbp_2, ((size_t)(INT64_C(0))), os_l_sigs_3, os_l_impls_4, os_l_gsts_5, os_l_gens_6, os_l_gfns_7, os_l_ib_8, os_l_ia_9, os_l_tenv_10, os_l_pfns_11, os_l_fns_12, os_l_globs_13, os_l_vmap_14, os_l_vs_15, ((size_t)(INT64_C(0))), false, false, os_l_lnm_16, ((size_t)(INT64_C(0))), os_l_lpt_17, os_l_cfn_18, os_l_caeff_19, os_l_caty_20, false, os_l_atg_21, os_l_hs_22, ((size_t)(INT64_C(1))), os_l_exts_23, os_l_exseen_24, os_l_girs_25, os_l_firs_26, ((size_t)(INT64_C(1))) });
+    os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl os_l_gmis_8 = os_fn_hashmap__new__string__String__vec__Vec__check__GenMarkerImpl();
+    os_hashmap__HashMap__string__String__string__String os_l_ib_9 = os_fn_hashmap__new__string__String__string__String();
+    os_hashmap__HashMap__string__String__vec__Vec__types__Ty os_l_ia_10 = os_fn_hashmap__new__string__String__vec__Vec__types__Ty();
+    os_hashmap__HashMap__string__String__types__Ty os_l_tenv_11 = os_fn_hashmap__new__string__String__types__Ty();
+    os_vec__Vec__check__PendingGenFn os_l_pfns_12 = os_fn_vec__new__check__PendingGenFn();
+    os_hashmap__HashMap__string__String__check__FnSig os_l_fns_13 = os_fn_hashmap__new__string__String__check__FnSig();
+    os_hashmap__HashMap__string__String__check__GlobalSig os_l_globs_14 = os_fn_hashmap__new__string__String__check__GlobalSig();
+    os_hashmap__HashMap__string__String__check__VariantInfo os_l_vmap_15 = os_fn_hashmap__new__string__String__check__VariantInfo();
+    os_vec__Vec__check__VarEntry os_l_vs_16 = os_fn_vec__new__check__VarEntry();
+    os_string__String os_l_lnm_17 = os_fn_string__new();
+    os_vec__Vec__types__Ty os_l_lpt_18 = os_fn_vec__new__types__Ty();
+    os_string__String os_l_cfn_19 = os_fn_string__new();
+    os_string__String os_l_caeff_20 = os_fn_string__new();
+    os_types__Ty os_l_caty_21 = os_fn_types__t_void();
+    os_vec__Vec__check__AbortTarget os_l_atg_22 = os_fn_vec__new__check__AbortTarget();
+    os_vec__Vec__ir__HandlerT2Def os_l_hs_23 = os_fn_vec__new__ir__HandlerT2Def();
+    os_vec__Vec__ir__ExternFnIR os_l_exts_24 = os_fn_vec__new__ir__ExternFnIR();
+    os_hashmap__HashMap__string__String__bool os_l_exseen_25 = os_fn_hashmap__new__string__String__bool();
+    os_vec__Vec__ir__GlobalIR os_l_girs_26 = os_fn_vec__new__ir__GlobalIR();
+    os_vec__Vec__ir__FnIR os_l_firs_27 = os_fn_vec__new__ir__FnIR();
+    _lr0 = ((os_check__Checker){ os_l_reg_0, os_l_mods_1, os_l_mbp_2, ((size_t)(INT64_C(0))), os_l_sigs_3, os_l_impls_4, os_l_gsts_5, os_l_gens_6, os_l_gfns_7, os_l_gmis_8, os_l_ib_9, os_l_ia_10, os_l_tenv_11, os_l_pfns_12, os_l_fns_13, os_l_globs_14, os_l_vmap_15, os_l_vs_16, ((size_t)(INT64_C(0))), false, false, os_l_lnm_17, ((size_t)(INT64_C(0))), os_l_lpt_18, os_l_cfn_19, os_l_caeff_20, os_l_caty_21, false, os_l_atg_22, os_l_hs_23, ((size_t)(INT64_C(1))), os_l_exts_24, os_l_exseen_25, os_l_girs_26, os_l_firs_27, ((size_t)(INT64_C(1))) });
   }
   return _lr0;
 }
@@ -8110,26 +8394,27 @@ static os_check__Checker os_fn_check__new_checker__def(void) {
     os_hashmap__HashMap__string__String__check__GenStructDef os_l_gsts_5 = os_fn_hashmap__new__string__String__check__GenStructDef();
     os_hashmap__HashMap__string__String__check__GenEnumDef os_l_gens_6 = os_fn_hashmap__new__string__String__check__GenEnumDef();
     os_hashmap__HashMap__string__String__check__GenFnDef os_l_gfns_7 = os_fn_hashmap__new__string__String__check__GenFnDef();
-    os_hashmap__HashMap__string__String__string__String os_l_ib_8 = os_fn_hashmap__new__string__String__string__String();
-    os_hashmap__HashMap__string__String__vec__Vec__types__Ty os_l_ia_9 = os_fn_hashmap__new__string__String__vec__Vec__types__Ty();
-    os_hashmap__HashMap__string__String__types__Ty os_l_tenv_10 = os_fn_hashmap__new__string__String__types__Ty();
-    os_vec__Vec__check__PendingGenFn os_l_pfns_11 = os_fn_vec__new__check__PendingGenFn();
-    os_hashmap__HashMap__string__String__check__FnSig os_l_fns_12 = os_fn_hashmap__new__string__String__check__FnSig();
-    os_hashmap__HashMap__string__String__check__GlobalSig os_l_globs_13 = os_fn_hashmap__new__string__String__check__GlobalSig();
-    os_hashmap__HashMap__string__String__check__VariantInfo os_l_vmap_14 = os_fn_hashmap__new__string__String__check__VariantInfo();
-    os_vec__Vec__check__VarEntry os_l_vs_15 = os_fn_vec__new__check__VarEntry();
-    os_string__String os_l_lnm_16 = os_fn_string__new();
-    os_vec__Vec__types__Ty os_l_lpt_17 = os_fn_vec__new__types__Ty();
-    os_string__String os_l_cfn_18 = os_fn_string__new();
-    os_string__String os_l_caeff_19 = os_fn_string__new();
-    os_types__Ty os_l_caty_20 = os_fn_types__t_void();
-    os_vec__Vec__check__AbortTarget os_l_atg_21 = os_fn_vec__new__check__AbortTarget();
-    os_vec__Vec__ir__HandlerT2Def os_l_hs_22 = os_fn_vec__new__ir__HandlerT2Def();
-    os_vec__Vec__ir__ExternFnIR os_l_exts_23 = os_fn_vec__new__ir__ExternFnIR();
-    os_hashmap__HashMap__string__String__bool os_l_exseen_24 = os_fn_hashmap__new__string__String__bool();
-    os_vec__Vec__ir__GlobalIR os_l_girs_25 = os_fn_vec__new__ir__GlobalIR();
-    os_vec__Vec__ir__FnIR os_l_firs_26 = os_fn_vec__new__ir__FnIR();
-    _lr0 = ((os_check__Checker){ os_l_reg_0, os_l_mods_1, os_l_mbp_2, ((size_t)(INT64_C(0))), os_l_sigs_3, os_l_impls_4, os_l_gsts_5, os_l_gens_6, os_l_gfns_7, os_l_ib_8, os_l_ia_9, os_l_tenv_10, os_l_pfns_11, os_l_fns_12, os_l_globs_13, os_l_vmap_14, os_l_vs_15, ((size_t)(INT64_C(0))), false, false, os_l_lnm_16, ((size_t)(INT64_C(0))), os_l_lpt_17, os_l_cfn_18, os_l_caeff_19, os_l_caty_20, false, os_l_atg_21, os_l_hs_22, ((size_t)(INT64_C(1))), os_l_exts_23, os_l_exseen_24, os_l_girs_25, os_l_firs_26, ((size_t)(INT64_C(1))) });
+    os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl os_l_gmis_8 = os_fn_hashmap__new__string__String__vec__Vec__check__GenMarkerImpl();
+    os_hashmap__HashMap__string__String__string__String os_l_ib_9 = os_fn_hashmap__new__string__String__string__String();
+    os_hashmap__HashMap__string__String__vec__Vec__types__Ty os_l_ia_10 = os_fn_hashmap__new__string__String__vec__Vec__types__Ty();
+    os_hashmap__HashMap__string__String__types__Ty os_l_tenv_11 = os_fn_hashmap__new__string__String__types__Ty();
+    os_vec__Vec__check__PendingGenFn os_l_pfns_12 = os_fn_vec__new__check__PendingGenFn();
+    os_hashmap__HashMap__string__String__check__FnSig os_l_fns_13 = os_fn_hashmap__new__string__String__check__FnSig();
+    os_hashmap__HashMap__string__String__check__GlobalSig os_l_globs_14 = os_fn_hashmap__new__string__String__check__GlobalSig();
+    os_hashmap__HashMap__string__String__check__VariantInfo os_l_vmap_15 = os_fn_hashmap__new__string__String__check__VariantInfo();
+    os_vec__Vec__check__VarEntry os_l_vs_16 = os_fn_vec__new__check__VarEntry();
+    os_string__String os_l_lnm_17 = os_fn_string__new();
+    os_vec__Vec__types__Ty os_l_lpt_18 = os_fn_vec__new__types__Ty();
+    os_string__String os_l_cfn_19 = os_fn_string__new();
+    os_string__String os_l_caeff_20 = os_fn_string__new();
+    os_types__Ty os_l_caty_21 = os_fn_types__t_void();
+    os_vec__Vec__check__AbortTarget os_l_atg_22 = os_fn_vec__new__check__AbortTarget();
+    os_vec__Vec__ir__HandlerT2Def os_l_hs_23 = os_fn_vec__new__ir__HandlerT2Def();
+    os_vec__Vec__ir__ExternFnIR os_l_exts_24 = os_fn_vec__new__ir__ExternFnIR();
+    os_hashmap__HashMap__string__String__bool os_l_exseen_25 = os_fn_hashmap__new__string__String__bool();
+    os_vec__Vec__ir__GlobalIR os_l_girs_26 = os_fn_vec__new__ir__GlobalIR();
+    os_vec__Vec__ir__FnIR os_l_firs_27 = os_fn_vec__new__ir__FnIR();
+    _lr0 = ((os_check__Checker){ os_l_reg_0, os_l_mods_1, os_l_mbp_2, ((size_t)(INT64_C(0))), os_l_sigs_3, os_l_impls_4, os_l_gsts_5, os_l_gens_6, os_l_gfns_7, os_l_gmis_8, os_l_ib_9, os_l_ia_10, os_l_tenv_11, os_l_pfns_12, os_l_fns_13, os_l_globs_14, os_l_vmap_15, os_l_vs_16, ((size_t)(INT64_C(0))), false, false, os_l_lnm_17, ((size_t)(INT64_C(0))), os_l_lpt_18, os_l_cfn_19, os_l_caeff_20, os_l_caty_21, false, os_l_atg_22, os_l_hs_23, ((size_t)(INT64_C(1))), os_l_exts_24, os_l_exseen_25, os_l_girs_26, os_l_firs_27, ((size_t)(INT64_C(1))) });
   }
   return _lr0;
 }
@@ -8323,26 +8608,27 @@ static os_check__Checker os_fn_check__new_checker__h3(void) {
     os_hashmap__HashMap__string__String__check__GenStructDef os_l_gsts_5 = os_fn_hashmap__new__string__String__check__GenStructDef();
     os_hashmap__HashMap__string__String__check__GenEnumDef os_l_gens_6 = os_fn_hashmap__new__string__String__check__GenEnumDef();
     os_hashmap__HashMap__string__String__check__GenFnDef os_l_gfns_7 = os_fn_hashmap__new__string__String__check__GenFnDef();
-    os_hashmap__HashMap__string__String__string__String os_l_ib_8 = os_fn_hashmap__new__string__String__string__String();
-    os_hashmap__HashMap__string__String__vec__Vec__types__Ty os_l_ia_9 = os_fn_hashmap__new__string__String__vec__Vec__types__Ty();
-    os_hashmap__HashMap__string__String__types__Ty os_l_tenv_10 = os_fn_hashmap__new__string__String__types__Ty();
-    os_vec__Vec__check__PendingGenFn os_l_pfns_11 = os_fn_vec__new__check__PendingGenFn();
-    os_hashmap__HashMap__string__String__check__FnSig os_l_fns_12 = os_fn_hashmap__new__string__String__check__FnSig();
-    os_hashmap__HashMap__string__String__check__GlobalSig os_l_globs_13 = os_fn_hashmap__new__string__String__check__GlobalSig();
-    os_hashmap__HashMap__string__String__check__VariantInfo os_l_vmap_14 = os_fn_hashmap__new__string__String__check__VariantInfo();
-    os_vec__Vec__check__VarEntry os_l_vs_15 = os_fn_vec__new__check__VarEntry();
-    os_string__String os_l_lnm_16 = os_fn_string__new();
-    os_vec__Vec__types__Ty os_l_lpt_17 = os_fn_vec__new__types__Ty();
-    os_string__String os_l_cfn_18 = os_fn_string__new();
-    os_string__String os_l_caeff_19 = os_fn_string__new();
-    os_types__Ty os_l_caty_20 = os_fn_types__t_void();
-    os_vec__Vec__check__AbortTarget os_l_atg_21 = os_fn_vec__new__check__AbortTarget();
-    os_vec__Vec__ir__HandlerT2Def os_l_hs_22 = os_fn_vec__new__ir__HandlerT2Def();
-    os_vec__Vec__ir__ExternFnIR os_l_exts_23 = os_fn_vec__new__ir__ExternFnIR();
-    os_hashmap__HashMap__string__String__bool os_l_exseen_24 = os_fn_hashmap__new__string__String__bool();
-    os_vec__Vec__ir__GlobalIR os_l_girs_25 = os_fn_vec__new__ir__GlobalIR();
-    os_vec__Vec__ir__FnIR os_l_firs_26 = os_fn_vec__new__ir__FnIR();
-    _lr0 = ((os_check__Checker){ os_l_reg_0, os_l_mods_1, os_l_mbp_2, ((size_t)(INT64_C(0))), os_l_sigs_3, os_l_impls_4, os_l_gsts_5, os_l_gens_6, os_l_gfns_7, os_l_ib_8, os_l_ia_9, os_l_tenv_10, os_l_pfns_11, os_l_fns_12, os_l_globs_13, os_l_vmap_14, os_l_vs_15, ((size_t)(INT64_C(0))), false, false, os_l_lnm_16, ((size_t)(INT64_C(0))), os_l_lpt_17, os_l_cfn_18, os_l_caeff_19, os_l_caty_20, false, os_l_atg_21, os_l_hs_22, ((size_t)(INT64_C(1))), os_l_exts_23, os_l_exseen_24, os_l_girs_25, os_l_firs_26, ((size_t)(INT64_C(1))) });
+    os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl os_l_gmis_8 = os_fn_hashmap__new__string__String__vec__Vec__check__GenMarkerImpl();
+    os_hashmap__HashMap__string__String__string__String os_l_ib_9 = os_fn_hashmap__new__string__String__string__String();
+    os_hashmap__HashMap__string__String__vec__Vec__types__Ty os_l_ia_10 = os_fn_hashmap__new__string__String__vec__Vec__types__Ty();
+    os_hashmap__HashMap__string__String__types__Ty os_l_tenv_11 = os_fn_hashmap__new__string__String__types__Ty();
+    os_vec__Vec__check__PendingGenFn os_l_pfns_12 = os_fn_vec__new__check__PendingGenFn();
+    os_hashmap__HashMap__string__String__check__FnSig os_l_fns_13 = os_fn_hashmap__new__string__String__check__FnSig();
+    os_hashmap__HashMap__string__String__check__GlobalSig os_l_globs_14 = os_fn_hashmap__new__string__String__check__GlobalSig();
+    os_hashmap__HashMap__string__String__check__VariantInfo os_l_vmap_15 = os_fn_hashmap__new__string__String__check__VariantInfo();
+    os_vec__Vec__check__VarEntry os_l_vs_16 = os_fn_vec__new__check__VarEntry();
+    os_string__String os_l_lnm_17 = os_fn_string__new();
+    os_vec__Vec__types__Ty os_l_lpt_18 = os_fn_vec__new__types__Ty();
+    os_string__String os_l_cfn_19 = os_fn_string__new();
+    os_string__String os_l_caeff_20 = os_fn_string__new();
+    os_types__Ty os_l_caty_21 = os_fn_types__t_void();
+    os_vec__Vec__check__AbortTarget os_l_atg_22 = os_fn_vec__new__check__AbortTarget();
+    os_vec__Vec__ir__HandlerT2Def os_l_hs_23 = os_fn_vec__new__ir__HandlerT2Def();
+    os_vec__Vec__ir__ExternFnIR os_l_exts_24 = os_fn_vec__new__ir__ExternFnIR();
+    os_hashmap__HashMap__string__String__bool os_l_exseen_25 = os_fn_hashmap__new__string__String__bool();
+    os_vec__Vec__ir__GlobalIR os_l_girs_26 = os_fn_vec__new__ir__GlobalIR();
+    os_vec__Vec__ir__FnIR os_l_firs_27 = os_fn_vec__new__ir__FnIR();
+    _lr0 = ((os_check__Checker){ os_l_reg_0, os_l_mods_1, os_l_mbp_2, ((size_t)(INT64_C(0))), os_l_sigs_3, os_l_impls_4, os_l_gsts_5, os_l_gens_6, os_l_gfns_7, os_l_gmis_8, os_l_ib_9, os_l_ia_10, os_l_tenv_11, os_l_pfns_12, os_l_fns_13, os_l_globs_14, os_l_vmap_15, os_l_vs_16, ((size_t)(INT64_C(0))), false, false, os_l_lnm_17, ((size_t)(INT64_C(0))), os_l_lpt_18, os_l_cfn_19, os_l_caeff_20, os_l_caty_21, false, os_l_atg_22, os_l_hs_23, ((size_t)(INT64_C(1))), os_l_exts_24, os_l_exseen_25, os_l_girs_26, os_l_firs_27, ((size_t)(INT64_C(1))) });
   }
   return _lr0;
 }
@@ -12409,7 +12695,9 @@ static os_types__TypeRegistry os_fn_types__new_registry__h2(void) {
     os_vec__Vec__types__Ty os_l_dt_12 = os_fn_vec__new__types__Ty();
     os_hashmap__HashMap__string__String__bool os_l_ds_13 = os_fn_hashmap__new__string__String__bool();
     os_hashmap__HashMap__string__String__string__String os_l_cd_14 = os_fn_hashmap__new__string__String__string__String();
-    _lr0 = ((os_types__TypeRegistry){ os_l_s_0, os_l_so_1, os_l_e_2, os_l_eo_3, os_l_st_4, os_l_ss_5, os_l_at_6, os_l_as_7, os_l_jt_8, os_l_js_9, os_l_rt_10, os_l_rs_11, os_l_dt_12, os_l_ds_13, os_l_cd_14 });
+    os_hashmap__HashMap__string__String__bool os_l_si_15 = os_fn_hashmap__new__string__String__bool();
+    os_hashmap__HashMap__string__String__bool os_l_syi_16 = os_fn_hashmap__new__string__String__bool();
+    _lr0 = ((os_types__TypeRegistry){ os_l_s_0, os_l_so_1, os_l_e_2, os_l_eo_3, os_l_st_4, os_l_ss_5, os_l_at_6, os_l_as_7, os_l_jt_8, os_l_js_9, os_l_rt_10, os_l_rs_11, os_l_dt_12, os_l_ds_13, os_l_cd_14, os_l_si_15, os_l_syi_16 });
   }
   return _lr0;
 }
@@ -12440,6 +12728,10 @@ static os_hashmap__HashMap__string__String__check__GenEnumDef os_fn_hashmap__new
 
 static os_hashmap__HashMap__string__String__check__GenFnDef os_fn_hashmap__new__string__String__check__GenFnDef(void) {
   return ((os_hashmap__HashMap__string__String__check__GenFnDef){ ((uint8_t *)NULL), ((os_string__String *)NULL), ((os_check__GenFnDef *)NULL), ((size_t)(INT64_C(0))), ((size_t)(INT64_C(0))), ((size_t)(INT64_C(0))) });
+}
+
+static os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl os_fn_hashmap__new__string__String__vec__Vec__check__GenMarkerImpl(void) {
+  return ((os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl){ ((uint8_t *)NULL), ((os_string__String *)NULL), ((os_vec__Vec__check__GenMarkerImpl *)NULL), ((size_t)(INT64_C(0))), ((size_t)(INT64_C(0))), ((size_t)(INT64_C(0))) });
 }
 
 static os_hashmap__HashMap__string__String__string__String os_fn_hashmap__new__string__String__string__String(void) {
@@ -12576,9 +12868,13 @@ static os_res_void__E__check__CheckError os_fn_check__check_module_forms_bang__h
   if (_c2.is_err) {
     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
   }
-  os_res_void__E__check__CheckError _c3 = os_fn_check__pass3_forms_bang__h2(os_p_ck, os_p_forms, os_fn_string__new(), os_fn_types__t_void(), false);
+  os_res_void__E__check__CheckError _c3 = os_fn_check__apply_gen_marker_impls_bang__h2(os_p_ck);
   if (_c3.is_err) {
     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+  }
+  os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_forms_bang__h2(os_p_ck, os_p_forms, os_fn_string__new(), os_fn_types__t_void(), false);
+  if (_c4.is_err) {
+    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -12803,7 +13099,9 @@ static os_types__TypeRegistry os_fn_types__new_registry__def(void) {
     os_vec__Vec__types__Ty os_l_dt_12 = os_fn_vec__new__types__Ty();
     os_hashmap__HashMap__string__String__bool os_l_ds_13 = os_fn_hashmap__new__string__String__bool();
     os_hashmap__HashMap__string__String__string__String os_l_cd_14 = os_fn_hashmap__new__string__String__string__String();
-    _lr0 = ((os_types__TypeRegistry){ os_l_s_0, os_l_so_1, os_l_e_2, os_l_eo_3, os_l_st_4, os_l_ss_5, os_l_at_6, os_l_as_7, os_l_jt_8, os_l_js_9, os_l_rt_10, os_l_rs_11, os_l_dt_12, os_l_ds_13, os_l_cd_14 });
+    os_hashmap__HashMap__string__String__bool os_l_si_15 = os_fn_hashmap__new__string__String__bool();
+    os_hashmap__HashMap__string__String__bool os_l_syi_16 = os_fn_hashmap__new__string__String__bool();
+    _lr0 = ((os_types__TypeRegistry){ os_l_s_0, os_l_so_1, os_l_e_2, os_l_eo_3, os_l_st_4, os_l_ss_5, os_l_at_6, os_l_as_7, os_l_jt_8, os_l_js_9, os_l_rt_10, os_l_rs_11, os_l_dt_12, os_l_ds_13, os_l_cd_14, os_l_si_15, os_l_syi_16 });
   }
   return _lr0;
 }
@@ -12879,9 +13177,13 @@ static os_res_void__E__check__CheckError os_fn_check__check_module_forms_bang__d
   if (_c2.is_err) {
     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
   }
-  os_res_void__E__check__CheckError _c3 = os_fn_check__pass3_forms_bang__def(os_p_ck, os_p_forms, os_fn_string__new(), os_fn_types__t_void(), false);
+  os_res_void__E__check__CheckError _c3 = os_fn_check__apply_gen_marker_impls_bang__def(os_p_ck);
   if (_c3.is_err) {
     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+  }
+  os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_forms_bang__def(os_p_ck, os_p_forms, os_fn_string__new(), os_fn_types__t_void(), false);
+  if (_c4.is_err) {
+    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -13586,7 +13888,9 @@ static os_types__TypeRegistry os_fn_types__new_registry__h3(void) {
     os_vec__Vec__types__Ty os_l_dt_12 = os_fn_vec__new__types__Ty();
     os_hashmap__HashMap__string__String__bool os_l_ds_13 = os_fn_hashmap__new__string__String__bool();
     os_hashmap__HashMap__string__String__string__String os_l_cd_14 = os_fn_hashmap__new__string__String__string__String();
-    _lr0 = ((os_types__TypeRegistry){ os_l_s_0, os_l_so_1, os_l_e_2, os_l_eo_3, os_l_st_4, os_l_ss_5, os_l_at_6, os_l_as_7, os_l_jt_8, os_l_js_9, os_l_rt_10, os_l_rs_11, os_l_dt_12, os_l_ds_13, os_l_cd_14 });
+    os_hashmap__HashMap__string__String__bool os_l_si_15 = os_fn_hashmap__new__string__String__bool();
+    os_hashmap__HashMap__string__String__bool os_l_syi_16 = os_fn_hashmap__new__string__String__bool();
+    _lr0 = ((os_types__TypeRegistry){ os_l_s_0, os_l_so_1, os_l_e_2, os_l_eo_3, os_l_st_4, os_l_ss_5, os_l_at_6, os_l_as_7, os_l_jt_8, os_l_js_9, os_l_rt_10, os_l_rs_11, os_l_dt_12, os_l_ds_13, os_l_cd_14, os_l_si_15, os_l_syi_16 });
   }
   return _lr0;
 }
@@ -13662,9 +13966,13 @@ static os_res_void__E__check__CheckError os_fn_check__check_module_forms_bang__h
   if (_c2.is_err) {
     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
   }
-  os_res_void__E__check__CheckError _c3 = os_fn_check__pass3_forms_bang__h3(os_p_ck, os_p_forms, os_fn_string__new(), os_fn_types__t_void(), false);
+  os_res_void__E__check__CheckError _c3 = os_fn_check__apply_gen_marker_impls_bang__h3(os_p_ck);
   if (_c3.is_err) {
     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+  }
+  os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_forms_bang__h3(os_p_ck, os_p_forms, os_fn_string__new(), os_fn_types__t_void(), false);
+  if (_c4.is_err) {
+    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -20202,6 +20510,116 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_forms_bang__h2(os_ch
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_res_void__E__check__CheckError os_fn_check__apply_gen_marker_impls_bang__h2(os_check__Checker * os_p_ck) {
+  {
+    os_vec__Vec__string__String os_l_inst_nms_0 = os_fn_vec__new__string__String();
+    os_vec__Vec__string__String os_l_base_nms_1 = os_fn_vec__new__string__String();
+    size_t os_l_cap_2 = ((((os_p_ck)->inst_base)).cap);
+    {
+      size_t os_l_i_3 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_3 < os_l_cap_2) {
+          if ((*((((((os_p_ck)->inst_base)).states) + os_l_i_3))) == ((uint8_t)(INT64_C(1)))) {
+            {
+              os_string__String os_l_bcn_4 = os_fn_string__clone__h2((((((os_p_ck)->inst_base)).vals) + os_l_i_3));
+              if (os_fn_hashmap__contains_q__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), (&(os_l_bcn_4)))) {
+                os_fn_vec__push_bang__string__String__h2((&(os_l_inst_nms_0)), os_fn_string__clone__h2((((((os_p_ck)->inst_base)).keys) + os_l_i_3)));
+                os_fn_vec__push_bang__string__String__h2((&(os_l_base_nms_1)), os_l_bcn_4);
+              } else {
+                {
+                  os_drop_string__String(&os_l_bcn_4);
+                }
+              }
+            }
+          }
+          size_t _rc0 = (os_l_i_3 + ((size_t)(INT64_C(1))));
+          os_l_i_3 = _rc0;
+          continue;
+        }
+        break;
+      }
+    }
+    {
+      size_t os_l_ni_5 = os_fn_vec__len__string__String((&(os_l_inst_nms_0)));
+      if (os_l_ni_5 > ((size_t)(INT64_C(0)))) {
+        {
+          int32_t os_l_round_6 = (int32_t)0;
+          while (1) {
+            if (os_l_round_6 < (int32_t)12) {
+              {
+                bool os_l_changed_7 = false;
+                {
+                  size_t os_l_k_8 = ((size_t)(INT64_C(0)));
+                  while (1) {
+                    if (os_l_k_8 < os_l_ni_5) {
+                      {
+                        os_string__String os_l_inm_9 = os_fn_string__clone__h2((((os_l_inst_nms_0).data) + os_l_k_8));
+                        os_string__String os_l_bcn_10 = os_fn_string__clone__h2((((os_l_base_nms_1).data) + os_l_k_8));
+                        {
+                          size_t os_l_aslot_11 = os_fn_hashmap__find_slot__string__String__vec__Vec__types__Ty((&(((os_p_ck)->inst_args))), (&(os_l_inm_9)));
+                          size_t os_l_mslot_12 = os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), (&(os_l_bcn_10)));
+                          bool _if1;
+                          if (os_l_aslot_11 < ((((os_p_ck)->inst_args)).cap)) {
+                            _if1 = (os_l_mslot_12 < ((((os_p_ck)->gen_marker_impls)).cap));
+                          } else {
+                            _if1 = false;
+                          }
+                          if (_if1) {
+                            {
+                              os_vec__Vec__types__Ty os_l_targs_13 = os_fn_check__clone_ty_vec__h2((((((os_p_ck)->inst_args)).vals) + os_l_aslot_11));
+                              size_t os_l_nm_14 = os_fn_vec__len__check__GenMarkerImpl((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_12));
+                              {
+                                size_t os_l_gi_15 = ((size_t)(INT64_C(0)));
+                                while (1) {
+                                  if (os_l_gi_15 < os_l_nm_14) {
+                                    os_res_void__E__check__CheckError _c2 = os_fn_check__try_one_gen_marker_bang__h2(os_p_ck, (&(os_l_inm_9)), (&(os_l_bcn_10)), (&(os_l_targs_13)), os_l_gi_15, (&(os_l_changed_7)));
+                                    if (_c2.is_err) {
+                                      os_drop_vec__Vec__types__Ty(&os_l_targs_13);
+                                      os_drop_string__String(&os_l_bcn_10);
+                                      os_drop_string__String(&os_l_inm_9);
+                                      os_drop_vec__Vec__string__String(&os_l_base_nms_1);
+                                      os_drop_vec__Vec__string__String(&os_l_inst_nms_0);
+                                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+                                    }
+                                    size_t _rc3 = (os_l_gi_15 + ((size_t)(INT64_C(1))));
+                                    os_l_gi_15 = _rc3;
+                                    continue;
+                                  }
+                                  break;
+                                }
+                              }
+                              os_drop_vec__Vec__types__Ty(&os_l_targs_13);
+                            }
+                          }
+                        }
+                        os_drop_string__String(&os_l_bcn_10);
+                        os_drop_string__String(&os_l_inm_9);
+                      }
+                      size_t _rc4 = (os_l_k_8 + ((size_t)(INT64_C(1))));
+                      os_l_k_8 = _rc4;
+                      continue;
+                    }
+                    break;
+                  }
+                }
+                if (os_l_changed_7) {
+                  int32_t _rc5 = (os_l_round_6 + (int32_t)1);
+                  os_l_round_6 = _rc5;
+                  continue;
+                }
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+    os_drop_vec__Vec__string__String(&os_l_base_nms_1);
+    os_drop_vec__Vec__string__String(&os_l_inst_nms_0);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static os_res_void__E__check__CheckError os_fn_check__pass3_forms_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_forms, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2) {
   {
     {
@@ -20995,6 +21413,116 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_forms_bang__def(os_c
     }
     os_drop_types__Ty(&os_p_aty);
     os_drop_string__String(&os_p_aeff);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__apply_gen_marker_impls_bang__def(os_check__Checker * os_p_ck) {
+  {
+    os_vec__Vec__string__String os_l_inst_nms_0 = os_fn_vec__new__string__String();
+    os_vec__Vec__string__String os_l_base_nms_1 = os_fn_vec__new__string__String();
+    size_t os_l_cap_2 = ((((os_p_ck)->inst_base)).cap);
+    {
+      size_t os_l_i_3 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_3 < os_l_cap_2) {
+          if ((*((((((os_p_ck)->inst_base)).states) + os_l_i_3))) == ((uint8_t)(INT64_C(1)))) {
+            {
+              os_string__String os_l_bcn_4 = os_fn_string__clone__def((((((os_p_ck)->inst_base)).vals) + os_l_i_3));
+              if (os_fn_hashmap__contains_q__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), (&(os_l_bcn_4)))) {
+                os_fn_vec__push_bang__string__String__def((&(os_l_inst_nms_0)), os_fn_string__clone__def((((((os_p_ck)->inst_base)).keys) + os_l_i_3)));
+                os_fn_vec__push_bang__string__String__def((&(os_l_base_nms_1)), os_l_bcn_4);
+              } else {
+                {
+                  os_drop_string__String(&os_l_bcn_4);
+                }
+              }
+            }
+          }
+          size_t _rc0 = (os_l_i_3 + ((size_t)(INT64_C(1))));
+          os_l_i_3 = _rc0;
+          continue;
+        }
+        break;
+      }
+    }
+    {
+      size_t os_l_ni_5 = os_fn_vec__len__string__String((&(os_l_inst_nms_0)));
+      if (os_l_ni_5 > ((size_t)(INT64_C(0)))) {
+        {
+          int32_t os_l_round_6 = (int32_t)0;
+          while (1) {
+            if (os_l_round_6 < (int32_t)12) {
+              {
+                bool os_l_changed_7 = false;
+                {
+                  size_t os_l_k_8 = ((size_t)(INT64_C(0)));
+                  while (1) {
+                    if (os_l_k_8 < os_l_ni_5) {
+                      {
+                        os_string__String os_l_inm_9 = os_fn_string__clone__def((((os_l_inst_nms_0).data) + os_l_k_8));
+                        os_string__String os_l_bcn_10 = os_fn_string__clone__def((((os_l_base_nms_1).data) + os_l_k_8));
+                        {
+                          size_t os_l_aslot_11 = os_fn_hashmap__find_slot__string__String__vec__Vec__types__Ty((&(((os_p_ck)->inst_args))), (&(os_l_inm_9)));
+                          size_t os_l_mslot_12 = os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), (&(os_l_bcn_10)));
+                          bool _if1;
+                          if (os_l_aslot_11 < ((((os_p_ck)->inst_args)).cap)) {
+                            _if1 = (os_l_mslot_12 < ((((os_p_ck)->gen_marker_impls)).cap));
+                          } else {
+                            _if1 = false;
+                          }
+                          if (_if1) {
+                            {
+                              os_vec__Vec__types__Ty os_l_targs_13 = os_fn_check__clone_ty_vec__def((((((os_p_ck)->inst_args)).vals) + os_l_aslot_11));
+                              size_t os_l_nm_14 = os_fn_vec__len__check__GenMarkerImpl((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_12));
+                              {
+                                size_t os_l_gi_15 = ((size_t)(INT64_C(0)));
+                                while (1) {
+                                  if (os_l_gi_15 < os_l_nm_14) {
+                                    os_res_void__E__check__CheckError _c2 = os_fn_check__try_one_gen_marker_bang__def(os_p_ck, (&(os_l_inm_9)), (&(os_l_bcn_10)), (&(os_l_targs_13)), os_l_gi_15, (&(os_l_changed_7)));
+                                    if (_c2.is_err) {
+                                      os_drop_vec__Vec__types__Ty(&os_l_targs_13);
+                                      os_drop_string__String(&os_l_bcn_10);
+                                      os_drop_string__String(&os_l_inm_9);
+                                      os_drop_vec__Vec__string__String(&os_l_base_nms_1);
+                                      os_drop_vec__Vec__string__String(&os_l_inst_nms_0);
+                                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+                                    }
+                                    size_t _rc3 = (os_l_gi_15 + ((size_t)(INT64_C(1))));
+                                    os_l_gi_15 = _rc3;
+                                    continue;
+                                  }
+                                  break;
+                                }
+                              }
+                              os_drop_vec__Vec__types__Ty(&os_l_targs_13);
+                            }
+                          }
+                        }
+                        os_drop_string__String(&os_l_bcn_10);
+                        os_drop_string__String(&os_l_inm_9);
+                      }
+                      size_t _rc4 = (os_l_k_8 + ((size_t)(INT64_C(1))));
+                      os_l_k_8 = _rc4;
+                      continue;
+                    }
+                    break;
+                  }
+                }
+                if (os_l_changed_7) {
+                  int32_t _rc5 = (os_l_round_6 + (int32_t)1);
+                  os_l_round_6 = _rc5;
+                  continue;
+                }
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+    os_drop_vec__Vec__string__String(&os_l_base_nms_1);
+    os_drop_vec__Vec__string__String(&os_l_inst_nms_0);
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -22515,6 +23043,116 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_forms_bang__h3(os_ch
     }
     os_drop_types__Ty(&os_p_aty);
     os_drop_string__String(&os_p_aeff);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__apply_gen_marker_impls_bang__h3(os_check__Checker * os_p_ck) {
+  {
+    os_vec__Vec__string__String os_l_inst_nms_0 = os_fn_vec__new__string__String();
+    os_vec__Vec__string__String os_l_base_nms_1 = os_fn_vec__new__string__String();
+    size_t os_l_cap_2 = ((((os_p_ck)->inst_base)).cap);
+    {
+      size_t os_l_i_3 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_3 < os_l_cap_2) {
+          if ((*((((((os_p_ck)->inst_base)).states) + os_l_i_3))) == ((uint8_t)(INT64_C(1)))) {
+            {
+              os_string__String os_l_bcn_4 = os_fn_string__clone__h3((((((os_p_ck)->inst_base)).vals) + os_l_i_3));
+              if (os_fn_hashmap__contains_q__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), (&(os_l_bcn_4)))) {
+                os_fn_vec__push_bang__string__String__h3((&(os_l_inst_nms_0)), os_fn_string__clone__h3((((((os_p_ck)->inst_base)).keys) + os_l_i_3)));
+                os_fn_vec__push_bang__string__String__h3((&(os_l_base_nms_1)), os_l_bcn_4);
+              } else {
+                {
+                  os_drop_string__String(&os_l_bcn_4);
+                }
+              }
+            }
+          }
+          size_t _rc0 = (os_l_i_3 + ((size_t)(INT64_C(1))));
+          os_l_i_3 = _rc0;
+          continue;
+        }
+        break;
+      }
+    }
+    {
+      size_t os_l_ni_5 = os_fn_vec__len__string__String((&(os_l_inst_nms_0)));
+      if (os_l_ni_5 > ((size_t)(INT64_C(0)))) {
+        {
+          int32_t os_l_round_6 = (int32_t)0;
+          while (1) {
+            if (os_l_round_6 < (int32_t)12) {
+              {
+                bool os_l_changed_7 = false;
+                {
+                  size_t os_l_k_8 = ((size_t)(INT64_C(0)));
+                  while (1) {
+                    if (os_l_k_8 < os_l_ni_5) {
+                      {
+                        os_string__String os_l_inm_9 = os_fn_string__clone__h3((((os_l_inst_nms_0).data) + os_l_k_8));
+                        os_string__String os_l_bcn_10 = os_fn_string__clone__h3((((os_l_base_nms_1).data) + os_l_k_8));
+                        {
+                          size_t os_l_aslot_11 = os_fn_hashmap__find_slot__string__String__vec__Vec__types__Ty((&(((os_p_ck)->inst_args))), (&(os_l_inm_9)));
+                          size_t os_l_mslot_12 = os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), (&(os_l_bcn_10)));
+                          bool _if1;
+                          if (os_l_aslot_11 < ((((os_p_ck)->inst_args)).cap)) {
+                            _if1 = (os_l_mslot_12 < ((((os_p_ck)->gen_marker_impls)).cap));
+                          } else {
+                            _if1 = false;
+                          }
+                          if (_if1) {
+                            {
+                              os_vec__Vec__types__Ty os_l_targs_13 = os_fn_check__clone_ty_vec__h3((((((os_p_ck)->inst_args)).vals) + os_l_aslot_11));
+                              size_t os_l_nm_14 = os_fn_vec__len__check__GenMarkerImpl((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_12));
+                              {
+                                size_t os_l_gi_15 = ((size_t)(INT64_C(0)));
+                                while (1) {
+                                  if (os_l_gi_15 < os_l_nm_14) {
+                                    os_res_void__E__check__CheckError _c2 = os_fn_check__try_one_gen_marker_bang__h3(os_p_ck, (&(os_l_inm_9)), (&(os_l_bcn_10)), (&(os_l_targs_13)), os_l_gi_15, (&(os_l_changed_7)));
+                                    if (_c2.is_err) {
+                                      os_drop_vec__Vec__types__Ty(&os_l_targs_13);
+                                      os_drop_string__String(&os_l_bcn_10);
+                                      os_drop_string__String(&os_l_inm_9);
+                                      os_drop_vec__Vec__string__String(&os_l_base_nms_1);
+                                      os_drop_vec__Vec__string__String(&os_l_inst_nms_0);
+                                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+                                    }
+                                    size_t _rc3 = (os_l_gi_15 + ((size_t)(INT64_C(1))));
+                                    os_l_gi_15 = _rc3;
+                                    continue;
+                                  }
+                                  break;
+                                }
+                              }
+                              os_drop_vec__Vec__types__Ty(&os_l_targs_13);
+                            }
+                          }
+                        }
+                        os_drop_string__String(&os_l_bcn_10);
+                        os_drop_string__String(&os_l_inm_9);
+                      }
+                      size_t _rc4 = (os_l_k_8 + ((size_t)(INT64_C(1))));
+                      os_l_k_8 = _rc4;
+                      continue;
+                    }
+                    break;
+                  }
+                }
+                if (os_l_changed_7) {
+                  int32_t _rc5 = (os_l_round_6 + (int32_t)1);
+                  os_l_round_6 = _rc5;
+                  continue;
+                }
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+    os_drop_vec__Vec__string__String(&os_l_base_nms_1);
+    os_drop_vec__Vec__string__String(&os_l_inst_nms_0);
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -31785,6 +32423,254 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_one_bang__h2(os_chec
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static bool os_fn_hashmap__contains_q__string__String__vec__Vec__check__GenMarkerImpl(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const * os_p_m, os_string__String const * os_p_key) {
+  return (os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl(os_p_m, os_p_key) < ((os_p_m)->cap));
+}
+
+static void os_fn_vec__push_bang__string__String__h2(os_vec__Vec__string__String * os_p_v, os_string__String os_p_val) {
+  if (((os_p_v)->len) == ((os_p_v)->cap)) {
+    os_fn_vec__reserve_bang__string__String__h2(os_p_v, ((size_t)(INT64_C(1))));
+  }
+  {
+    size_t os_l_idx_0 = ((os_p_v)->len);
+    (*((((os_p_v)->data) + os_l_idx_0))) = os_p_val;
+    ((os_p_v)->len) = (os_l_idx_0 + ((size_t)(INT64_C(1))));
+  }
+}
+
+static size_t os_fn_hashmap__find_slot__string__String__vec__Vec__types__Ty(os_hashmap__HashMap__string__String__vec__Vec__types__Ty const * os_p_m, os_string__String const * os_p_key) {
+  size_t _lr0;
+  {
+    size_t os_l_c_0 = ((os_p_m)->cap);
+    size_t _if1;
+    if (os_l_c_0 == ((size_t)(INT64_C(0)))) {
+      _if1 = os_l_c_0;
+    } else {
+      size_t _lr2;
+      {
+        size_t os_l_mask_1 = (os_l_c_0 - ((size_t)(INT64_C(1))));
+        size_t os_l_start_2 = (((size_t)(os_impl_cmp__Hash_c58_c58string__String_c58_c58hash(os_p_key))) & os_l_mask_1);
+        size_t _lp3;
+        {
+          size_t os_l_idx_3 = os_l_start_2;
+          size_t os_l_steps_4 = ((size_t)(INT64_C(0)));
+          while (1) {
+            size_t _if4;
+            if (os_l_steps_4 >= os_l_c_0) {
+              _if4 = os_l_c_0;
+            } else {
+              size_t _lr5;
+              {
+                uint8_t os_l_st_5 = (*((((os_p_m)->states) + os_l_idx_3)));
+                size_t _if6;
+                if (os_l_st_5 == ((uint8_t)(INT64_C(0)))) {
+                  _if6 = os_l_c_0;
+                } else {
+                  bool _if8;
+                  if (os_l_st_5 == ((uint8_t)(INT64_C(1)))) {
+                    _if8 = os_impl_cmp__Eq_c58_c58string__String_c58_c58eq((((os_p_m)->keys) + os_l_idx_3), os_p_key);
+                  } else {
+                    _if8 = false;
+                  }
+                  size_t _if7;
+                  if (_if8) {
+                    _if7 = os_l_idx_3;
+                  } else {
+                    size_t _rc9 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                    size_t _rc10 = (os_l_steps_4 + ((size_t)(INT64_C(1))));
+                    os_l_idx_3 = _rc9;
+                    os_l_steps_4 = _rc10;
+                    continue;
+                  }
+                  _if6 = _if7;
+                }
+                _lr5 = _if6;
+              }
+              _if4 = _lr5;
+            }
+            _lp3 = _if4;
+            break;
+          }
+        }
+        _lr2 = _lp3;
+      }
+      _if1 = _lr2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static size_t os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const * os_p_m, os_string__String const * os_p_key) {
+  size_t _lr0;
+  {
+    size_t os_l_c_0 = ((os_p_m)->cap);
+    size_t _if1;
+    if (os_l_c_0 == ((size_t)(INT64_C(0)))) {
+      _if1 = os_l_c_0;
+    } else {
+      size_t _lr2;
+      {
+        size_t os_l_mask_1 = (os_l_c_0 - ((size_t)(INT64_C(1))));
+        size_t os_l_start_2 = (((size_t)(os_impl_cmp__Hash_c58_c58string__String_c58_c58hash(os_p_key))) & os_l_mask_1);
+        size_t _lp3;
+        {
+          size_t os_l_idx_3 = os_l_start_2;
+          size_t os_l_steps_4 = ((size_t)(INT64_C(0)));
+          while (1) {
+            size_t _if4;
+            if (os_l_steps_4 >= os_l_c_0) {
+              _if4 = os_l_c_0;
+            } else {
+              size_t _lr5;
+              {
+                uint8_t os_l_st_5 = (*((((os_p_m)->states) + os_l_idx_3)));
+                size_t _if6;
+                if (os_l_st_5 == ((uint8_t)(INT64_C(0)))) {
+                  _if6 = os_l_c_0;
+                } else {
+                  bool _if8;
+                  if (os_l_st_5 == ((uint8_t)(INT64_C(1)))) {
+                    _if8 = os_impl_cmp__Eq_c58_c58string__String_c58_c58eq((((os_p_m)->keys) + os_l_idx_3), os_p_key);
+                  } else {
+                    _if8 = false;
+                  }
+                  size_t _if7;
+                  if (_if8) {
+                    _if7 = os_l_idx_3;
+                  } else {
+                    size_t _rc9 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                    size_t _rc10 = (os_l_steps_4 + ((size_t)(INT64_C(1))));
+                    os_l_idx_3 = _rc9;
+                    os_l_steps_4 = _rc10;
+                    continue;
+                  }
+                  _if6 = _if7;
+                }
+                _lr5 = _if6;
+              }
+              _if4 = _lr5;
+            }
+            _lp3 = _if4;
+            break;
+          }
+        }
+        _lr2 = _lp3;
+      }
+      _if1 = _lr2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static size_t os_fn_vec__len__check__GenMarkerImpl(os_vec__Vec__check__GenMarkerImpl const * os_p_v) {
+  return ((os_p_v)->len);
+}
+
+static os_res_void__E__check__CheckError os_fn_check__try_one_gen_marker_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_inst_nm, os_string__String const * os_p_base_canon, os_vec__Vec__types__Ty const * os_p_targs, size_t os_p_gi, bool * os_p_changed) {
+  {
+    size_t os_l_mslot_0 = os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), os_p_base_canon);
+    if (os_l_mslot_0 < ((((os_p_ck)->gen_marker_impls)).cap)) {
+      {
+        size_t os_l_tmid_1 = ((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->mod_id);
+        os_vec__Vec__string__String os_l_tparams_2 = os_fn_check__clone_str_vec__h2((&(((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->tparams))));
+        os_vec__Vec__check__WhereClause os_l_bounds_3 = os_fn_check__clone_where_vec__h2((&(((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->bounds))));
+        os_string__String os_l_tr_nm_4 = os_fn_string__clone__h2((&(((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->trait_nm))));
+        bool os_l_is_neg_5 = ((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->is_neg);
+        bool _if0;
+        if (os_fn_string__eq_str_q((&(os_l_tr_nm_4)), "Send")) {
+          _if0 = true;
+        } else {
+          _if0 = os_fn_string__eq_str_q((&(os_l_tr_nm_4)), "!Send");
+        }
+        bool os_l_is_send_6 = _if0;
+        {
+          bool _if1;
+          if (os_l_is_send_6) {
+            _if1 = os_fn_hashmap__contains_q__string__String__bool((&(((((os_p_ck)->reg)).send_impls))), os_p_inst_nm);
+          } else {
+            _if1 = os_fn_hashmap__contains_q__string__String__bool((&(((((os_p_ck)->reg)).sync_impls))), os_p_inst_nm);
+          }
+          bool os_l_already_7 = _if1;
+          bool _if2;
+          if (!(os_l_already_7)) {
+            _if2 = (os_fn_vec__len__string__String((&(os_l_tparams_2))) == os_fn_vec__len__types__Ty(os_p_targs));
+          } else {
+            _if2 = false;
+          }
+          if (_if2) {
+            {
+              os_hashmap__HashMap__string__String__types__Ty os_l_nenv_8 = os_fn_hashmap__new__string__String__types__Ty();
+              size_t os_l_nt_9 = os_fn_vec__len__string__String((&(os_l_tparams_2)));
+              {
+                size_t os_l_i_10 = ((size_t)(INT64_C(0)));
+                while (1) {
+                  if (os_l_i_10 < os_l_nt_9) {
+                    (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__h2((&(os_l_nenv_8)), os_fn_string__clone__h2((((os_l_tparams_2).data) + os_l_i_10)), os_fn_types__ty_clone__h2((((os_p_targs)->data) + os_l_i_10))));
+                    size_t _rc3 = (os_l_i_10 + ((size_t)(INT64_C(1))));
+                    os_l_i_10 = _rc3;
+                    continue;
+                  }
+                  break;
+                }
+              }
+              {
+                size_t os_l_prev_mod_11 = ((os_p_ck)->cur_mod);
+                os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c4 = os_fn_check__swap_type_env_bang__h2(os_p_ck, os_l_nenv_8);
+                if (_c4.is_err) {
+                  os_drop_string__String(&os_l_tr_nm_4);
+                  os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+                  os_drop_vec__Vec__string__String(&os_l_tparams_2);
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+                }
+                os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_12 = _c4.ok;
+                ((os_p_ck)->cur_mod) = os_l_tmid_1;
+                {
+                  os_res_bool__E__check__CheckError _c5 = os_fn_check__all_where_satisfied_bang__h2(os_p_ck, (&(os_l_bounds_3)));
+                  if (_c5.is_err) {
+                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_12);
+                    os_drop_string__String(&os_l_tr_nm_4);
+                    os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+                    os_drop_vec__Vec__string__String(&os_l_tparams_2);
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+                  }
+                  bool os_l_ok_13 = _c5.ok;
+                  ((os_p_ck)->cur_mod) = os_l_prev_mod_11;
+                  {
+                    os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c6 = os_fn_check__swap_type_env_bang__h2(os_p_ck, os_l_prev_env_12);
+                    if (_c6.is_err) {
+                      os_drop_string__String(&os_l_tr_nm_4);
+                      os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+                      os_drop_vec__Vec__string__String(&os_l_tparams_2);
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+                    }
+                    os_hashmap__HashMap__string__String__types__Ty os_l__de_14 = _c6.ok;
+                    (void)os_l__de_14;
+                    if (os_l_ok_13) {
+                      if (os_l_is_send_6) {
+                        (void)(os_fn_hashmap__insert_bang__string__String__bool__h2((&(((((os_p_ck)->reg)).send_impls))), os_fn_string__clone__h2(os_p_inst_nm), (!(os_l_is_neg_5))));
+                      } else {
+                        (void)(os_fn_hashmap__insert_bang__string__String__bool__h2((&(((((os_p_ck)->reg)).sync_impls))), os_fn_string__clone__h2(os_p_inst_nm), (!(os_l_is_neg_5))));
+                      }
+                      (*(os_p_changed)) = true;
+                    }
+                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__de_14);
+                  }
+                }
+              }
+            }
+          }
+        }
+        os_drop_string__String(&os_l_tr_nm_4);
+        os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+        os_drop_vec__Vec__string__String(&os_l_tparams_2);
+      }
+    }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static os_res_void__E__check__CheckError os_fn_check__pass3_one_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   os_ast__SExpr const * _ms0 = os_p_form;
   switch (_ms0->tag) {
@@ -31827,17 +32713,6 @@ static os_vec__Vec__string__String os_fn_vec__with_cap__string__String__h2(size_
     _lr0 = os_l_v_0;
   }
   return _lr0;
-}
-
-static void os_fn_vec__push_bang__string__String__h2(os_vec__Vec__string__String * os_p_v, os_string__String os_p_val) {
-  if (((os_p_v)->len) == ((os_p_v)->cap)) {
-    os_fn_vec__reserve_bang__string__String__h2(os_p_v, ((size_t)(INT64_C(1))));
-  }
-  {
-    size_t os_l_idx_0 = ((os_p_v)->len);
-    (*((((os_p_v)->data) + os_l_idx_0))) = os_p_val;
-    ((os_p_v)->len) = (os_l_idx_0 + ((size_t)(INT64_C(1))));
-  }
 }
 
 static os_vec__Vec__types__Ty os_fn_vec__with_cap__types__Ty__h2(size_t os_p_cap0) {
@@ -32325,6 +33200,14 @@ static os_res_types__Ty__E__check__CheckError os_fn_check__instantiate_gen_struc
                 }
                 os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_19 = _c14.ok;
                 (void)os_l__drop_env_19;
+                os_res_void__E__check__CheckError _c15 = os_fn_check__apply_gen_marker_impls_bang__h2(os_p_ck);
+                if (_c15.is_err) {
+                  os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_19);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_fasts_4);
+                  os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                  os_drop_string__String(&os_l_inst_nm_0);
+                  return (os_res_types__Ty__E__check__CheckError){ .is_err = true, .err = _c15.err };
+                }
                 _lr13 = os_fn_types__t_struct(os_l_inst_nm_0);
                 os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_19);
               }
@@ -32456,6 +33339,14 @@ static os_res_types__Ty__E__check__CheckError os_fn_check__instantiate_gen_enum_
                 }
                 os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_10 = _c13.ok;
                 (void)os_l__drop_env_10;
+                os_res_void__E__check__CheckError _c14 = os_fn_check__apply_gen_marker_impls_bang__h2(os_p_ck);
+                if (_c14.is_err) {
+                  os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_10);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_vasts_4);
+                  os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                  os_drop_string__String(&os_l_inst_nm_0);
+                  return (os_res_types__Ty__E__check__CheckError){ .is_err = true, .err = _c14.err };
+                }
                 _lr12 = os_fn_types__t_enum(os_l_inst_nm_0);
                 os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_10);
               }
@@ -32786,6 +33677,109 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_one_bang__def(os_che
       break;
     }
     default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__try_one_gen_marker_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_inst_nm, os_string__String const * os_p_base_canon, os_vec__Vec__types__Ty const * os_p_targs, size_t os_p_gi, bool * os_p_changed) {
+  {
+    size_t os_l_mslot_0 = os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), os_p_base_canon);
+    if (os_l_mslot_0 < ((((os_p_ck)->gen_marker_impls)).cap)) {
+      {
+        size_t os_l_tmid_1 = ((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->mod_id);
+        os_vec__Vec__string__String os_l_tparams_2 = os_fn_check__clone_str_vec__def((&(((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->tparams))));
+        os_vec__Vec__check__WhereClause os_l_bounds_3 = os_fn_check__clone_where_vec__def((&(((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->bounds))));
+        os_string__String os_l_tr_nm_4 = os_fn_string__clone__def((&(((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->trait_nm))));
+        bool os_l_is_neg_5 = ((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->is_neg);
+        bool _if0;
+        if (os_fn_string__eq_str_q((&(os_l_tr_nm_4)), "Send")) {
+          _if0 = true;
+        } else {
+          _if0 = os_fn_string__eq_str_q((&(os_l_tr_nm_4)), "!Send");
+        }
+        bool os_l_is_send_6 = _if0;
+        {
+          bool _if1;
+          if (os_l_is_send_6) {
+            _if1 = os_fn_hashmap__contains_q__string__String__bool((&(((((os_p_ck)->reg)).send_impls))), os_p_inst_nm);
+          } else {
+            _if1 = os_fn_hashmap__contains_q__string__String__bool((&(((((os_p_ck)->reg)).sync_impls))), os_p_inst_nm);
+          }
+          bool os_l_already_7 = _if1;
+          bool _if2;
+          if (!(os_l_already_7)) {
+            _if2 = (os_fn_vec__len__string__String((&(os_l_tparams_2))) == os_fn_vec__len__types__Ty(os_p_targs));
+          } else {
+            _if2 = false;
+          }
+          if (_if2) {
+            {
+              os_hashmap__HashMap__string__String__types__Ty os_l_nenv_8 = os_fn_hashmap__new__string__String__types__Ty();
+              size_t os_l_nt_9 = os_fn_vec__len__string__String((&(os_l_tparams_2)));
+              {
+                size_t os_l_i_10 = ((size_t)(INT64_C(0)));
+                while (1) {
+                  if (os_l_i_10 < os_l_nt_9) {
+                    (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__def((&(os_l_nenv_8)), os_fn_string__clone__def((((os_l_tparams_2).data) + os_l_i_10)), os_fn_types__ty_clone__def((((os_p_targs)->data) + os_l_i_10))));
+                    size_t _rc3 = (os_l_i_10 + ((size_t)(INT64_C(1))));
+                    os_l_i_10 = _rc3;
+                    continue;
+                  }
+                  break;
+                }
+              }
+              {
+                size_t os_l_prev_mod_11 = ((os_p_ck)->cur_mod);
+                os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c4 = os_fn_check__swap_type_env_bang__def(os_p_ck, os_l_nenv_8);
+                if (_c4.is_err) {
+                  os_drop_string__String(&os_l_tr_nm_4);
+                  os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+                  os_drop_vec__Vec__string__String(&os_l_tparams_2);
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+                }
+                os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_12 = _c4.ok;
+                ((os_p_ck)->cur_mod) = os_l_tmid_1;
+                {
+                  os_res_bool__E__check__CheckError _c5 = os_fn_check__all_where_satisfied_bang__def(os_p_ck, (&(os_l_bounds_3)));
+                  if (_c5.is_err) {
+                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_12);
+                    os_drop_string__String(&os_l_tr_nm_4);
+                    os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+                    os_drop_vec__Vec__string__String(&os_l_tparams_2);
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+                  }
+                  bool os_l_ok_13 = _c5.ok;
+                  ((os_p_ck)->cur_mod) = os_l_prev_mod_11;
+                  {
+                    os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c6 = os_fn_check__swap_type_env_bang__def(os_p_ck, os_l_prev_env_12);
+                    if (_c6.is_err) {
+                      os_drop_string__String(&os_l_tr_nm_4);
+                      os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+                      os_drop_vec__Vec__string__String(&os_l_tparams_2);
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+                    }
+                    os_hashmap__HashMap__string__String__types__Ty os_l__de_14 = _c6.ok;
+                    (void)os_l__de_14;
+                    if (os_l_ok_13) {
+                      if (os_l_is_send_6) {
+                        (void)(os_fn_hashmap__insert_bang__string__String__bool__def((&(((((os_p_ck)->reg)).send_impls))), os_fn_string__clone__def(os_p_inst_nm), (!(os_l_is_neg_5))));
+                      } else {
+                        (void)(os_fn_hashmap__insert_bang__string__String__bool__def((&(((((os_p_ck)->reg)).sync_impls))), os_fn_string__clone__def(os_p_inst_nm), (!(os_l_is_neg_5))));
+                      }
+                      (*(os_p_changed)) = true;
+                    }
+                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__de_14);
+                  }
+                }
+              }
+            }
+          }
+        }
+        os_drop_string__String(&os_l_tr_nm_4);
+        os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+        os_drop_vec__Vec__string__String(&os_l_tparams_2);
+      }
+    }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -33319,6 +34313,14 @@ static os_res_types__Ty__E__check__CheckError os_fn_check__instantiate_gen_struc
                 }
                 os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_19 = _c14.ok;
                 (void)os_l__drop_env_19;
+                os_res_void__E__check__CheckError _c15 = os_fn_check__apply_gen_marker_impls_bang__def(os_p_ck);
+                if (_c15.is_err) {
+                  os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_19);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_fasts_4);
+                  os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                  os_drop_string__String(&os_l_inst_nm_0);
+                  return (os_res_types__Ty__E__check__CheckError){ .is_err = true, .err = _c15.err };
+                }
                 _lr13 = os_fn_types__t_struct(os_l_inst_nm_0);
                 os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_19);
               }
@@ -33450,6 +34452,14 @@ static os_res_types__Ty__E__check__CheckError os_fn_check__instantiate_gen_enum_
                 }
                 os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_10 = _c13.ok;
                 (void)os_l__drop_env_10;
+                os_res_void__E__check__CheckError _c14 = os_fn_check__apply_gen_marker_impls_bang__def(os_p_ck);
+                if (_c14.is_err) {
+                  os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_10);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_vasts_4);
+                  os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                  os_drop_string__String(&os_l_inst_nm_0);
+                  return (os_res_types__Ty__E__check__CheckError){ .is_err = true, .err = _c14.err };
+                }
                 _lr12 = os_fn_types__t_enum(os_l_inst_nm_0);
                 os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_10);
               }
@@ -33924,6 +34934,109 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_one_bang__h3(os_chec
       break;
     }
     default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__try_one_gen_marker_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_inst_nm, os_string__String const * os_p_base_canon, os_vec__Vec__types__Ty const * os_p_targs, size_t os_p_gi, bool * os_p_changed) {
+  {
+    size_t os_l_mslot_0 = os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), os_p_base_canon);
+    if (os_l_mslot_0 < ((((os_p_ck)->gen_marker_impls)).cap)) {
+      {
+        size_t os_l_tmid_1 = ((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->mod_id);
+        os_vec__Vec__string__String os_l_tparams_2 = os_fn_check__clone_str_vec__h3((&(((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->tparams))));
+        os_vec__Vec__check__WhereClause os_l_bounds_3 = os_fn_check__clone_where_vec__h3((&(((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->bounds))));
+        os_string__String os_l_tr_nm_4 = os_fn_string__clone__h3((&(((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->trait_nm))));
+        bool os_l_is_neg_5 = ((((((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0))->data) + os_p_gi))->is_neg);
+        bool _if0;
+        if (os_fn_string__eq_str_q((&(os_l_tr_nm_4)), "Send")) {
+          _if0 = true;
+        } else {
+          _if0 = os_fn_string__eq_str_q((&(os_l_tr_nm_4)), "!Send");
+        }
+        bool os_l_is_send_6 = _if0;
+        {
+          bool _if1;
+          if (os_l_is_send_6) {
+            _if1 = os_fn_hashmap__contains_q__string__String__bool((&(((((os_p_ck)->reg)).send_impls))), os_p_inst_nm);
+          } else {
+            _if1 = os_fn_hashmap__contains_q__string__String__bool((&(((((os_p_ck)->reg)).sync_impls))), os_p_inst_nm);
+          }
+          bool os_l_already_7 = _if1;
+          bool _if2;
+          if (!(os_l_already_7)) {
+            _if2 = (os_fn_vec__len__string__String((&(os_l_tparams_2))) == os_fn_vec__len__types__Ty(os_p_targs));
+          } else {
+            _if2 = false;
+          }
+          if (_if2) {
+            {
+              os_hashmap__HashMap__string__String__types__Ty os_l_nenv_8 = os_fn_hashmap__new__string__String__types__Ty();
+              size_t os_l_nt_9 = os_fn_vec__len__string__String((&(os_l_tparams_2)));
+              {
+                size_t os_l_i_10 = ((size_t)(INT64_C(0)));
+                while (1) {
+                  if (os_l_i_10 < os_l_nt_9) {
+                    (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__h3((&(os_l_nenv_8)), os_fn_string__clone__h3((((os_l_tparams_2).data) + os_l_i_10)), os_fn_types__ty_clone__h3((((os_p_targs)->data) + os_l_i_10))));
+                    size_t _rc3 = (os_l_i_10 + ((size_t)(INT64_C(1))));
+                    os_l_i_10 = _rc3;
+                    continue;
+                  }
+                  break;
+                }
+              }
+              {
+                size_t os_l_prev_mod_11 = ((os_p_ck)->cur_mod);
+                os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c4 = os_fn_check__swap_type_env_bang__h3(os_p_ck, os_l_nenv_8);
+                if (_c4.is_err) {
+                  os_drop_string__String(&os_l_tr_nm_4);
+                  os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+                  os_drop_vec__Vec__string__String(&os_l_tparams_2);
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+                }
+                os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_12 = _c4.ok;
+                ((os_p_ck)->cur_mod) = os_l_tmid_1;
+                {
+                  os_res_bool__E__check__CheckError _c5 = os_fn_check__all_where_satisfied_bang__h3(os_p_ck, (&(os_l_bounds_3)));
+                  if (_c5.is_err) {
+                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_12);
+                    os_drop_string__String(&os_l_tr_nm_4);
+                    os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+                    os_drop_vec__Vec__string__String(&os_l_tparams_2);
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+                  }
+                  bool os_l_ok_13 = _c5.ok;
+                  ((os_p_ck)->cur_mod) = os_l_prev_mod_11;
+                  {
+                    os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c6 = os_fn_check__swap_type_env_bang__h3(os_p_ck, os_l_prev_env_12);
+                    if (_c6.is_err) {
+                      os_drop_string__String(&os_l_tr_nm_4);
+                      os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+                      os_drop_vec__Vec__string__String(&os_l_tparams_2);
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+                    }
+                    os_hashmap__HashMap__string__String__types__Ty os_l__de_14 = _c6.ok;
+                    (void)os_l__de_14;
+                    if (os_l_ok_13) {
+                      if (os_l_is_send_6) {
+                        (void)(os_fn_hashmap__insert_bang__string__String__bool__h3((&(((((os_p_ck)->reg)).send_impls))), os_fn_string__clone__h3(os_p_inst_nm), (!(os_l_is_neg_5))));
+                      } else {
+                        (void)(os_fn_hashmap__insert_bang__string__String__bool__h3((&(((((os_p_ck)->reg)).sync_impls))), os_fn_string__clone__h3(os_p_inst_nm), (!(os_l_is_neg_5))));
+                      }
+                      (*(os_p_changed)) = true;
+                    }
+                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__de_14);
+                  }
+                }
+              }
+            }
+          }
+        }
+        os_drop_string__String(&os_l_tr_nm_4);
+        os_drop_vec__Vec__check__WhereClause(&os_l_bounds_3);
+        os_drop_vec__Vec__string__String(&os_l_tparams_2);
+      }
+    }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -34457,6 +35570,14 @@ static os_res_types__Ty__E__check__CheckError os_fn_check__instantiate_gen_struc
                 }
                 os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_19 = _c14.ok;
                 (void)os_l__drop_env_19;
+                os_res_void__E__check__CheckError _c15 = os_fn_check__apply_gen_marker_impls_bang__h3(os_p_ck);
+                if (_c15.is_err) {
+                  os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_19);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_fasts_4);
+                  os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                  os_drop_string__String(&os_l_inst_nm_0);
+                  return (os_res_types__Ty__E__check__CheckError){ .is_err = true, .err = _c15.err };
+                }
                 _lr13 = os_fn_types__t_struct(os_l_inst_nm_0);
                 os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_19);
               }
@@ -34588,6 +35709,14 @@ static os_res_types__Ty__E__check__CheckError os_fn_check__instantiate_gen_enum_
                 }
                 os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_10 = _c13.ok;
                 (void)os_l__drop_env_10;
+                os_res_void__E__check__CheckError _c14 = os_fn_check__apply_gen_marker_impls_bang__h3(os_p_ck);
+                if (_c14.is_err) {
+                  os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_10);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_vasts_4);
+                  os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                  os_drop_string__String(&os_l_inst_nm_0);
+                  return (os_res_types__Ty__E__check__CheckError){ .is_err = true, .err = _c14.err };
+                }
                 _lr12 = os_fn_types__t_enum(os_l_inst_nm_0);
                 os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_10);
               }
@@ -40367,40 +41496,47 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_list_bang__h2(os_che
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
         }
       } else {
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c3 = os_fn_check__pass1_slice_bang__h2(os_p_ck, os_p_xs, ((size_t)(INT64_C(2))));
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe")) {
+          os_res_void__E__check__CheckError _c3 = os_fn_check__pass1_unsafe_bang__h2(os_p_ck, os_p_xs);
           if (_c3.is_err) {
             return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
           }
         } else {
-          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$forall")) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_forall_bang__h2(os_p_ck, os_p_xs, os_p_sp);
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
+            os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_slice_bang__h2(os_p_ck, os_p_xs, ((size_t)(INT64_C(2))));
             if (_c4.is_err) {
               return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
             }
           } else {
-            bool _if5;
-            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-              _if5 = (os_l_n_0 == ((size_t)(INT64_C(3))));
-            } else {
-              _if5 = false;
-            }
-            if (_if5) {
-              os_res_void__E__check__CheckError _c6 = os_fn_check__pass1_def_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
-              if (_c6.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$forall")) {
+              os_res_void__E__check__CheckError _c5 = os_fn_check__pass1_forall_bang__h2(os_p_ck, os_p_xs, os_p_sp);
+              if (_c5.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
               }
             } else {
-              bool _if7;
-              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
-                _if7 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+              bool _if6;
+              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
+                _if6 = (os_l_n_0 == ((size_t)(INT64_C(3))));
               } else {
-                _if7 = false;
+                _if6 = false;
               }
-              if (_if7) {
-                os_res_void__E__check__CheckError _c8 = os_fn_check__pass1_sig_name_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
-                if (_c8.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+              if (_if6) {
+                os_res_void__E__check__CheckError _c7 = os_fn_check__pass1_def_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+                if (_c7.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
+                }
+              } else {
+                bool _if8;
+                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
+                  _if8 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+                } else {
+                  _if8 = false;
+                }
+                if (_if8) {
+                  os_res_void__E__check__CheckError _c9 = os_fn_check__pass1_sig_name_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
+                  if (_c9.is_err) {
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                  }
                 }
               }
             }
@@ -40434,114 +41570,54 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_list_bang__h2(os_che
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
         }
       } else {
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c3 = os_fn_check__pass2_eff_bang__h2(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe")) {
+          os_res_void__E__check__CheckError _c3 = os_fn_check__pass2_unsafe_bang__h2(os_p_ck, os_p_xs, os_p_aeff, os_p_aty, os_p_ut2);
           if (_c3.is_err) {
             return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
           }
         } else {
-          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass2_sig_bang__h2(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
+            os_res_void__E__check__CheckError _c4 = os_fn_check__pass2_eff_bang__h2(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
             if (_c4.is_err) {
               return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
             }
           } else {
-            bool _if5;
-            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-              _if5 = (os_l_n_0 == ((size_t)(INT64_C(3))));
-            } else {
-              _if5 = false;
-            }
-            if (_if5) {
-              os_res_void__E__check__CheckError _c6 = os_fn_check__pass2_def_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
-              if (_c6.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-              }
-            } else {
-              bool _if7;
-              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!")) {
-                _if7 = (os_l_n_0 == ((size_t)(INT64_C(3))));
-              } else {
-                _if7 = false;
-              }
-              if (_if7) {
-                os_res_void__E__check__CheckError _c8 = os_fn_check__pass2_def_mut_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
-                if (_c8.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
-                }
-              } else {
-                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
-                  os_res_void__E__check__CheckError _c9 = os_fn_check__pass2_impl_bang__h2(os_p_ck, os_p_xs, os_p_sp);
-                  if (_c9.is_err) {
-                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  return (os_res_void__E__check__CheckError){ .is_err = false };
-}
-
-static os_res_void__E__check__CheckError os_fn_check__pass3_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
-  {
-    size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
-    if (os_l_n_0 > ((size_t)(INT64_C(0)))) {
-      bool _if0;
-      if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$module")) {
-        _if0 = true;
-      } else {
-        bool _if1;
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$pub")) {
-          _if1 = true;
-        } else {
-          _if1 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$begin");
-        }
-        _if0 = _if1;
-      }
-      if (_if0) {
-        os_res_void__E__check__CheckError _c2 = os_fn_check__pass3_slice_bang__h2(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))), os_p_aeff, os_p_aty, os_p_ut2);
-        if (_c2.is_err) {
-          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
-        }
-      } else {
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c3 = os_fn_check__pass3_eff_bang__h2(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
-          if (_c3.is_err) {
-            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
-          }
-        } else {
-          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$default-handle")) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_default_handle_bang__h2(os_p_ck, os_p_xs, os_p_sp);
-            if (_c4.is_err) {
-              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-            }
-          } else {
-            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
-              os_res_void__E__check__CheckError _c5 = os_fn_check__pass3_impl_bang__h2(os_p_ck, os_p_xs, os_p_sp);
+            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
+              os_res_void__E__check__CheckError _c5 = os_fn_check__pass2_sig_bang__h2(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
               if (_c5.is_err) {
                 return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
               }
             } else {
-              bool _if7;
-              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-                _if7 = true;
-              } else {
-                _if7 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!");
-              }
               bool _if6;
-              if (_if7) {
-                _if6 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
+              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
+                _if6 = (os_l_n_0 == ((size_t)(INT64_C(3))));
               } else {
                 _if6 = false;
               }
               if (_if6) {
-                os_res_void__E__check__CheckError _c8 = os_fn_check__pass3_def_bang__h2(os_p_ck, os_p_xs, os_p_sp);
-                if (_c8.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                os_res_void__E__check__CheckError _c7 = os_fn_check__pass2_def_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+                if (_c7.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
+                }
+              } else {
+                bool _if8;
+                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!")) {
+                  _if8 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+                } else {
+                  _if8 = false;
+                }
+                if (_if8) {
+                  os_res_void__E__check__CheckError _c9 = os_fn_check__pass2_def_mut_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
+                  if (_c9.is_err) {
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                  }
+                } else {
+                  if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
+                    os_res_void__E__check__CheckError _c10 = os_fn_check__pass2_impl_bang__h2(os_p_ck, os_p_xs, os_p_sp);
+                    if (_c10.is_err) {
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c10.err };
+                    }
+                  }
                 }
               }
             }
@@ -40585,6 +41661,186 @@ static void os_fn_vec__reserve_bang__string__String__h2(os_vec__Vec__string__Str
       }
     }
   }
+}
+
+static os_vec__Vec__check__WhereClause os_fn_check__clone_where_vec__h2(os_vec__Vec__check__WhereClause const * os_p_src) {
+  os_vec__Vec__check__WhereClause _lr0;
+  {
+    size_t os_l_n_0 = os_fn_vec__len__check__WhereClause(os_p_src);
+    os_vec__Vec__check__WhereClause os_l_dst_1 = os_fn_vec__with_cap__check__WhereClause__h2(os_l_n_0);
+    {
+      size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_2 < os_l_n_0) {
+          os_fn_vec__push_bang__check__WhereClause__h2((&(os_l_dst_1)), ((os_check__WhereClause){ os_fn_string__clone__h2((&((((((os_p_src)->data) + os_l_i_2))->trait_name)))), os_fn_ast__clone_sexpr__h2((&((((((os_p_src)->data) + os_l_i_2))->target)))) }));
+          size_t _rc1 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+          os_l_i_2 = _rc1;
+          continue;
+        }
+        break;
+      }
+    }
+    _lr0 = os_l_dst_1;
+  }
+  return _lr0;
+}
+
+static os_res_bool__E__check__CheckError os_fn_check__all_where_satisfied_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds) {
+  bool _lr0;
+  {
+    size_t os_l_nb_0 = os_fn_vec__len__check__WhereClause(os_p_bounds);
+    os_string__String os_l_ts_1 = os_fn_string__new();
+    bool _lp1;
+    {
+      size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+      while (1) {
+        bool _if2;
+        if (os_l_i_2 < os_l_nb_0) {
+          os_res_bool__E__check__CheckError _c4 = os_fn_check__check_one_where_bang__h2(os_p_ck, (((os_p_bounds)->data) + os_l_i_2), (&(os_l_ts_1)));
+          if (_c4.is_err) {
+            os_drop_string__String(&os_l_ts_1);
+            return (os_res_bool__E__check__CheckError){ .is_err = true, .err = _c4.err };
+          }
+          bool _if3;
+          if (_c4.ok) {
+            size_t _rc5 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+            os_l_i_2 = _rc5;
+            continue;
+          } else {
+            _if3 = false;
+          }
+          _if2 = _if3;
+        } else {
+          _if2 = true;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+    os_drop_string__String(&os_l_ts_1);
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _lr0 };
+}
+
+static bool os_fn_hashmap__insert_bang__string__String__bool__h2(os_hashmap__HashMap__string__String__bool * os_p_m, os_string__String os_p_key, bool os_p_val) {
+  bool _if0;
+  if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
+    _if0 = true;
+  } else {
+    _if0 = (((((os_p_m)->used) + ((size_t)(INT64_C(1)))) * ((size_t)(INT64_C(10)))) > (((os_p_m)->cap) * ((size_t)(INT64_C(7)))));
+  }
+  if (_if0) {
+    {
+      size_t _if1;
+      if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
+        _if1 = ((size_t)(INT64_C(8)));
+      } else {
+        _if1 = (((os_p_m)->cap) * ((size_t)(INT64_C(2))));
+      }
+      size_t os_l_nc_0 = _if1;
+      os_fn_hashmap__rehash_bang__string__String__bool__h2(os_p_m, os_l_nc_0);
+    }
+  }
+  bool _lr2;
+  {
+    size_t os_l_slot_1 = os_fn_hashmap__find_insert_slot__string__String__bool__h2(((os_hashmap__HashMap__string__String__bool const *)(os_p_m)), (&(os_p_key)));
+    uint8_t os_l_prev_st_2 = (*((((os_p_m)->states) + os_l_slot_1)));
+    bool _if3;
+    if (os_l_prev_st_2 == ((uint8_t)(INT64_C(1)))) {
+      bool _lr4;
+      {
+        (*((((os_p_m)->vals) + os_l_slot_1))) = os_p_val;
+        _lr4 = false;
+        os_drop_string__String(&os_p_key);
+      }
+      _if3 = _lr4;
+    } else {
+      (*((((os_p_m)->states) + os_l_slot_1))) = ((uint8_t)(INT64_C(1)));
+      (*((((os_p_m)->keys) + os_l_slot_1))) = os_p_key;
+      (*((((os_p_m)->vals) + os_l_slot_1))) = os_p_val;
+      ((os_p_m)->len) = (((os_p_m)->len) + ((size_t)(INT64_C(1))));
+      if (os_l_prev_st_2 == ((uint8_t)(INT64_C(0)))) {
+        ((os_p_m)->used) = (((os_p_m)->used) + ((size_t)(INT64_C(1))));
+      }
+      _if3 = true;
+    }
+    _lr2 = _if3;
+  }
+  return _lr2;
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass3_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+  {
+    size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
+    if (os_l_n_0 > ((size_t)(INT64_C(0)))) {
+      bool _if0;
+      if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$module")) {
+        _if0 = true;
+      } else {
+        bool _if1;
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$pub")) {
+          _if1 = true;
+        } else {
+          bool _if2;
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$begin")) {
+            _if2 = true;
+          } else {
+            _if2 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe");
+          }
+          _if1 = _if2;
+        }
+        _if0 = _if1;
+      }
+      if (_if0) {
+        os_res_void__E__check__CheckError _c3 = os_fn_check__pass3_slice_bang__h2(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))), os_p_aeff, os_p_aty, os_p_ut2);
+        if (_c3.is_err) {
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+        }
+      } else {
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
+          os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_eff_bang__h2(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+          if (_c4.is_err) {
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+          }
+        } else {
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$default-handle")) {
+            os_res_void__E__check__CheckError _c5 = os_fn_check__pass3_default_handle_bang__h2(os_p_ck, os_p_xs, os_p_sp);
+            if (_c5.is_err) {
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+            }
+          } else {
+            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
+              os_res_void__E__check__CheckError _c6 = os_fn_check__pass3_impl_bang__h2(os_p_ck, os_p_xs, os_p_sp);
+              if (_c6.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+              }
+            } else {
+              bool _if8;
+              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
+                _if8 = true;
+              } else {
+                _if8 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!");
+              }
+              bool _if7;
+              if (_if8) {
+                _if7 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
+              } else {
+                _if7 = false;
+              }
+              if (_if7) {
+                os_res_void__E__check__CheckError _c9 = os_fn_check__pass3_def_bang__h2(os_p_ck, os_p_xs, os_p_sp);
+                if (_c9.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
 static void os_fn_vec__reserve_bang__types__Ty__h2(os_vec__Vec__types__Ty * os_p_v, size_t os_p_extra) {
@@ -42088,40 +43344,47 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_list_bang__def(os_ch
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
         }
       } else {
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c3 = os_fn_check__pass1_slice_bang__def(os_p_ck, os_p_xs, ((size_t)(INT64_C(2))));
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe")) {
+          os_res_void__E__check__CheckError _c3 = os_fn_check__pass1_unsafe_bang__def(os_p_ck, os_p_xs);
           if (_c3.is_err) {
             return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
           }
         } else {
-          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$forall")) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_forall_bang__def(os_p_ck, os_p_xs, os_p_sp);
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
+            os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_slice_bang__def(os_p_ck, os_p_xs, ((size_t)(INT64_C(2))));
             if (_c4.is_err) {
               return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
             }
           } else {
-            bool _if5;
-            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-              _if5 = (os_l_n_0 == ((size_t)(INT64_C(3))));
-            } else {
-              _if5 = false;
-            }
-            if (_if5) {
-              os_res_void__E__check__CheckError _c6 = os_fn_check__pass1_def_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
-              if (_c6.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$forall")) {
+              os_res_void__E__check__CheckError _c5 = os_fn_check__pass1_forall_bang__def(os_p_ck, os_p_xs, os_p_sp);
+              if (_c5.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
               }
             } else {
-              bool _if7;
-              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
-                _if7 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+              bool _if6;
+              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
+                _if6 = (os_l_n_0 == ((size_t)(INT64_C(3))));
               } else {
-                _if7 = false;
+                _if6 = false;
               }
-              if (_if7) {
-                os_res_void__E__check__CheckError _c8 = os_fn_check__pass1_sig_name_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
-                if (_c8.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+              if (_if6) {
+                os_res_void__E__check__CheckError _c7 = os_fn_check__pass1_def_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+                if (_c7.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
+                }
+              } else {
+                bool _if8;
+                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
+                  _if8 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+                } else {
+                  _if8 = false;
+                }
+                if (_if8) {
+                  os_res_void__E__check__CheckError _c9 = os_fn_check__pass1_sig_name_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
+                  if (_c9.is_err) {
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                  }
                 }
               }
             }
@@ -42155,46 +43418,53 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_list_bang__def(os_ch
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
         }
       } else {
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c3 = os_fn_check__pass2_eff_bang__def(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe")) {
+          os_res_void__E__check__CheckError _c3 = os_fn_check__pass2_unsafe_bang__def(os_p_ck, os_p_xs, os_p_aeff, os_p_aty, os_p_ut2);
           if (_c3.is_err) {
             return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
           }
         } else {
-          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass2_sig_bang__def(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
+            os_res_void__E__check__CheckError _c4 = os_fn_check__pass2_eff_bang__def(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
             if (_c4.is_err) {
               return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
             }
           } else {
-            bool _if5;
-            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-              _if5 = (os_l_n_0 == ((size_t)(INT64_C(3))));
-            } else {
-              _if5 = false;
-            }
-            if (_if5) {
-              os_res_void__E__check__CheckError _c6 = os_fn_check__pass2_def_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
-              if (_c6.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
+              os_res_void__E__check__CheckError _c5 = os_fn_check__pass2_sig_bang__def(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+              if (_c5.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
               }
             } else {
-              bool _if7;
-              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!")) {
-                _if7 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+              bool _if6;
+              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
+                _if6 = (os_l_n_0 == ((size_t)(INT64_C(3))));
               } else {
-                _if7 = false;
+                _if6 = false;
               }
-              if (_if7) {
-                os_res_void__E__check__CheckError _c8 = os_fn_check__pass2_def_mut_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
-                if (_c8.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+              if (_if6) {
+                os_res_void__E__check__CheckError _c7 = os_fn_check__pass2_def_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+                if (_c7.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
                 }
               } else {
-                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
-                  os_res_void__E__check__CheckError _c9 = os_fn_check__pass2_impl_bang__def(os_p_ck, os_p_xs, os_p_sp);
+                bool _if8;
+                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!")) {
+                  _if8 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+                } else {
+                  _if8 = false;
+                }
+                if (_if8) {
+                  os_res_void__E__check__CheckError _c9 = os_fn_check__pass2_def_mut_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
                   if (_c9.is_err) {
                     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                  }
+                } else {
+                  if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
+                    os_res_void__E__check__CheckError _c10 = os_fn_check__pass2_impl_bang__def(os_p_ck, os_p_xs, os_p_sp);
+                    if (_c10.is_err) {
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c10.err };
+                    }
                   }
                 }
               }
@@ -42205,6 +43475,66 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_list_bang__def(os_ch
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_vec__Vec__check__WhereClause os_fn_check__clone_where_vec__def(os_vec__Vec__check__WhereClause const * os_p_src) {
+  os_vec__Vec__check__WhereClause _lr0;
+  {
+    size_t os_l_n_0 = os_fn_vec__len__check__WhereClause(os_p_src);
+    os_vec__Vec__check__WhereClause os_l_dst_1 = os_fn_vec__with_cap__check__WhereClause__def(os_l_n_0);
+    {
+      size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_2 < os_l_n_0) {
+          os_fn_vec__push_bang__check__WhereClause__def((&(os_l_dst_1)), ((os_check__WhereClause){ os_fn_string__clone__def((&((((((os_p_src)->data) + os_l_i_2))->trait_name)))), os_fn_ast__clone_sexpr__def((&((((((os_p_src)->data) + os_l_i_2))->target)))) }));
+          size_t _rc1 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+          os_l_i_2 = _rc1;
+          continue;
+        }
+        break;
+      }
+    }
+    _lr0 = os_l_dst_1;
+  }
+  return _lr0;
+}
+
+static os_res_bool__E__check__CheckError os_fn_check__all_where_satisfied_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds) {
+  bool _lr0;
+  {
+    size_t os_l_nb_0 = os_fn_vec__len__check__WhereClause(os_p_bounds);
+    os_string__String os_l_ts_1 = os_fn_string__new();
+    bool _lp1;
+    {
+      size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+      while (1) {
+        bool _if2;
+        if (os_l_i_2 < os_l_nb_0) {
+          os_res_bool__E__check__CheckError _c4 = os_fn_check__check_one_where_bang__def(os_p_ck, (((os_p_bounds)->data) + os_l_i_2), (&(os_l_ts_1)));
+          if (_c4.is_err) {
+            os_drop_string__String(&os_l_ts_1);
+            return (os_res_bool__E__check__CheckError){ .is_err = true, .err = _c4.err };
+          }
+          bool _if3;
+          if (_c4.ok) {
+            size_t _rc5 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+            os_l_i_2 = _rc5;
+            continue;
+          } else {
+            _if3 = false;
+          }
+          _if2 = _if3;
+        } else {
+          _if2 = true;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+    os_drop_string__String(&os_l_ts_1);
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _lr0 };
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass3_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
@@ -42219,50 +43549,56 @@ static os_res_void__E__check__CheckError os_fn_check__pass3_list_bang__def(os_ch
         if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$pub")) {
           _if1 = true;
         } else {
-          _if1 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$begin");
+          bool _if2;
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$begin")) {
+            _if2 = true;
+          } else {
+            _if2 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe");
+          }
+          _if1 = _if2;
         }
         _if0 = _if1;
       }
       if (_if0) {
-        os_res_void__E__check__CheckError _c2 = os_fn_check__pass3_slice_bang__def(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))), os_p_aeff, os_p_aty, os_p_ut2);
-        if (_c2.is_err) {
-          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+        os_res_void__E__check__CheckError _c3 = os_fn_check__pass3_slice_bang__def(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))), os_p_aeff, os_p_aty, os_p_ut2);
+        if (_c3.is_err) {
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
         }
       } else {
         if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c3 = os_fn_check__pass3_eff_bang__def(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
-          if (_c3.is_err) {
-            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+          os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_eff_bang__def(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+          if (_c4.is_err) {
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
           }
         } else {
           if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$default-handle")) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_default_handle_bang__def(os_p_ck, os_p_xs, os_p_sp);
-            if (_c4.is_err) {
-              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+            os_res_void__E__check__CheckError _c5 = os_fn_check__pass3_default_handle_bang__def(os_p_ck, os_p_xs, os_p_sp);
+            if (_c5.is_err) {
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
             }
           } else {
             if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
-              os_res_void__E__check__CheckError _c5 = os_fn_check__pass3_impl_bang__def(os_p_ck, os_p_xs, os_p_sp);
-              if (_c5.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+              os_res_void__E__check__CheckError _c6 = os_fn_check__pass3_impl_bang__def(os_p_ck, os_p_xs, os_p_sp);
+              if (_c6.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
               }
             } else {
-              bool _if7;
+              bool _if8;
               if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-                _if7 = true;
+                _if8 = true;
               } else {
-                _if7 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!");
+                _if8 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!");
               }
-              bool _if6;
+              bool _if7;
+              if (_if8) {
+                _if7 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
+              } else {
+                _if7 = false;
+              }
               if (_if7) {
-                _if6 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
-              } else {
-                _if6 = false;
-              }
-              if (_if6) {
-                os_res_void__E__check__CheckError _c8 = os_fn_check__pass3_def_bang__def(os_p_ck, os_p_xs, os_p_sp);
-                if (_c8.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                os_res_void__E__check__CheckError _c9 = os_fn_check__pass3_def_bang__def(os_p_ck, os_p_xs, os_p_sp);
+                if (_c9.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
                 }
               }
             }
@@ -43133,40 +44469,47 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_list_bang__h3(os_che
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
         }
       } else {
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c3 = os_fn_check__pass1_slice_bang__h3(os_p_ck, os_p_xs, ((size_t)(INT64_C(2))));
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe")) {
+          os_res_void__E__check__CheckError _c3 = os_fn_check__pass1_unsafe_bang__h3(os_p_ck, os_p_xs);
           if (_c3.is_err) {
             return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
           }
         } else {
-          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$forall")) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_forall_bang__h3(os_p_ck, os_p_xs, os_p_sp);
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
+            os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_slice_bang__h3(os_p_ck, os_p_xs, ((size_t)(INT64_C(2))));
             if (_c4.is_err) {
               return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
             }
           } else {
-            bool _if5;
-            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-              _if5 = (os_l_n_0 == ((size_t)(INT64_C(3))));
-            } else {
-              _if5 = false;
-            }
-            if (_if5) {
-              os_res_void__E__check__CheckError _c6 = os_fn_check__pass1_def_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
-              if (_c6.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$forall")) {
+              os_res_void__E__check__CheckError _c5 = os_fn_check__pass1_forall_bang__h3(os_p_ck, os_p_xs, os_p_sp);
+              if (_c5.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
               }
             } else {
-              bool _if7;
-              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
-                _if7 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+              bool _if6;
+              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
+                _if6 = (os_l_n_0 == ((size_t)(INT64_C(3))));
               } else {
-                _if7 = false;
+                _if6 = false;
               }
-              if (_if7) {
-                os_res_void__E__check__CheckError _c8 = os_fn_check__pass1_sig_name_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
-                if (_c8.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+              if (_if6) {
+                os_res_void__E__check__CheckError _c7 = os_fn_check__pass1_def_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+                if (_c7.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
+                }
+              } else {
+                bool _if8;
+                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
+                  _if8 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+                } else {
+                  _if8 = false;
+                }
+                if (_if8) {
+                  os_res_void__E__check__CheckError _c9 = os_fn_check__pass1_sig_name_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
+                  if (_c9.is_err) {
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                  }
                 }
               }
             }
@@ -43200,46 +44543,53 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_list_bang__h3(os_che
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
         }
       } else {
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c3 = os_fn_check__pass2_eff_bang__h3(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe")) {
+          os_res_void__E__check__CheckError _c3 = os_fn_check__pass2_unsafe_bang__h3(os_p_ck, os_p_xs, os_p_aeff, os_p_aty, os_p_ut2);
           if (_c3.is_err) {
             return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
           }
         } else {
-          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass2_sig_bang__h3(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
+            os_res_void__E__check__CheckError _c4 = os_fn_check__pass2_eff_bang__h3(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
             if (_c4.is_err) {
               return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
             }
           } else {
-            bool _if5;
-            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-              _if5 = (os_l_n_0 == ((size_t)(INT64_C(3))));
-            } else {
-              _if5 = false;
-            }
-            if (_if5) {
-              os_res_void__E__check__CheckError _c6 = os_fn_check__pass2_def_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
-              if (_c6.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
+              os_res_void__E__check__CheckError _c5 = os_fn_check__pass2_sig_bang__h3(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+              if (_c5.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
               }
             } else {
-              bool _if7;
-              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!")) {
-                _if7 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+              bool _if6;
+              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
+                _if6 = (os_l_n_0 == ((size_t)(INT64_C(3))));
               } else {
-                _if7 = false;
+                _if6 = false;
               }
-              if (_if7) {
-                os_res_void__E__check__CheckError _c8 = os_fn_check__pass2_def_mut_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
-                if (_c8.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+              if (_if6) {
+                os_res_void__E__check__CheckError _c7 = os_fn_check__pass2_def_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+                if (_c7.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
                 }
               } else {
-                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
-                  os_res_void__E__check__CheckError _c9 = os_fn_check__pass2_impl_bang__h3(os_p_ck, os_p_xs, os_p_sp);
+                bool _if8;
+                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!")) {
+                  _if8 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+                } else {
+                  _if8 = false;
+                }
+                if (_if8) {
+                  os_res_void__E__check__CheckError _c9 = os_fn_check__pass2_def_mut_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))));
                   if (_c9.is_err) {
                     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                  }
+                } else {
+                  if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
+                    os_res_void__E__check__CheckError _c10 = os_fn_check__pass2_impl_bang__h3(os_p_ck, os_p_xs, os_p_sp);
+                    if (_c10.is_err) {
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c10.err };
+                    }
                   }
                 }
               }
@@ -43250,6 +44600,66 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_list_bang__h3(os_che
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_vec__Vec__check__WhereClause os_fn_check__clone_where_vec__h3(os_vec__Vec__check__WhereClause const * os_p_src) {
+  os_vec__Vec__check__WhereClause _lr0;
+  {
+    size_t os_l_n_0 = os_fn_vec__len__check__WhereClause(os_p_src);
+    os_vec__Vec__check__WhereClause os_l_dst_1 = os_fn_vec__with_cap__check__WhereClause__h3(os_l_n_0);
+    {
+      size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_2 < os_l_n_0) {
+          os_fn_vec__push_bang__check__WhereClause__h3((&(os_l_dst_1)), ((os_check__WhereClause){ os_fn_string__clone__h3((&((((((os_p_src)->data) + os_l_i_2))->trait_name)))), os_fn_ast__clone_sexpr__h3((&((((((os_p_src)->data) + os_l_i_2))->target)))) }));
+          size_t _rc1 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+          os_l_i_2 = _rc1;
+          continue;
+        }
+        break;
+      }
+    }
+    _lr0 = os_l_dst_1;
+  }
+  return _lr0;
+}
+
+static os_res_bool__E__check__CheckError os_fn_check__all_where_satisfied_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds) {
+  bool _lr0;
+  {
+    size_t os_l_nb_0 = os_fn_vec__len__check__WhereClause(os_p_bounds);
+    os_string__String os_l_ts_1 = os_fn_string__new();
+    bool _lp1;
+    {
+      size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+      while (1) {
+        bool _if2;
+        if (os_l_i_2 < os_l_nb_0) {
+          os_res_bool__E__check__CheckError _c4 = os_fn_check__check_one_where_bang__h3(os_p_ck, (((os_p_bounds)->data) + os_l_i_2), (&(os_l_ts_1)));
+          if (_c4.is_err) {
+            os_drop_string__String(&os_l_ts_1);
+            return (os_res_bool__E__check__CheckError){ .is_err = true, .err = _c4.err };
+          }
+          bool _if3;
+          if (_c4.ok) {
+            size_t _rc5 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+            os_l_i_2 = _rc5;
+            continue;
+          } else {
+            _if3 = false;
+          }
+          _if2 = _if3;
+        } else {
+          _if2 = true;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+    os_drop_string__String(&os_l_ts_1);
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _lr0 };
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass3_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
@@ -43264,50 +44674,56 @@ static os_res_void__E__check__CheckError os_fn_check__pass3_list_bang__h3(os_che
         if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$pub")) {
           _if1 = true;
         } else {
-          _if1 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$begin");
+          bool _if2;
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$begin")) {
+            _if2 = true;
+          } else {
+            _if2 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe");
+          }
+          _if1 = _if2;
         }
         _if0 = _if1;
       }
       if (_if0) {
-        os_res_void__E__check__CheckError _c2 = os_fn_check__pass3_slice_bang__h3(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))), os_p_aeff, os_p_aty, os_p_ut2);
-        if (_c2.is_err) {
-          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+        os_res_void__E__check__CheckError _c3 = os_fn_check__pass3_slice_bang__h3(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))), os_p_aeff, os_p_aty, os_p_ut2);
+        if (_c3.is_err) {
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
         }
       } else {
         if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c3 = os_fn_check__pass3_eff_bang__h3(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
-          if (_c3.is_err) {
-            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+          os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_eff_bang__h3(os_p_ck, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+          if (_c4.is_err) {
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
           }
         } else {
           if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$default-handle")) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_default_handle_bang__h3(os_p_ck, os_p_xs, os_p_sp);
-            if (_c4.is_err) {
-              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+            os_res_void__E__check__CheckError _c5 = os_fn_check__pass3_default_handle_bang__h3(os_p_ck, os_p_xs, os_p_sp);
+            if (_c5.is_err) {
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
             }
           } else {
             if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
-              os_res_void__E__check__CheckError _c5 = os_fn_check__pass3_impl_bang__h3(os_p_ck, os_p_xs, os_p_sp);
-              if (_c5.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+              os_res_void__E__check__CheckError _c6 = os_fn_check__pass3_impl_bang__h3(os_p_ck, os_p_xs, os_p_sp);
+              if (_c6.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
               }
             } else {
-              bool _if7;
+              bool _if8;
               if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-                _if7 = true;
+                _if8 = true;
               } else {
-                _if7 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!");
+                _if8 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def-mut!");
               }
-              bool _if6;
+              bool _if7;
+              if (_if8) {
+                _if7 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
+              } else {
+                _if7 = false;
+              }
               if (_if7) {
-                _if6 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
-              } else {
-                _if6 = false;
-              }
-              if (_if6) {
-                os_res_void__E__check__CheckError _c8 = os_fn_check__pass3_def_bang__h3(os_p_ck, os_p_xs, os_p_sp);
-                if (_c8.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                os_res_void__E__check__CheckError _c9 = os_fn_check__pass3_def_bang__h3(os_p_ck, os_p_xs, os_p_sp);
+                if (_c9.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
                 }
               }
             }
@@ -45507,6 +46923,19 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_slice_bang__h2(os_ch
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_res_void__E__check__CheckError os_fn_check__pass1_unsafe_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs) {
+  {
+    bool os_l_prev_0 = ((os_p_ck)->in_unsafe);
+    ((os_p_ck)->in_unsafe) = true;
+    os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_slice_bang__h2(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))));
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    ((os_p_ck)->in_unsafe) = os_l_prev_0;
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static os_res_void__E__check__CheckError os_fn_check__pass1_forall_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
   if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
     os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $forall expects type params and body");
@@ -45517,16 +46946,20 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_bang__h2(os_c
   }
   {
     os_vec__Vec__string__String os_l_tparams_0 = os_fn_vec__new__string__String();
+    os_vec__Vec__check__WhereClause os_l_empty_bounds_1 = os_fn_vec__new__check__WhereClause();
     os_res_void__E__check__CheckError _c1 = os_fn_check__parse_forall_params_bang__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_tparams_0)));
     if (_c1.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_empty_bounds_1);
       os_drop_vec__Vec__string__String(&os_l_tparams_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
     }
-    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__h2(os_p_ck, (&(os_l_tparams_0)), os_p_xs, ((size_t)(INT64_C(2))), os_fn_string__new(), os_fn_types__t_void(), false);
+    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__h2(os_p_ck, (&(os_l_tparams_0)), (&(os_l_empty_bounds_1)), os_p_xs, ((size_t)(INT64_C(2))), os_fn_string__new(), os_fn_types__t_void(), false);
     if (_c2.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_empty_bounds_1);
       os_drop_vec__Vec__string__String(&os_l_tparams_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
+    os_drop_vec__Vec__check__WhereClause(&os_l_empty_bounds_1);
     os_drop_vec__Vec__string__String(&os_l_tparams_0);
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
@@ -45613,6 +47046,19 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_slice_bang__h2(os_ch
         break;
       }
     }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass2_unsafe_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+  {
+    bool os_l_prev_0 = ((os_p_ck)->in_unsafe);
+    ((os_p_ck)->in_unsafe) = true;
+    os_res_void__E__check__CheckError _c0 = os_fn_check__pass2_slice_bang__h2(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))), os_p_aeff, os_p_aty, os_p_ut2);
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    ((os_p_ck)->in_unsafe) = os_l_prev_0;
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -45892,8 +47338,8 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_def_mut_bang__h2(os_
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass2_impl_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
-    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait and Type");
     if (_c0.is_err) {
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
     }
@@ -45911,127 +47357,412 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_impl_bang__h2(os_che
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
     os_types__Ty os_l_self_ty_1 = _c2.ok;
-    if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Drop")) {
+    os_res_bool__E__check__CheckError _c3 = os_fn_check__is_marker_trait_q__h2((&(os_l_trait_raw_0)));
+    if (_c3.is_err) {
+      os_drop_types__Ty(&os_l_self_ty_1);
+      os_drop_string__String(&os_l_trait_raw_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+    }
+    if (_c3.ok) {
       {
-        os_string__String os_l_tnm_2 = os_fn_types__ty_name__h2((&(os_l_self_ty_1)));
-        os_string__String os_l_dcn_3 = os_fn_string__from_str__h2("os_impl_Drop_");
-        os_fn_types__push_mangled_bang__h2((&(os_l_dcn_3)), (&(os_l_tnm_2)));
-        (void)(os_fn_hashmap__insert_bang__string__String__string__String__h2((&(((((os_p_ck)->reg)).custom_drops))), os_l_tnm_2, os_l_dcn_3));
+        bool _if4;
+        if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "!Send")) {
+          _if4 = true;
+        } else {
+          _if4 = os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "!Sync");
+        }
+        bool os_l_is_neg_2 = _if4;
+        bool _if5;
+        if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Send")) {
+          _if5 = true;
+        } else {
+          _if5 = os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "!Send");
+        }
+        bool os_l_is_send_3 = _if5;
+        os_string__String os_l_tnm_4 = os_fn_types__ty_name__h2((&(os_l_self_ty_1)));
+        bool _if6;
+        if (!(os_l_is_neg_2)) {
+          _if6 = (!(((os_p_ck)->in_unsafe)));
+        } else {
+          _if6 = false;
+        }
+        if (_if6) {
+          os_res_never__E__check__CheckError _c7 = os_fn_check__fail_str2_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SafetyError: implementing '", os_fn_string__as_cstr((&(os_l_trait_raw_0))), "' requires $unsafe");
+          if (_c7.is_err) {
+            os_drop_string__String(&os_l_tnm_4);
+            os_drop_types__Ty(&os_l_self_ty_1);
+            os_drop_string__String(&os_l_trait_raw_0);
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
+          }
+          abort();
+        }
+        if (os_fn_string__len((&(os_l_tnm_4))) == ((size_t)(INT64_C(0)))) {
+          os_res_never__E__check__CheckError _c8 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "TypeError: Send/Sync marker $impl! target must be a struct or enum");
+          if (_c8.is_err) {
+            os_drop_string__String(&os_l_tnm_4);
+            os_drop_types__Ty(&os_l_self_ty_1);
+            os_drop_string__String(&os_l_trait_raw_0);
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+          }
+          abort();
+        }
+        if (os_l_is_send_3) {
+          (void)(os_fn_hashmap__insert_bang__string__String__bool__h2((&(((((os_p_ck)->reg)).send_impls))), os_l_tnm_4, (!(os_l_is_neg_2))));
+        } else {
+          (void)(os_fn_hashmap__insert_bang__string__String__bool__h2((&(((((os_p_ck)->reg)).sync_impls))), os_l_tnm_4, (!(os_l_is_neg_2))));
+        }
       }
     } else {
-      {
-        os_string__String os_l_trait_canon_4 = os_fn_check__resolve_sym__h2(((os_check__Checker const *)(os_p_ck)), (&(os_l_trait_raw_0)));
+      if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
+        os_res_never__E__check__CheckError _c9 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
+        if (_c9.is_err) {
+          os_drop_types__Ty(&os_l_self_ty_1);
+          os_drop_string__String(&os_l_trait_raw_0);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+        }
+        abort();
+      }
+      if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Drop")) {
         {
-          size_t os_l_sslot_5 = os_fn_hashmap__find_slot__string__String__check__SigDef((&(((os_p_ck)->sigs))), (&(os_l_trait_canon_4)));
-          if (os_l_sslot_5 < ((((os_p_ck)->sigs)).cap)) {
-            {
-              size_t os_l_nops_6 = os_fn_vec__len__check__SigOpDef((&((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops))));
-              size_t os_l_tmid_7 = (((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->mod_id);
+          os_string__String os_l_tnm_5 = os_fn_types__ty_name__h2((&(os_l_self_ty_1)));
+          os_string__String os_l_dcn_6 = os_fn_string__from_str__h2("os_impl_Drop_");
+          os_fn_types__push_mangled_bang__h2((&(os_l_dcn_6)), (&(os_l_tnm_5)));
+          (void)(os_fn_hashmap__insert_bang__string__String__string__String__h2((&(((((os_p_ck)->reg)).custom_drops))), os_l_tnm_5, os_l_dcn_6));
+        }
+      } else {
+        {
+          os_string__String os_l_trait_canon_7 = os_fn_check__resolve_sym__h2(((os_check__Checker const *)(os_p_ck)), (&(os_l_trait_raw_0)));
+          {
+            size_t os_l_sslot_8 = os_fn_hashmap__find_slot__string__String__check__SigDef((&(((os_p_ck)->sigs))), (&(os_l_trait_canon_7)));
+            if (os_l_sslot_8 < ((((os_p_ck)->sigs)).cap)) {
               {
-                os_hashmap__HashMap__string__String__types__Ty os_l_nenv_8 = os_fn_hashmap__new__string__String__types__Ty();
-                (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__h2((&(os_l_nenv_8)), os_fn_string__from_str__h2("Self"), os_fn_types__ty_clone__h2((&(os_l_self_ty_1)))));
+                size_t os_l_nops_9 = os_fn_vec__len__check__SigOpDef((&((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops))));
+                size_t os_l_tmid_10 = (((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->mod_id);
                 {
-                  size_t os_l_prev_mod_9 = ((os_p_ck)->cur_mod);
-                  os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c3 = os_fn_check__swap_type_env_bang__h2(os_p_ck, os_l_nenv_8);
-                  if (_c3.is_err) {
-                    os_drop_string__String(&os_l_trait_canon_4);
-                    os_drop_types__Ty(&os_l_self_ty_1);
-                    os_drop_string__String(&os_l_trait_raw_0);
-                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
-                  }
-                  os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_10 = _c3.ok;
-                  ((os_p_ck)->cur_mod) = os_l_tmid_7;
+                  os_hashmap__HashMap__string__String__types__Ty os_l_nenv_11 = os_fn_hashmap__new__string__String__types__Ty();
+                  (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__h2((&(os_l_nenv_11)), os_fn_string__from_str__h2("Self"), os_fn_types__ty_clone__h2((&(os_l_self_ty_1)))));
                   {
-                    size_t os_l_oi_11 = ((size_t)(INT64_C(0)));
-                    while (1) {
-                      if (os_l_oi_11 < os_l_nops_6) {
-                        {
-                          os_string__String os_l_opnm_12 = os_fn_string__clone__h2((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops)).data) + os_l_oi_11))->op_name))));
-                          os_vec__Vec__ast__SExpr os_l_pasts_13 = os_fn_ast__clone_sexpr_vec__h2((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops)).data) + os_l_oi_11))->param_asts))));
-                          os_ast__SExpr os_l_rast_14 = os_fn_ast__clone_sexpr__h2((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops)).data) + os_l_oi_11))->ret_ast))));
-                          {
-                            os_vec__Vec__types__Ty os_l_ptys_15 = os_fn_vec__new__types__Ty();
-                            size_t os_l_np_16 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_13)));
-                            {
-                              size_t os_l_pi_17 = ((size_t)(INT64_C(0)));
-                              while (1) {
-                                if (os_l_pi_17 < os_l_np_16) {
-                                  os_res_types__Ty__E__check__CheckError _c4 = os_fn_check__parse_type_bang__h2(os_p_ck, (((os_l_pasts_13).data) + os_l_pi_17));
-                                  if (_c4.is_err) {
-                                    os_drop_vec__Vec__types__Ty(&os_l_ptys_15);
-                                    os_drop_ast__SExpr(&os_l_rast_14);
-                                    os_drop_vec__Vec__ast__SExpr(&os_l_pasts_13);
-                                    os_drop_string__String(&os_l_opnm_12);
-                                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_10);
-                                    os_drop_string__String(&os_l_trait_canon_4);
-                                    os_drop_types__Ty(&os_l_self_ty_1);
-                                    os_drop_string__String(&os_l_trait_raw_0);
-                                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-                                  }
-                                  os_fn_vec__push_bang__types__Ty__h2((&(os_l_ptys_15)), _c4.ok);
-                                  size_t _rc5 = (os_l_pi_17 + ((size_t)(INT64_C(1))));
-                                  os_l_pi_17 = _rc5;
-                                  continue;
-                                }
-                                break;
-                              }
-                            }
-                            {
-                              os_res_types__Ty__E__check__CheckError _c6 = os_fn_check__parse_type_bang__h2(os_p_ck, (&(os_l_rast_14)));
-                              if (_c6.is_err) {
-                                os_drop_vec__Vec__types__Ty(&os_l_ptys_15);
-                                os_drop_ast__SExpr(&os_l_rast_14);
-                                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_13);
-                                os_drop_string__String(&os_l_opnm_12);
-                                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_10);
-                                os_drop_string__String(&os_l_trait_canon_4);
-                                os_drop_types__Ty(&os_l_self_ty_1);
-                                os_drop_string__String(&os_l_trait_raw_0);
-                                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-                              }
-                              os_types__Ty os_l_rty_18 = _c6.ok;
-                              os_string__String os_l_key_19 = os_fn_check__make_impl_key__h2((&(os_l_trait_canon_4)), (&(os_l_self_ty_1)), (&(os_l_opnm_12)));
-                              os_string__String os_l_icn_20 = os_fn_string__from_str__h2("os_impl_");
-                              os_fn_types__push_mangled_bang__h2((&(os_l_icn_20)), (&(os_l_key_19)));
-                              (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__h2((&(((os_p_ck)->impls))), os_fn_string__clone__h2((&(os_l_key_19))), ((os_check__FnSig){ os_l_key_19, os_l_icn_20, os_l_ptys_15, os_l_rty_18, false, os_fn_string__new(), os_fn_types__t_void(), false })));
-                            }
-                          }
-                          os_drop_ast__SExpr(&os_l_rast_14);
-                          os_drop_vec__Vec__ast__SExpr(&os_l_pasts_13);
-                          os_drop_string__String(&os_l_opnm_12);
-                        }
-                        size_t _rc7 = (os_l_oi_11 + ((size_t)(INT64_C(1))));
-                        os_l_oi_11 = _rc7;
-                        continue;
-                      }
-                      break;
-                    }
-                  }
-                  ((os_p_ck)->cur_mod) = os_l_prev_mod_9;
-                  {
-                    os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c8 = os_fn_check__swap_type_env_bang__h2(os_p_ck, os_l_prev_env_10);
-                    if (_c8.is_err) {
-                      os_drop_string__String(&os_l_trait_canon_4);
+                    size_t os_l_prev_mod_12 = ((os_p_ck)->cur_mod);
+                    os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c10 = os_fn_check__swap_type_env_bang__h2(os_p_ck, os_l_nenv_11);
+                    if (_c10.is_err) {
+                      os_drop_string__String(&os_l_trait_canon_7);
                       os_drop_types__Ty(&os_l_self_ty_1);
                       os_drop_string__String(&os_l_trait_raw_0);
-                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c10.err };
                     }
-                    os_hashmap__HashMap__string__String__types__Ty os_l__de_21 = _c8.ok;
-                    (void)os_l__de_21;
-                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__de_21);
+                    os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_13 = _c10.ok;
+                    ((os_p_ck)->cur_mod) = os_l_tmid_10;
+                    {
+                      size_t os_l_oi_14 = ((size_t)(INT64_C(0)));
+                      while (1) {
+                        if (os_l_oi_14 < os_l_nops_9) {
+                          {
+                            os_string__String os_l_opnm_15 = os_fn_string__clone__h2((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops)).data) + os_l_oi_14))->op_name))));
+                            os_vec__Vec__ast__SExpr os_l_pasts_16 = os_fn_ast__clone_sexpr_vec__h2((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops)).data) + os_l_oi_14))->param_asts))));
+                            os_ast__SExpr os_l_rast_17 = os_fn_ast__clone_sexpr__h2((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops)).data) + os_l_oi_14))->ret_ast))));
+                            {
+                              os_vec__Vec__types__Ty os_l_ptys_18 = os_fn_vec__new__types__Ty();
+                              size_t os_l_np_19 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_16)));
+                              {
+                                size_t os_l_pi_20 = ((size_t)(INT64_C(0)));
+                                while (1) {
+                                  if (os_l_pi_20 < os_l_np_19) {
+                                    os_res_types__Ty__E__check__CheckError _c11 = os_fn_check__parse_type_bang__h2(os_p_ck, (((os_l_pasts_16).data) + os_l_pi_20));
+                                    if (_c11.is_err) {
+                                      os_drop_vec__Vec__types__Ty(&os_l_ptys_18);
+                                      os_drop_ast__SExpr(&os_l_rast_17);
+                                      os_drop_vec__Vec__ast__SExpr(&os_l_pasts_16);
+                                      os_drop_string__String(&os_l_opnm_15);
+                                      os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_13);
+                                      os_drop_string__String(&os_l_trait_canon_7);
+                                      os_drop_types__Ty(&os_l_self_ty_1);
+                                      os_drop_string__String(&os_l_trait_raw_0);
+                                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c11.err };
+                                    }
+                                    os_fn_vec__push_bang__types__Ty__h2((&(os_l_ptys_18)), _c11.ok);
+                                    size_t _rc12 = (os_l_pi_20 + ((size_t)(INT64_C(1))));
+                                    os_l_pi_20 = _rc12;
+                                    continue;
+                                  }
+                                  break;
+                                }
+                              }
+                              {
+                                os_res_types__Ty__E__check__CheckError _c13 = os_fn_check__parse_type_bang__h2(os_p_ck, (&(os_l_rast_17)));
+                                if (_c13.is_err) {
+                                  os_drop_vec__Vec__types__Ty(&os_l_ptys_18);
+                                  os_drop_ast__SExpr(&os_l_rast_17);
+                                  os_drop_vec__Vec__ast__SExpr(&os_l_pasts_16);
+                                  os_drop_string__String(&os_l_opnm_15);
+                                  os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_13);
+                                  os_drop_string__String(&os_l_trait_canon_7);
+                                  os_drop_types__Ty(&os_l_self_ty_1);
+                                  os_drop_string__String(&os_l_trait_raw_0);
+                                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                                }
+                                os_types__Ty os_l_rty_21 = _c13.ok;
+                                os_string__String os_l_key_22 = os_fn_check__make_impl_key__h2((&(os_l_trait_canon_7)), (&(os_l_self_ty_1)), (&(os_l_opnm_15)));
+                                os_string__String os_l_icn_23 = os_fn_string__from_str__h2("os_impl_");
+                                os_fn_types__push_mangled_bang__h2((&(os_l_icn_23)), (&(os_l_key_22)));
+                                (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__h2((&(((os_p_ck)->impls))), os_fn_string__clone__h2((&(os_l_key_22))), ((os_check__FnSig){ os_l_key_22, os_l_icn_23, os_l_ptys_18, os_l_rty_21, false, os_fn_string__new(), os_fn_types__t_void(), false })));
+                              }
+                            }
+                            os_drop_ast__SExpr(&os_l_rast_17);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_pasts_16);
+                            os_drop_string__String(&os_l_opnm_15);
+                          }
+                          size_t _rc14 = (os_l_oi_14 + ((size_t)(INT64_C(1))));
+                          os_l_oi_14 = _rc14;
+                          continue;
+                        }
+                        break;
+                      }
+                    }
+                    ((os_p_ck)->cur_mod) = os_l_prev_mod_12;
+                    {
+                      os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c15 = os_fn_check__swap_type_env_bang__h2(os_p_ck, os_l_prev_env_13);
+                      if (_c15.is_err) {
+                        os_drop_string__String(&os_l_trait_canon_7);
+                        os_drop_types__Ty(&os_l_self_ty_1);
+                        os_drop_string__String(&os_l_trait_raw_0);
+                        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c15.err };
+                      }
+                      os_hashmap__HashMap__string__String__types__Ty os_l__de_24 = _c15.ok;
+                      (void)os_l__de_24;
+                      os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__de_24);
+                    }
                   }
                 }
               }
             }
           }
+          os_drop_string__String(&os_l_trait_canon_7);
         }
-        os_drop_string__String(&os_l_trait_canon_4);
       }
     }
     os_drop_types__Ty(&os_l_self_ty_1);
     os_drop_string__String(&os_l_trait_raw_0);
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static size_t os_fn_vec__len__check__WhereClause(os_vec__Vec__check__WhereClause const * os_p_v) {
+  return ((os_p_v)->len);
+}
+
+static os_vec__Vec__check__WhereClause os_fn_vec__with_cap__check__WhereClause__h2(size_t os_p_cap0) {
+  os_vec__Vec__check__WhereClause _lr0;
+  {
+    os_vec__Vec__check__WhereClause os_l_v_0 = os_fn_vec__new__check__WhereClause();
+    if (os_p_cap0 > ((size_t)(INT64_C(0)))) {
+      os_fn_vec__reserve_bang__check__WhereClause__h2((&(os_l_v_0)), os_p_cap0);
+    }
+    _lr0 = os_l_v_0;
+  }
+  return _lr0;
+}
+
+static void os_fn_vec__push_bang__check__WhereClause__h2(os_vec__Vec__check__WhereClause * os_p_v, os_check__WhereClause os_p_val) {
+  if (((os_p_v)->len) == ((os_p_v)->cap)) {
+    os_fn_vec__reserve_bang__check__WhereClause__h2(os_p_v, ((size_t)(INT64_C(1))));
+  }
+  {
+    size_t os_l_idx_0 = ((os_p_v)->len);
+    (*((((os_p_v)->data) + os_l_idx_0))) = os_p_val;
+    ((os_p_v)->len) = (os_l_idx_0 + ((size_t)(INT64_C(1))));
+  }
+}
+
+static os_res_bool__E__check__CheckError os_fn_check__check_one_where_bang__h2(os_check__Checker * os_p_ck, os_check__WhereClause const * os_p_wc, os_string__String * os_p_out_ty_s) {
+  bool _lr0;
+  {
+    os_res_types__Ty__E__check__CheckError _c1 = os_fn_check__parse_type_bang__h2(os_p_ck, (&(((os_p_wc)->target))));
+    if (_c1.is_err) {
+      return (os_res_bool__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    os_types__Ty os_l_tty_0 = _c1.ok;
+    os_fn_check__set_str_field_bang__h2(os_p_out_ty_s, os_fn_types__ty_to_string__h2((&(os_l_tty_0))));
+    bool _if2;
+    if (os_fn_string__eq_str_q((&(((os_p_wc)->trait_name))), "Send")) {
+      _if2 = os_fn_types__ty_is_send_q__h2((&(((os_p_ck)->reg))), (&(os_l_tty_0)));
+    } else {
+      bool _if3;
+      if (os_fn_string__eq_str_q((&(((os_p_wc)->trait_name))), "Sync")) {
+        _if3 = os_fn_types__ty_is_sync_q__h2((&(((os_p_ck)->reg))), (&(os_l_tty_0)));
+      } else {
+        bool _lr4;
+        {
+          os_string__String os_l_tcanon_1 = os_fn_check__resolve_sym__h2(((os_check__Checker const *)(os_p_ck)), (&(((os_p_wc)->trait_name))));
+          os_res_bool__E__check__CheckError _c5 = os_fn_check__ty_satisfies_sig_q__h2(((os_check__Checker const *)(os_p_ck)), (&(os_l_tcanon_1)), (&(os_l_tty_0)));
+          if (_c5.is_err) {
+            os_drop_string__String(&os_l_tcanon_1);
+            os_drop_types__Ty(&os_l_tty_0);
+            return (os_res_bool__E__check__CheckError){ .is_err = true, .err = _c5.err };
+          }
+          _lr4 = _c5.ok;
+          os_drop_string__String(&os_l_tcanon_1);
+        }
+        _if3 = _lr4;
+      }
+      _if2 = _if3;
+    }
+    _lr0 = _if2;
+    os_drop_types__Ty(&os_l_tty_0);
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _lr0 };
+}
+
+static void os_fn_hashmap__rehash_bang__string__String__bool__h2(os_hashmap__HashMap__string__String__bool * os_p_m, size_t os_p_new_cap) {
+  {
+    uint8_t * os_l_old_states_0 = ((os_p_m)->states);
+    os_string__String * os_l_old_keys_1 = ((os_p_m)->keys);
+    bool * os_l_old_vals_2 = ((os_p_m)->vals);
+    size_t os_l_old_cap_3 = ((os_p_m)->cap);
+    uint8_t * os_l_ns_4 = ((uint8_t *)(os_h_alloc__Alloc_h2_alloc(os_p_new_cap)));
+    os_string__String * os_l_nk_5 = ((os_string__String *)(os_h_alloc__Alloc_h2_alloc((os_p_new_cap * sizeof(os_string__String)))));
+    bool * os_l_nv_6 = ((bool *)(os_h_alloc__Alloc_h2_alloc((os_p_new_cap * sizeof(bool)))));
+    size_t os_l_mask_7 = (os_p_new_cap - ((size_t)(INT64_C(1))));
+    {
+      size_t os_l_i_8 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_8 < os_p_new_cap) {
+          (*((os_l_ns_4 + os_l_i_8))) = ((uint8_t)(INT64_C(0)));
+          size_t _rc0 = (os_l_i_8 + ((size_t)(INT64_C(1))));
+          os_l_i_8 = _rc0;
+          continue;
+        }
+        break;
+      }
+    }
+    {
+      size_t os_l_live_9 = ((size_t)(INT64_C(0)));
+      {
+        size_t os_l_i_10 = ((size_t)(INT64_C(0)));
+        while (1) {
+          if (os_l_i_10 < os_l_old_cap_3) {
+            {
+              uint8_t os_l_st_11 = (*((os_l_old_states_0 + os_l_i_10)));
+              if (os_l_st_11 == ((uint8_t)(INT64_C(1)))) {
+                {
+                  uint64_t os_l_h_12 = os_impl_cmp__Hash_c58_c58string__String_c58_c58hash((os_l_old_keys_1 + os_l_i_10));
+                  size_t _lp1;
+                  {
+                    size_t os_l_idx_13 = (((size_t)(os_l_h_12)) & os_l_mask_7);
+                    while (1) {
+                      size_t _if2;
+                      if ((*((os_l_ns_4 + os_l_idx_13))) == ((uint8_t)(INT64_C(0)))) {
+                        _if2 = os_l_idx_13;
+                      } else {
+                        size_t _rc3 = ((os_l_idx_13 + ((size_t)(INT64_C(1)))) & os_l_mask_7);
+                        os_l_idx_13 = _rc3;
+                        continue;
+                      }
+                      _lp1 = _if2;
+                      break;
+                    }
+                  }
+                  size_t os_l_dst_14 = _lp1;
+                  (*((os_l_ns_4 + os_l_dst_14))) = ((uint8_t)(INT64_C(1)));
+                  (*((os_l_nk_5 + os_l_dst_14))) = (*((os_l_old_keys_1 + os_l_i_10)));
+                  (*((os_l_nv_6 + os_l_dst_14))) = (*((os_l_old_vals_2 + os_l_i_10)));
+                  os_l_live_9 = (os_l_live_9 + ((size_t)(INT64_C(1))));
+                }
+              }
+            }
+            size_t _rc4 = (os_l_i_10 + ((size_t)(INT64_C(1))));
+            os_l_i_10 = _rc4;
+            continue;
+          }
+          break;
+        }
+      }
+      if (!(((os_l_old_states_0) == NULL))) {
+        os_h_alloc__Alloc_h2_free(((void *)(os_l_old_states_0)));
+        os_h_alloc__Alloc_h2_free(((void *)(os_l_old_keys_1)));
+        os_h_alloc__Alloc_h2_free(((void *)(os_l_old_vals_2)));
+      }
+      ((os_p_m)->states) = os_l_ns_4;
+      ((os_p_m)->keys) = os_l_nk_5;
+      ((os_p_m)->vals) = os_l_nv_6;
+      ((os_p_m)->cap) = os_p_new_cap;
+      ((os_p_m)->len) = os_l_live_9;
+      ((os_p_m)->used) = os_l_live_9;
+    }
+  }
+}
+
+static size_t os_fn_hashmap__find_insert_slot__string__String__bool__h2(os_hashmap__HashMap__string__String__bool const * os_p_m, os_string__String const * os_p_key) {
+  size_t _lr0;
+  {
+    size_t os_l_c_0 = ((os_p_m)->cap);
+    size_t os_l_mask_1 = (os_l_c_0 - ((size_t)(INT64_C(1))));
+    size_t os_l_start_2 = (((size_t)(os_impl_cmp__Hash_c58_c58string__String_c58_c58hash(os_p_key))) & os_l_mask_1);
+    size_t _lp1;
+    {
+      size_t os_l_idx_3 = os_l_start_2;
+      size_t os_l_first_tomb_4 = os_l_c_0;
+      size_t os_l_steps_5 = ((size_t)(INT64_C(0)));
+      while (1) {
+        size_t _if2;
+        if (os_l_steps_5 >= os_l_c_0) {
+          _if2 = os_l_first_tomb_4;
+        } else {
+          size_t _lr3;
+          {
+            uint8_t os_l_st_6 = (*((((os_p_m)->states) + os_l_idx_3)));
+            size_t _if4;
+            if (os_l_st_6 == ((uint8_t)(INT64_C(0)))) {
+              size_t _if5;
+              if (os_l_first_tomb_4 < os_l_c_0) {
+                _if5 = os_l_first_tomb_4;
+              } else {
+                _if5 = os_l_idx_3;
+              }
+              _if4 = _if5;
+            } else {
+              size_t _if6;
+              if (os_l_st_6 == ((uint8_t)(INT64_C(2)))) {
+                size_t _rc7 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                size_t _if8;
+                if (os_l_first_tomb_4 < os_l_c_0) {
+                  _if8 = os_l_first_tomb_4;
+                } else {
+                  _if8 = os_l_idx_3;
+                }
+                size_t _rc9 = _if8;
+                size_t _rc10 = (os_l_steps_5 + ((size_t)(INT64_C(1))));
+                os_l_idx_3 = _rc7;
+                os_l_first_tomb_4 = _rc9;
+                os_l_steps_5 = _rc10;
+                continue;
+              } else {
+                size_t _if11;
+                if (os_impl_cmp__Eq_c58_c58string__String_c58_c58eq((((os_p_m)->keys) + os_l_idx_3), os_p_key)) {
+                  _if11 = os_l_idx_3;
+                } else {
+                  size_t _rc12 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                  size_t _rc13 = os_l_first_tomb_4;
+                  size_t _rc14 = (os_l_steps_5 + ((size_t)(INT64_C(1))));
+                  os_l_idx_3 = _rc12;
+                  os_l_first_tomb_4 = _rc13;
+                  os_l_steps_5 = _rc14;
+                  continue;
+                }
+                _if6 = _if11;
+              }
+              _if4 = _if6;
+            }
+            _lr3 = _if4;
+          }
+          _if2 = _lr3;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+  }
+  return _lr0;
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass3_slice_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
@@ -46122,8 +47853,8 @@ static os_res_void__E__check__CheckError os_fn_check__pass3_default_handle_bang_
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass3_impl_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
-    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait and Type");
     if (_c0.is_err) {
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
     }
@@ -46135,181 +47866,24 @@ static os_res_void__E__check__CheckError os_fn_check__pass3_impl_bang__h2(os_che
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
     }
     os_string__String os_l_trait_raw_0 = _c1.ok;
-    os_res_types__Ty__E__check__CheckError _c2 = os_fn_check__parse_type_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+    os_res_bool__E__check__CheckError _c2 = os_fn_check__is_marker_trait_q__h2((&(os_l_trait_raw_0)));
     if (_c2.is_err) {
       os_drop_string__String(&os_l_trait_raw_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
-    os_types__Ty os_l_self_ty_1 = _c2.ok;
-    if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Drop")) {
-      {
-        os_string__String os_l_tnm_2 = os_fn_types__ty_name__h2((&(os_l_self_ty_1)));
-        os_string__String os_l_dcn_3 = os_fn_string__from_str__h2("os_impl_Drop_");
-        os_string__String os_l_self_nm_4 = os_fn_string__from_str__h2("self");
-        os_vec__Vec__ast__SExpr os_l_dbody_5 = os_fn_vec__new__ast__SExpr();
-        os_fn_types__push_mangled_bang__h2((&(os_l_dcn_3)), (&(os_l_tnm_2)));
-        os_res_void__E__check__CheckError _c3 = os_fn_check__extract_impl_method_bang__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_4)), (&(os_l_dbody_5)));
+    if (!(_c2.ok)) {
+      if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
+        os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
         if (_c3.is_err) {
-          os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-          os_drop_string__String(&os_l_self_nm_4);
-          os_drop_string__String(&os_l_dcn_3);
-          os_drop_string__String(&os_l_tnm_2);
-          os_drop_types__Ty(&os_l_self_ty_1);
           os_drop_string__String(&os_l_trait_raw_0);
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
         }
-        {
-          os_vec__Vec__string__String os_l_pnms_6 = os_fn_vec__new__string__String();
-          os_vec__Vec__types__Ty os_l_ptys_7 = os_fn_vec__new__types__Ty();
-          os_fn_vec__push_bang__string__String__h2((&(os_l_pnms_6)), os_l_self_nm_4);
-          os_fn_vec__push_bang__types__Ty__h2((&(os_l_ptys_7)), os_fn_types__t_mut__h2(os_l_self_ty_1));
-          os_res_void__E__check__CheckError _c4 = os_fn_check__check_fn_body_common_bang__h2(os_p_ck, os_fn_string__clone__h2((&(os_l_dcn_3))), os_l_dcn_3, (&(os_l_pnms_6)), (&(os_l_ptys_7)), os_fn_types__t_void(), os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_dbody_5)));
-          if (_c4.is_err) {
-            os_drop_vec__Vec__types__Ty(&os_l_ptys_7);
-            os_drop_vec__Vec__string__String(&os_l_pnms_6);
-            os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-            os_drop_string__String(&os_l_tnm_2);
-            os_drop_string__String(&os_l_trait_raw_0);
-            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-          }
-          os_drop_vec__Vec__types__Ty(&os_l_ptys_7);
-          os_drop_vec__Vec__string__String(&os_l_pnms_6);
-        }
-        os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-        os_drop_string__String(&os_l_tnm_2);
+        abort();
       }
-    } else {
-      {
-        {
-          os_string__String os_l_trait_canon_8 = os_fn_check__resolve_sym__h2(((os_check__Checker const *)(os_p_ck)), (&(os_l_trait_raw_0)));
-          size_t os_l_n_9 = os_fn_vec__len__ast__SExpr(os_p_xs);
-          {
-            size_t os_l_mi_10 = ((size_t)(INT64_C(3)));
-            while (1) {
-              if (os_l_mi_10 < os_l_n_9) {
-                {
-                  os_vec__Vec__ast__SExpr os_l_mxs_11 = os_fn_vec__new__ast__SExpr();
-                  os_vec__Vec__ast__SExpr os_l_hxs_12 = os_fn_vec__new__ast__SExpr();
-                  os_vec__Vec__ast__SExpr os_l_basts_13 = os_fn_vec__new__ast__SExpr();
-                  os_res_void__E__check__CheckError _c5 = os_fn_check__extract_list_elems_bang__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + os_l_mi_10), (&(os_l_mxs_11)));
-                  if (_c5.is_err) {
-                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                    os_drop_string__String(&os_l_trait_canon_8);
-                    os_drop_types__Ty(&os_l_self_ty_1);
-                    os_drop_string__String(&os_l_trait_raw_0);
-                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
-                  }
-                  os_res_void__E__check__CheckError _c6 = os_fn_check__extract_list_elems_bang__h2(((os_check__Checker const *)(os_p_ck)), (((os_l_mxs_11).data) + ((size_t)(INT64_C(1)))), (&(os_l_hxs_12)));
-                  if (_c6.is_err) {
-                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                    os_drop_string__String(&os_l_trait_canon_8);
-                    os_drop_types__Ty(&os_l_self_ty_1);
-                    os_drop_string__String(&os_l_trait_raw_0);
-                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-                  }
-                  {
-                    os_res_string__String__E__check__CheckError _c7 = os_fn_check__expect_sym__h2(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_12).data) + ((size_t)(INT64_C(0)))), "method name");
-                    if (_c7.is_err) {
-                      os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                      os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                      os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                      os_drop_string__String(&os_l_trait_canon_8);
-                      os_drop_types__Ty(&os_l_self_ty_1);
-                      os_drop_string__String(&os_l_trait_raw_0);
-                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
-                    }
-                    os_string__String os_l_mnm_14 = _c7.ok;
-                    size_t os_l_nh_15 = os_fn_vec__len__ast__SExpr((&(os_l_hxs_12)));
-                    size_t os_l_nm_16 = os_fn_vec__len__ast__SExpr((&(os_l_mxs_11)));
-                    os_vec__Vec__string__String os_l_pnms_17 = os_fn_vec__new__string__String();
-                    {
-                      size_t os_l_pi_18 = ((size_t)(INT64_C(1)));
-                      while (1) {
-                        if (os_l_pi_18 < os_l_nh_15) {
-                          os_res_string__String__E__check__CheckError _c8 = os_fn_check__expect_sym__h2(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_12).data) + os_l_pi_18), "param name");
-                          if (_c8.is_err) {
-                            os_drop_vec__Vec__string__String(&os_l_pnms_17);
-                            os_drop_string__String(&os_l_mnm_14);
-                            os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                            os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                            os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                            os_drop_string__String(&os_l_trait_canon_8);
-                            os_drop_types__Ty(&os_l_self_ty_1);
-                            os_drop_string__String(&os_l_trait_raw_0);
-                            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
-                          }
-                          os_fn_vec__push_bang__string__String__h2((&(os_l_pnms_17)), _c8.ok);
-                          size_t _rc9 = (os_l_pi_18 + ((size_t)(INT64_C(1))));
-                          os_l_pi_18 = _rc9;
-                          continue;
-                        }
-                        break;
-                      }
-                    }
-                    {
-                      size_t os_l_bi_19 = ((size_t)(INT64_C(2)));
-                      while (1) {
-                        if (os_l_bi_19 < os_l_nm_16) {
-                          os_fn_vec__push_bang__ast__SExpr__h2((&(os_l_basts_13)), os_fn_ast__clone_sexpr__h2((((os_l_mxs_11).data) + os_l_bi_19)));
-                          size_t _rc10 = (os_l_bi_19 + ((size_t)(INT64_C(1))));
-                          os_l_bi_19 = _rc10;
-                          continue;
-                        }
-                        break;
-                      }
-                    }
-                    {
-                      os_string__String os_l_ikey_20 = os_fn_check__make_impl_key__h2((&(os_l_trait_canon_8)), (&(os_l_self_ty_1)), (&(os_l_mnm_14)));
-                      {
-                        size_t os_l_islot_21 = os_fn_hashmap__find_slot__string__String__check__FnSig((&(((os_p_ck)->impls))), (&(os_l_ikey_20)));
-                        if (os_l_islot_21 < ((((os_p_ck)->impls)).cap)) {
-                          {
-                            os_string__String os_l_icn_22 = os_fn_string__clone__h2((&((((((((os_p_ck)->impls)).vals) + os_l_islot_21))->cname))));
-                            os_vec__Vec__types__Ty os_l_ptys_23 = os_fn_check__clone_ty_vec__h2((&((((((((os_p_ck)->impls)).vals) + os_l_islot_21))->params))));
-                            os_types__Ty os_l_rty_24 = os_fn_types__ty_clone__h2((&((((((((os_p_ck)->impls)).vals) + os_l_islot_21))->ret))));
-                            os_res_void__E__check__CheckError _c11 = os_fn_check__check_fn_body_common_bang__h2(os_p_ck, os_l_ikey_20, os_l_icn_22, (&(os_l_pnms_17)), (&(os_l_ptys_23)), os_l_rty_24, os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_basts_13)));
-                            if (_c11.is_err) {
-                              os_drop_vec__Vec__types__Ty(&os_l_ptys_23);
-                              os_drop_vec__Vec__string__String(&os_l_pnms_17);
-                              os_drop_string__String(&os_l_mnm_14);
-                              os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                              os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                              os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                              os_drop_string__String(&os_l_trait_canon_8);
-                              os_drop_types__Ty(&os_l_self_ty_1);
-                              os_drop_string__String(&os_l_trait_raw_0);
-                              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c11.err };
-                            }
-                            os_drop_vec__Vec__types__Ty(&os_l_ptys_23);
-                          }
-                        } else {
-                          {
-                            os_drop_string__String(&os_l_ikey_20);
-                          }
-                        }
-                      }
-                    }
-                    os_drop_vec__Vec__string__String(&os_l_pnms_17);
-                    os_drop_string__String(&os_l_mnm_14);
-                  }
-                  os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                  os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                  os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                }
-                size_t _rc12 = (os_l_mi_10 + ((size_t)(INT64_C(1))));
-                os_l_mi_10 = _rc12;
-                continue;
-              }
-              break;
-            }
-          }
-          os_drop_string__String(&os_l_trait_canon_8);
-        }
-        os_drop_types__Ty(&os_l_self_ty_1);
+      os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_impl_body_bang__h2(os_p_ck, (&(os_l_trait_raw_0)), os_p_xs, os_p_sp);
+      if (_c4.is_err) {
+        os_drop_string__String(&os_l_trait_raw_0);
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
       }
     }
     os_drop_string__String(&os_l_trait_raw_0);
@@ -48076,53 +49650,6 @@ static os_string__String os_fn_types__drop_fn_name__h2(os_types__Ty const * os_p
   return _lr0;
 }
 
-static bool os_fn_hashmap__insert_bang__string__String__bool__h2(os_hashmap__HashMap__string__String__bool * os_p_m, os_string__String os_p_key, bool os_p_val) {
-  bool _if0;
-  if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
-    _if0 = true;
-  } else {
-    _if0 = (((((os_p_m)->used) + ((size_t)(INT64_C(1)))) * ((size_t)(INT64_C(10)))) > (((os_p_m)->cap) * ((size_t)(INT64_C(7)))));
-  }
-  if (_if0) {
-    {
-      size_t _if1;
-      if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
-        _if1 = ((size_t)(INT64_C(8)));
-      } else {
-        _if1 = (((os_p_m)->cap) * ((size_t)(INT64_C(2))));
-      }
-      size_t os_l_nc_0 = _if1;
-      os_fn_hashmap__rehash_bang__string__String__bool__h2(os_p_m, os_l_nc_0);
-    }
-  }
-  bool _lr2;
-  {
-    size_t os_l_slot_1 = os_fn_hashmap__find_insert_slot__string__String__bool__h2(((os_hashmap__HashMap__string__String__bool const *)(os_p_m)), (&(os_p_key)));
-    uint8_t os_l_prev_st_2 = (*((((os_p_m)->states) + os_l_slot_1)));
-    bool _if3;
-    if (os_l_prev_st_2 == ((uint8_t)(INT64_C(1)))) {
-      bool _lr4;
-      {
-        (*((((os_p_m)->vals) + os_l_slot_1))) = os_p_val;
-        _lr4 = false;
-        os_drop_string__String(&os_p_key);
-      }
-      _if3 = _lr4;
-    } else {
-      (*((((os_p_m)->states) + os_l_slot_1))) = ((uint8_t)(INT64_C(1)));
-      (*((((os_p_m)->keys) + os_l_slot_1))) = os_p_key;
-      (*((((os_p_m)->vals) + os_l_slot_1))) = os_p_val;
-      ((os_p_m)->len) = (((os_p_m)->len) + ((size_t)(INT64_C(1))));
-      if (os_l_prev_st_2 == ((uint8_t)(INT64_C(0)))) {
-        ((os_p_m)->used) = (((os_p_m)->used) + ((size_t)(INT64_C(1))));
-      }
-      _if3 = true;
-    }
-    _lr2 = _if3;
-  }
-  return _lr2;
-}
-
 static void os_fn_types__register_struct_drops_bang__h2(os_types__TypeRegistry * os_p_reg, os_string__String const * os_p_nm) {
   {
     size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__types__StructDef((&(((os_p_reg)->structs))), os_p_nm);
@@ -48320,6 +49847,19 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_slice_bang__def(os_c
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_res_void__E__check__CheckError os_fn_check__pass1_unsafe_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs) {
+  {
+    bool os_l_prev_0 = ((os_p_ck)->in_unsafe);
+    ((os_p_ck)->in_unsafe) = true;
+    os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_slice_bang__def(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))));
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    ((os_p_ck)->in_unsafe) = os_l_prev_0;
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static os_res_void__E__check__CheckError os_fn_check__pass1_forall_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
   if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
     os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $forall expects type params and body");
@@ -48330,16 +49870,20 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_bang__def(os_
   }
   {
     os_vec__Vec__string__String os_l_tparams_0 = os_fn_vec__new__string__String();
+    os_vec__Vec__check__WhereClause os_l_empty_bounds_1 = os_fn_vec__new__check__WhereClause();
     os_res_void__E__check__CheckError _c1 = os_fn_check__parse_forall_params_bang__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_tparams_0)));
     if (_c1.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_empty_bounds_1);
       os_drop_vec__Vec__string__String(&os_l_tparams_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
     }
-    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__def(os_p_ck, (&(os_l_tparams_0)), os_p_xs, ((size_t)(INT64_C(2))), os_fn_string__new(), os_fn_types__t_void(), false);
+    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__def(os_p_ck, (&(os_l_tparams_0)), (&(os_l_empty_bounds_1)), os_p_xs, ((size_t)(INT64_C(2))), os_fn_string__new(), os_fn_types__t_void(), false);
     if (_c2.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_empty_bounds_1);
       os_drop_vec__Vec__string__String(&os_l_tparams_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
+    os_drop_vec__Vec__check__WhereClause(&os_l_empty_bounds_1);
     os_drop_vec__Vec__string__String(&os_l_tparams_0);
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
@@ -48426,6 +49970,19 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_slice_bang__def(os_c
         break;
       }
     }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass2_unsafe_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+  {
+    bool os_l_prev_0 = ((os_p_ck)->in_unsafe);
+    ((os_p_ck)->in_unsafe) = true;
+    os_res_void__E__check__CheckError _c0 = os_fn_check__pass2_slice_bang__def(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))), os_p_aeff, os_p_aty, os_p_ut2);
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    ((os_p_ck)->in_unsafe) = os_l_prev_0;
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -48705,8 +50262,8 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_def_mut_bang__def(os
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass2_impl_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
-    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait and Type");
     if (_c0.is_err) {
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
     }
@@ -48724,127 +50281,255 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_impl_bang__def(os_ch
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
     os_types__Ty os_l_self_ty_1 = _c2.ok;
-    if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Drop")) {
+    os_res_bool__E__check__CheckError _c3 = os_fn_check__is_marker_trait_q__def((&(os_l_trait_raw_0)));
+    if (_c3.is_err) {
+      os_drop_types__Ty(&os_l_self_ty_1);
+      os_drop_string__String(&os_l_trait_raw_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+    }
+    if (_c3.ok) {
       {
-        os_string__String os_l_tnm_2 = os_fn_types__ty_name__def((&(os_l_self_ty_1)));
-        os_string__String os_l_dcn_3 = os_fn_string__from_str__def("os_impl_Drop_");
-        os_fn_types__push_mangled_bang__def((&(os_l_dcn_3)), (&(os_l_tnm_2)));
-        (void)(os_fn_hashmap__insert_bang__string__String__string__String__def((&(((((os_p_ck)->reg)).custom_drops))), os_l_tnm_2, os_l_dcn_3));
+        bool _if4;
+        if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "!Send")) {
+          _if4 = true;
+        } else {
+          _if4 = os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "!Sync");
+        }
+        bool os_l_is_neg_2 = _if4;
+        bool _if5;
+        if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Send")) {
+          _if5 = true;
+        } else {
+          _if5 = os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "!Send");
+        }
+        bool os_l_is_send_3 = _if5;
+        os_string__String os_l_tnm_4 = os_fn_types__ty_name__def((&(os_l_self_ty_1)));
+        bool _if6;
+        if (!(os_l_is_neg_2)) {
+          _if6 = (!(((os_p_ck)->in_unsafe)));
+        } else {
+          _if6 = false;
+        }
+        if (_if6) {
+          os_res_never__E__check__CheckError _c7 = os_fn_check__fail_str2_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SafetyError: implementing '", os_fn_string__as_cstr((&(os_l_trait_raw_0))), "' requires $unsafe");
+          if (_c7.is_err) {
+            os_drop_string__String(&os_l_tnm_4);
+            os_drop_types__Ty(&os_l_self_ty_1);
+            os_drop_string__String(&os_l_trait_raw_0);
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
+          }
+          abort();
+        }
+        if (os_fn_string__len((&(os_l_tnm_4))) == ((size_t)(INT64_C(0)))) {
+          os_res_never__E__check__CheckError _c8 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "TypeError: Send/Sync marker $impl! target must be a struct or enum");
+          if (_c8.is_err) {
+            os_drop_string__String(&os_l_tnm_4);
+            os_drop_types__Ty(&os_l_self_ty_1);
+            os_drop_string__String(&os_l_trait_raw_0);
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+          }
+          abort();
+        }
+        if (os_l_is_send_3) {
+          (void)(os_fn_hashmap__insert_bang__string__String__bool__def((&(((((os_p_ck)->reg)).send_impls))), os_l_tnm_4, (!(os_l_is_neg_2))));
+        } else {
+          (void)(os_fn_hashmap__insert_bang__string__String__bool__def((&(((((os_p_ck)->reg)).sync_impls))), os_l_tnm_4, (!(os_l_is_neg_2))));
+        }
       }
     } else {
-      {
-        os_string__String os_l_trait_canon_4 = os_fn_check__resolve_sym__def(((os_check__Checker const *)(os_p_ck)), (&(os_l_trait_raw_0)));
+      if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
+        os_res_never__E__check__CheckError _c9 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
+        if (_c9.is_err) {
+          os_drop_types__Ty(&os_l_self_ty_1);
+          os_drop_string__String(&os_l_trait_raw_0);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+        }
+        abort();
+      }
+      if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Drop")) {
         {
-          size_t os_l_sslot_5 = os_fn_hashmap__find_slot__string__String__check__SigDef((&(((os_p_ck)->sigs))), (&(os_l_trait_canon_4)));
-          if (os_l_sslot_5 < ((((os_p_ck)->sigs)).cap)) {
-            {
-              size_t os_l_nops_6 = os_fn_vec__len__check__SigOpDef((&((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops))));
-              size_t os_l_tmid_7 = (((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->mod_id);
+          os_string__String os_l_tnm_5 = os_fn_types__ty_name__def((&(os_l_self_ty_1)));
+          os_string__String os_l_dcn_6 = os_fn_string__from_str__def("os_impl_Drop_");
+          os_fn_types__push_mangled_bang__def((&(os_l_dcn_6)), (&(os_l_tnm_5)));
+          (void)(os_fn_hashmap__insert_bang__string__String__string__String__def((&(((((os_p_ck)->reg)).custom_drops))), os_l_tnm_5, os_l_dcn_6));
+        }
+      } else {
+        {
+          os_string__String os_l_trait_canon_7 = os_fn_check__resolve_sym__def(((os_check__Checker const *)(os_p_ck)), (&(os_l_trait_raw_0)));
+          {
+            size_t os_l_sslot_8 = os_fn_hashmap__find_slot__string__String__check__SigDef((&(((os_p_ck)->sigs))), (&(os_l_trait_canon_7)));
+            if (os_l_sslot_8 < ((((os_p_ck)->sigs)).cap)) {
               {
-                os_hashmap__HashMap__string__String__types__Ty os_l_nenv_8 = os_fn_hashmap__new__string__String__types__Ty();
-                (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__def((&(os_l_nenv_8)), os_fn_string__from_str__def("Self"), os_fn_types__ty_clone__def((&(os_l_self_ty_1)))));
+                size_t os_l_nops_9 = os_fn_vec__len__check__SigOpDef((&((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops))));
+                size_t os_l_tmid_10 = (((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->mod_id);
                 {
-                  size_t os_l_prev_mod_9 = ((os_p_ck)->cur_mod);
-                  os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c3 = os_fn_check__swap_type_env_bang__def(os_p_ck, os_l_nenv_8);
-                  if (_c3.is_err) {
-                    os_drop_string__String(&os_l_trait_canon_4);
-                    os_drop_types__Ty(&os_l_self_ty_1);
-                    os_drop_string__String(&os_l_trait_raw_0);
-                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
-                  }
-                  os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_10 = _c3.ok;
-                  ((os_p_ck)->cur_mod) = os_l_tmid_7;
+                  os_hashmap__HashMap__string__String__types__Ty os_l_nenv_11 = os_fn_hashmap__new__string__String__types__Ty();
+                  (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__def((&(os_l_nenv_11)), os_fn_string__from_str__def("Self"), os_fn_types__ty_clone__def((&(os_l_self_ty_1)))));
                   {
-                    size_t os_l_oi_11 = ((size_t)(INT64_C(0)));
-                    while (1) {
-                      if (os_l_oi_11 < os_l_nops_6) {
-                        {
-                          os_string__String os_l_opnm_12 = os_fn_string__clone__def((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops)).data) + os_l_oi_11))->op_name))));
-                          os_vec__Vec__ast__SExpr os_l_pasts_13 = os_fn_ast__clone_sexpr_vec__def((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops)).data) + os_l_oi_11))->param_asts))));
-                          os_ast__SExpr os_l_rast_14 = os_fn_ast__clone_sexpr__def((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops)).data) + os_l_oi_11))->ret_ast))));
-                          {
-                            os_vec__Vec__types__Ty os_l_ptys_15 = os_fn_vec__new__types__Ty();
-                            size_t os_l_np_16 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_13)));
-                            {
-                              size_t os_l_pi_17 = ((size_t)(INT64_C(0)));
-                              while (1) {
-                                if (os_l_pi_17 < os_l_np_16) {
-                                  os_res_types__Ty__E__check__CheckError _c4 = os_fn_check__parse_type_bang__def(os_p_ck, (((os_l_pasts_13).data) + os_l_pi_17));
-                                  if (_c4.is_err) {
-                                    os_drop_vec__Vec__types__Ty(&os_l_ptys_15);
-                                    os_drop_ast__SExpr(&os_l_rast_14);
-                                    os_drop_vec__Vec__ast__SExpr(&os_l_pasts_13);
-                                    os_drop_string__String(&os_l_opnm_12);
-                                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_10);
-                                    os_drop_string__String(&os_l_trait_canon_4);
-                                    os_drop_types__Ty(&os_l_self_ty_1);
-                                    os_drop_string__String(&os_l_trait_raw_0);
-                                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-                                  }
-                                  os_fn_vec__push_bang__types__Ty__def((&(os_l_ptys_15)), _c4.ok);
-                                  size_t _rc5 = (os_l_pi_17 + ((size_t)(INT64_C(1))));
-                                  os_l_pi_17 = _rc5;
-                                  continue;
-                                }
-                                break;
-                              }
-                            }
-                            {
-                              os_res_types__Ty__E__check__CheckError _c6 = os_fn_check__parse_type_bang__def(os_p_ck, (&(os_l_rast_14)));
-                              if (_c6.is_err) {
-                                os_drop_vec__Vec__types__Ty(&os_l_ptys_15);
-                                os_drop_ast__SExpr(&os_l_rast_14);
-                                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_13);
-                                os_drop_string__String(&os_l_opnm_12);
-                                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_10);
-                                os_drop_string__String(&os_l_trait_canon_4);
-                                os_drop_types__Ty(&os_l_self_ty_1);
-                                os_drop_string__String(&os_l_trait_raw_0);
-                                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-                              }
-                              os_types__Ty os_l_rty_18 = _c6.ok;
-                              os_string__String os_l_key_19 = os_fn_check__make_impl_key__def((&(os_l_trait_canon_4)), (&(os_l_self_ty_1)), (&(os_l_opnm_12)));
-                              os_string__String os_l_icn_20 = os_fn_string__from_str__def("os_impl_");
-                              os_fn_types__push_mangled_bang__def((&(os_l_icn_20)), (&(os_l_key_19)));
-                              (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__def((&(((os_p_ck)->impls))), os_fn_string__clone__def((&(os_l_key_19))), ((os_check__FnSig){ os_l_key_19, os_l_icn_20, os_l_ptys_15, os_l_rty_18, false, os_fn_string__new(), os_fn_types__t_void(), false })));
-                            }
-                          }
-                          os_drop_ast__SExpr(&os_l_rast_14);
-                          os_drop_vec__Vec__ast__SExpr(&os_l_pasts_13);
-                          os_drop_string__String(&os_l_opnm_12);
-                        }
-                        size_t _rc7 = (os_l_oi_11 + ((size_t)(INT64_C(1))));
-                        os_l_oi_11 = _rc7;
-                        continue;
-                      }
-                      break;
-                    }
-                  }
-                  ((os_p_ck)->cur_mod) = os_l_prev_mod_9;
-                  {
-                    os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c8 = os_fn_check__swap_type_env_bang__def(os_p_ck, os_l_prev_env_10);
-                    if (_c8.is_err) {
-                      os_drop_string__String(&os_l_trait_canon_4);
+                    size_t os_l_prev_mod_12 = ((os_p_ck)->cur_mod);
+                    os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c10 = os_fn_check__swap_type_env_bang__def(os_p_ck, os_l_nenv_11);
+                    if (_c10.is_err) {
+                      os_drop_string__String(&os_l_trait_canon_7);
                       os_drop_types__Ty(&os_l_self_ty_1);
                       os_drop_string__String(&os_l_trait_raw_0);
-                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c10.err };
                     }
-                    os_hashmap__HashMap__string__String__types__Ty os_l__de_21 = _c8.ok;
-                    (void)os_l__de_21;
-                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__de_21);
+                    os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_13 = _c10.ok;
+                    ((os_p_ck)->cur_mod) = os_l_tmid_10;
+                    {
+                      size_t os_l_oi_14 = ((size_t)(INT64_C(0)));
+                      while (1) {
+                        if (os_l_oi_14 < os_l_nops_9) {
+                          {
+                            os_string__String os_l_opnm_15 = os_fn_string__clone__def((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops)).data) + os_l_oi_14))->op_name))));
+                            os_vec__Vec__ast__SExpr os_l_pasts_16 = os_fn_ast__clone_sexpr_vec__def((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops)).data) + os_l_oi_14))->param_asts))));
+                            os_ast__SExpr os_l_rast_17 = os_fn_ast__clone_sexpr__def((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops)).data) + os_l_oi_14))->ret_ast))));
+                            {
+                              os_vec__Vec__types__Ty os_l_ptys_18 = os_fn_vec__new__types__Ty();
+                              size_t os_l_np_19 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_16)));
+                              {
+                                size_t os_l_pi_20 = ((size_t)(INT64_C(0)));
+                                while (1) {
+                                  if (os_l_pi_20 < os_l_np_19) {
+                                    os_res_types__Ty__E__check__CheckError _c11 = os_fn_check__parse_type_bang__def(os_p_ck, (((os_l_pasts_16).data) + os_l_pi_20));
+                                    if (_c11.is_err) {
+                                      os_drop_vec__Vec__types__Ty(&os_l_ptys_18);
+                                      os_drop_ast__SExpr(&os_l_rast_17);
+                                      os_drop_vec__Vec__ast__SExpr(&os_l_pasts_16);
+                                      os_drop_string__String(&os_l_opnm_15);
+                                      os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_13);
+                                      os_drop_string__String(&os_l_trait_canon_7);
+                                      os_drop_types__Ty(&os_l_self_ty_1);
+                                      os_drop_string__String(&os_l_trait_raw_0);
+                                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c11.err };
+                                    }
+                                    os_fn_vec__push_bang__types__Ty__def((&(os_l_ptys_18)), _c11.ok);
+                                    size_t _rc12 = (os_l_pi_20 + ((size_t)(INT64_C(1))));
+                                    os_l_pi_20 = _rc12;
+                                    continue;
+                                  }
+                                  break;
+                                }
+                              }
+                              {
+                                os_res_types__Ty__E__check__CheckError _c13 = os_fn_check__parse_type_bang__def(os_p_ck, (&(os_l_rast_17)));
+                                if (_c13.is_err) {
+                                  os_drop_vec__Vec__types__Ty(&os_l_ptys_18);
+                                  os_drop_ast__SExpr(&os_l_rast_17);
+                                  os_drop_vec__Vec__ast__SExpr(&os_l_pasts_16);
+                                  os_drop_string__String(&os_l_opnm_15);
+                                  os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_13);
+                                  os_drop_string__String(&os_l_trait_canon_7);
+                                  os_drop_types__Ty(&os_l_self_ty_1);
+                                  os_drop_string__String(&os_l_trait_raw_0);
+                                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                                }
+                                os_types__Ty os_l_rty_21 = _c13.ok;
+                                os_string__String os_l_key_22 = os_fn_check__make_impl_key__def((&(os_l_trait_canon_7)), (&(os_l_self_ty_1)), (&(os_l_opnm_15)));
+                                os_string__String os_l_icn_23 = os_fn_string__from_str__def("os_impl_");
+                                os_fn_types__push_mangled_bang__def((&(os_l_icn_23)), (&(os_l_key_22)));
+                                (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__def((&(((os_p_ck)->impls))), os_fn_string__clone__def((&(os_l_key_22))), ((os_check__FnSig){ os_l_key_22, os_l_icn_23, os_l_ptys_18, os_l_rty_21, false, os_fn_string__new(), os_fn_types__t_void(), false })));
+                              }
+                            }
+                            os_drop_ast__SExpr(&os_l_rast_17);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_pasts_16);
+                            os_drop_string__String(&os_l_opnm_15);
+                          }
+                          size_t _rc14 = (os_l_oi_14 + ((size_t)(INT64_C(1))));
+                          os_l_oi_14 = _rc14;
+                          continue;
+                        }
+                        break;
+                      }
+                    }
+                    ((os_p_ck)->cur_mod) = os_l_prev_mod_12;
+                    {
+                      os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c15 = os_fn_check__swap_type_env_bang__def(os_p_ck, os_l_prev_env_13);
+                      if (_c15.is_err) {
+                        os_drop_string__String(&os_l_trait_canon_7);
+                        os_drop_types__Ty(&os_l_self_ty_1);
+                        os_drop_string__String(&os_l_trait_raw_0);
+                        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c15.err };
+                      }
+                      os_hashmap__HashMap__string__String__types__Ty os_l__de_24 = _c15.ok;
+                      (void)os_l__de_24;
+                      os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__de_24);
+                    }
                   }
                 }
               }
             }
           }
+          os_drop_string__String(&os_l_trait_canon_7);
         }
-        os_drop_string__String(&os_l_trait_canon_4);
       }
     }
     os_drop_types__Ty(&os_l_self_ty_1);
     os_drop_string__String(&os_l_trait_raw_0);
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_vec__Vec__check__WhereClause os_fn_vec__with_cap__check__WhereClause__def(size_t os_p_cap0) {
+  os_vec__Vec__check__WhereClause _lr0;
+  {
+    os_vec__Vec__check__WhereClause os_l_v_0 = os_fn_vec__new__check__WhereClause();
+    if (os_p_cap0 > ((size_t)(INT64_C(0)))) {
+      os_fn_vec__reserve_bang__check__WhereClause__def((&(os_l_v_0)), os_p_cap0);
+    }
+    _lr0 = os_l_v_0;
+  }
+  return _lr0;
+}
+
+static void os_fn_vec__push_bang__check__WhereClause__def(os_vec__Vec__check__WhereClause * os_p_v, os_check__WhereClause os_p_val) {
+  if (((os_p_v)->len) == ((os_p_v)->cap)) {
+    os_fn_vec__reserve_bang__check__WhereClause__def(os_p_v, ((size_t)(INT64_C(1))));
+  }
+  {
+    size_t os_l_idx_0 = ((os_p_v)->len);
+    (*((((os_p_v)->data) + os_l_idx_0))) = os_p_val;
+    ((os_p_v)->len) = (os_l_idx_0 + ((size_t)(INT64_C(1))));
+  }
+}
+
+static os_res_bool__E__check__CheckError os_fn_check__check_one_where_bang__def(os_check__Checker * os_p_ck, os_check__WhereClause const * os_p_wc, os_string__String * os_p_out_ty_s) {
+  bool _lr0;
+  {
+    os_res_types__Ty__E__check__CheckError _c1 = os_fn_check__parse_type_bang__def(os_p_ck, (&(((os_p_wc)->target))));
+    if (_c1.is_err) {
+      return (os_res_bool__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    os_types__Ty os_l_tty_0 = _c1.ok;
+    os_fn_check__set_str_field_bang__def(os_p_out_ty_s, os_fn_types__ty_to_string__def((&(os_l_tty_0))));
+    bool _if2;
+    if (os_fn_string__eq_str_q((&(((os_p_wc)->trait_name))), "Send")) {
+      _if2 = os_fn_types__ty_is_send_q__def((&(((os_p_ck)->reg))), (&(os_l_tty_0)));
+    } else {
+      bool _if3;
+      if (os_fn_string__eq_str_q((&(((os_p_wc)->trait_name))), "Sync")) {
+        _if3 = os_fn_types__ty_is_sync_q__def((&(((os_p_ck)->reg))), (&(os_l_tty_0)));
+      } else {
+        bool _lr4;
+        {
+          os_string__String os_l_tcanon_1 = os_fn_check__resolve_sym__def(((os_check__Checker const *)(os_p_ck)), (&(((os_p_wc)->trait_name))));
+          os_res_bool__E__check__CheckError _c5 = os_fn_check__ty_satisfies_sig_q__def(((os_check__Checker const *)(os_p_ck)), (&(os_l_tcanon_1)), (&(os_l_tty_0)));
+          if (_c5.is_err) {
+            os_drop_string__String(&os_l_tcanon_1);
+            os_drop_types__Ty(&os_l_tty_0);
+            return (os_res_bool__E__check__CheckError){ .is_err = true, .err = _c5.err };
+          }
+          _lr4 = _c5.ok;
+          os_drop_string__String(&os_l_tcanon_1);
+        }
+        _if3 = _lr4;
+      }
+      _if2 = _if3;
+    }
+    _lr0 = _if2;
+    os_drop_types__Ty(&os_l_tty_0);
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _lr0 };
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass3_slice_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
@@ -48935,8 +50620,8 @@ static os_res_void__E__check__CheckError os_fn_check__pass3_default_handle_bang_
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass3_impl_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
-    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait and Type");
     if (_c0.is_err) {
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
     }
@@ -48948,181 +50633,24 @@ static os_res_void__E__check__CheckError os_fn_check__pass3_impl_bang__def(os_ch
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
     }
     os_string__String os_l_trait_raw_0 = _c1.ok;
-    os_res_types__Ty__E__check__CheckError _c2 = os_fn_check__parse_type_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+    os_res_bool__E__check__CheckError _c2 = os_fn_check__is_marker_trait_q__def((&(os_l_trait_raw_0)));
     if (_c2.is_err) {
       os_drop_string__String(&os_l_trait_raw_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
-    os_types__Ty os_l_self_ty_1 = _c2.ok;
-    if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Drop")) {
-      {
-        os_string__String os_l_tnm_2 = os_fn_types__ty_name__def((&(os_l_self_ty_1)));
-        os_string__String os_l_dcn_3 = os_fn_string__from_str__def("os_impl_Drop_");
-        os_string__String os_l_self_nm_4 = os_fn_string__from_str__def("self");
-        os_vec__Vec__ast__SExpr os_l_dbody_5 = os_fn_vec__new__ast__SExpr();
-        os_fn_types__push_mangled_bang__def((&(os_l_dcn_3)), (&(os_l_tnm_2)));
-        os_res_void__E__check__CheckError _c3 = os_fn_check__extract_impl_method_bang__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_4)), (&(os_l_dbody_5)));
+    if (!(_c2.ok)) {
+      if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
+        os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
         if (_c3.is_err) {
-          os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-          os_drop_string__String(&os_l_self_nm_4);
-          os_drop_string__String(&os_l_dcn_3);
-          os_drop_string__String(&os_l_tnm_2);
-          os_drop_types__Ty(&os_l_self_ty_1);
           os_drop_string__String(&os_l_trait_raw_0);
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
         }
-        {
-          os_vec__Vec__string__String os_l_pnms_6 = os_fn_vec__new__string__String();
-          os_vec__Vec__types__Ty os_l_ptys_7 = os_fn_vec__new__types__Ty();
-          os_fn_vec__push_bang__string__String__def((&(os_l_pnms_6)), os_l_self_nm_4);
-          os_fn_vec__push_bang__types__Ty__def((&(os_l_ptys_7)), os_fn_types__t_mut__def(os_l_self_ty_1));
-          os_res_void__E__check__CheckError _c4 = os_fn_check__check_fn_body_common_bang__def(os_p_ck, os_fn_string__clone__def((&(os_l_dcn_3))), os_l_dcn_3, (&(os_l_pnms_6)), (&(os_l_ptys_7)), os_fn_types__t_void(), os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_dbody_5)));
-          if (_c4.is_err) {
-            os_drop_vec__Vec__types__Ty(&os_l_ptys_7);
-            os_drop_vec__Vec__string__String(&os_l_pnms_6);
-            os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-            os_drop_string__String(&os_l_tnm_2);
-            os_drop_string__String(&os_l_trait_raw_0);
-            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-          }
-          os_drop_vec__Vec__types__Ty(&os_l_ptys_7);
-          os_drop_vec__Vec__string__String(&os_l_pnms_6);
-        }
-        os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-        os_drop_string__String(&os_l_tnm_2);
+        abort();
       }
-    } else {
-      {
-        {
-          os_string__String os_l_trait_canon_8 = os_fn_check__resolve_sym__def(((os_check__Checker const *)(os_p_ck)), (&(os_l_trait_raw_0)));
-          size_t os_l_n_9 = os_fn_vec__len__ast__SExpr(os_p_xs);
-          {
-            size_t os_l_mi_10 = ((size_t)(INT64_C(3)));
-            while (1) {
-              if (os_l_mi_10 < os_l_n_9) {
-                {
-                  os_vec__Vec__ast__SExpr os_l_mxs_11 = os_fn_vec__new__ast__SExpr();
-                  os_vec__Vec__ast__SExpr os_l_hxs_12 = os_fn_vec__new__ast__SExpr();
-                  os_vec__Vec__ast__SExpr os_l_basts_13 = os_fn_vec__new__ast__SExpr();
-                  os_res_void__E__check__CheckError _c5 = os_fn_check__extract_list_elems_bang__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + os_l_mi_10), (&(os_l_mxs_11)));
-                  if (_c5.is_err) {
-                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                    os_drop_string__String(&os_l_trait_canon_8);
-                    os_drop_types__Ty(&os_l_self_ty_1);
-                    os_drop_string__String(&os_l_trait_raw_0);
-                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
-                  }
-                  os_res_void__E__check__CheckError _c6 = os_fn_check__extract_list_elems_bang__def(((os_check__Checker const *)(os_p_ck)), (((os_l_mxs_11).data) + ((size_t)(INT64_C(1)))), (&(os_l_hxs_12)));
-                  if (_c6.is_err) {
-                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                    os_drop_string__String(&os_l_trait_canon_8);
-                    os_drop_types__Ty(&os_l_self_ty_1);
-                    os_drop_string__String(&os_l_trait_raw_0);
-                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-                  }
-                  {
-                    os_res_string__String__E__check__CheckError _c7 = os_fn_check__expect_sym__def(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_12).data) + ((size_t)(INT64_C(0)))), "method name");
-                    if (_c7.is_err) {
-                      os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                      os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                      os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                      os_drop_string__String(&os_l_trait_canon_8);
-                      os_drop_types__Ty(&os_l_self_ty_1);
-                      os_drop_string__String(&os_l_trait_raw_0);
-                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
-                    }
-                    os_string__String os_l_mnm_14 = _c7.ok;
-                    size_t os_l_nh_15 = os_fn_vec__len__ast__SExpr((&(os_l_hxs_12)));
-                    size_t os_l_nm_16 = os_fn_vec__len__ast__SExpr((&(os_l_mxs_11)));
-                    os_vec__Vec__string__String os_l_pnms_17 = os_fn_vec__new__string__String();
-                    {
-                      size_t os_l_pi_18 = ((size_t)(INT64_C(1)));
-                      while (1) {
-                        if (os_l_pi_18 < os_l_nh_15) {
-                          os_res_string__String__E__check__CheckError _c8 = os_fn_check__expect_sym__def(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_12).data) + os_l_pi_18), "param name");
-                          if (_c8.is_err) {
-                            os_drop_vec__Vec__string__String(&os_l_pnms_17);
-                            os_drop_string__String(&os_l_mnm_14);
-                            os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                            os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                            os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                            os_drop_string__String(&os_l_trait_canon_8);
-                            os_drop_types__Ty(&os_l_self_ty_1);
-                            os_drop_string__String(&os_l_trait_raw_0);
-                            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
-                          }
-                          os_fn_vec__push_bang__string__String__def((&(os_l_pnms_17)), _c8.ok);
-                          size_t _rc9 = (os_l_pi_18 + ((size_t)(INT64_C(1))));
-                          os_l_pi_18 = _rc9;
-                          continue;
-                        }
-                        break;
-                      }
-                    }
-                    {
-                      size_t os_l_bi_19 = ((size_t)(INT64_C(2)));
-                      while (1) {
-                        if (os_l_bi_19 < os_l_nm_16) {
-                          os_fn_vec__push_bang__ast__SExpr__def((&(os_l_basts_13)), os_fn_ast__clone_sexpr__def((((os_l_mxs_11).data) + os_l_bi_19)));
-                          size_t _rc10 = (os_l_bi_19 + ((size_t)(INT64_C(1))));
-                          os_l_bi_19 = _rc10;
-                          continue;
-                        }
-                        break;
-                      }
-                    }
-                    {
-                      os_string__String os_l_ikey_20 = os_fn_check__make_impl_key__def((&(os_l_trait_canon_8)), (&(os_l_self_ty_1)), (&(os_l_mnm_14)));
-                      {
-                        size_t os_l_islot_21 = os_fn_hashmap__find_slot__string__String__check__FnSig((&(((os_p_ck)->impls))), (&(os_l_ikey_20)));
-                        if (os_l_islot_21 < ((((os_p_ck)->impls)).cap)) {
-                          {
-                            os_string__String os_l_icn_22 = os_fn_string__clone__def((&((((((((os_p_ck)->impls)).vals) + os_l_islot_21))->cname))));
-                            os_vec__Vec__types__Ty os_l_ptys_23 = os_fn_check__clone_ty_vec__def((&((((((((os_p_ck)->impls)).vals) + os_l_islot_21))->params))));
-                            os_types__Ty os_l_rty_24 = os_fn_types__ty_clone__def((&((((((((os_p_ck)->impls)).vals) + os_l_islot_21))->ret))));
-                            os_res_void__E__check__CheckError _c11 = os_fn_check__check_fn_body_common_bang__def(os_p_ck, os_l_ikey_20, os_l_icn_22, (&(os_l_pnms_17)), (&(os_l_ptys_23)), os_l_rty_24, os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_basts_13)));
-                            if (_c11.is_err) {
-                              os_drop_vec__Vec__types__Ty(&os_l_ptys_23);
-                              os_drop_vec__Vec__string__String(&os_l_pnms_17);
-                              os_drop_string__String(&os_l_mnm_14);
-                              os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                              os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                              os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                              os_drop_string__String(&os_l_trait_canon_8);
-                              os_drop_types__Ty(&os_l_self_ty_1);
-                              os_drop_string__String(&os_l_trait_raw_0);
-                              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c11.err };
-                            }
-                            os_drop_vec__Vec__types__Ty(&os_l_ptys_23);
-                          }
-                        } else {
-                          {
-                            os_drop_string__String(&os_l_ikey_20);
-                          }
-                        }
-                      }
-                    }
-                    os_drop_vec__Vec__string__String(&os_l_pnms_17);
-                    os_drop_string__String(&os_l_mnm_14);
-                  }
-                  os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                  os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                  os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                }
-                size_t _rc12 = (os_l_mi_10 + ((size_t)(INT64_C(1))));
-                os_l_mi_10 = _rc12;
-                continue;
-              }
-              break;
-            }
-          }
-          os_drop_string__String(&os_l_trait_canon_8);
-        }
-        os_drop_types__Ty(&os_l_self_ty_1);
+      os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_impl_body_bang__def(os_p_ck, (&(os_l_trait_raw_0)), os_p_xs, os_p_sp);
+      if (_c4.is_err) {
+        os_drop_string__String(&os_l_trait_raw_0);
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
       }
     }
     os_drop_string__String(&os_l_trait_raw_0);
@@ -50432,6 +51960,19 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_slice_bang__h3(os_ch
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_res_void__E__check__CheckError os_fn_check__pass1_unsafe_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs) {
+  {
+    bool os_l_prev_0 = ((os_p_ck)->in_unsafe);
+    ((os_p_ck)->in_unsafe) = true;
+    os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_slice_bang__h3(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))));
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    ((os_p_ck)->in_unsafe) = os_l_prev_0;
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static os_res_void__E__check__CheckError os_fn_check__pass1_forall_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
   if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
     os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $forall expects type params and body");
@@ -50442,16 +51983,20 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_bang__h3(os_c
   }
   {
     os_vec__Vec__string__String os_l_tparams_0 = os_fn_vec__new__string__String();
+    os_vec__Vec__check__WhereClause os_l_empty_bounds_1 = os_fn_vec__new__check__WhereClause();
     os_res_void__E__check__CheckError _c1 = os_fn_check__parse_forall_params_bang__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_tparams_0)));
     if (_c1.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_empty_bounds_1);
       os_drop_vec__Vec__string__String(&os_l_tparams_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
     }
-    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__h3(os_p_ck, (&(os_l_tparams_0)), os_p_xs, ((size_t)(INT64_C(2))), os_fn_string__new(), os_fn_types__t_void(), false);
+    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__h3(os_p_ck, (&(os_l_tparams_0)), (&(os_l_empty_bounds_1)), os_p_xs, ((size_t)(INT64_C(2))), os_fn_string__new(), os_fn_types__t_void(), false);
     if (_c2.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_empty_bounds_1);
       os_drop_vec__Vec__string__String(&os_l_tparams_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
+    os_drop_vec__Vec__check__WhereClause(&os_l_empty_bounds_1);
     os_drop_vec__Vec__string__String(&os_l_tparams_0);
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
@@ -50538,6 +52083,19 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_slice_bang__h3(os_ch
         break;
       }
     }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass2_unsafe_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+  {
+    bool os_l_prev_0 = ((os_p_ck)->in_unsafe);
+    ((os_p_ck)->in_unsafe) = true;
+    os_res_void__E__check__CheckError _c0 = os_fn_check__pass2_slice_bang__h3(os_p_ck, os_p_xs, ((size_t)(INT64_C(1))), os_p_aeff, os_p_aty, os_p_ut2);
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    ((os_p_ck)->in_unsafe) = os_l_prev_0;
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -50817,8 +52375,8 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_def_mut_bang__h3(os_
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass2_impl_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
-    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait and Type");
     if (_c0.is_err) {
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
     }
@@ -50836,127 +52394,255 @@ static os_res_void__E__check__CheckError os_fn_check__pass2_impl_bang__h3(os_che
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
     os_types__Ty os_l_self_ty_1 = _c2.ok;
-    if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Drop")) {
+    os_res_bool__E__check__CheckError _c3 = os_fn_check__is_marker_trait_q__h3((&(os_l_trait_raw_0)));
+    if (_c3.is_err) {
+      os_drop_types__Ty(&os_l_self_ty_1);
+      os_drop_string__String(&os_l_trait_raw_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+    }
+    if (_c3.ok) {
       {
-        os_string__String os_l_tnm_2 = os_fn_types__ty_name__h3((&(os_l_self_ty_1)));
-        os_string__String os_l_dcn_3 = os_fn_string__from_str__h3("os_impl_Drop_");
-        os_fn_types__push_mangled_bang__h3((&(os_l_dcn_3)), (&(os_l_tnm_2)));
-        (void)(os_fn_hashmap__insert_bang__string__String__string__String__h3((&(((((os_p_ck)->reg)).custom_drops))), os_l_tnm_2, os_l_dcn_3));
+        bool _if4;
+        if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "!Send")) {
+          _if4 = true;
+        } else {
+          _if4 = os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "!Sync");
+        }
+        bool os_l_is_neg_2 = _if4;
+        bool _if5;
+        if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Send")) {
+          _if5 = true;
+        } else {
+          _if5 = os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "!Send");
+        }
+        bool os_l_is_send_3 = _if5;
+        os_string__String os_l_tnm_4 = os_fn_types__ty_name__h3((&(os_l_self_ty_1)));
+        bool _if6;
+        if (!(os_l_is_neg_2)) {
+          _if6 = (!(((os_p_ck)->in_unsafe)));
+        } else {
+          _if6 = false;
+        }
+        if (_if6) {
+          os_res_never__E__check__CheckError _c7 = os_fn_check__fail_str2_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SafetyError: implementing '", os_fn_string__as_cstr((&(os_l_trait_raw_0))), "' requires $unsafe");
+          if (_c7.is_err) {
+            os_drop_string__String(&os_l_tnm_4);
+            os_drop_types__Ty(&os_l_self_ty_1);
+            os_drop_string__String(&os_l_trait_raw_0);
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
+          }
+          abort();
+        }
+        if (os_fn_string__len((&(os_l_tnm_4))) == ((size_t)(INT64_C(0)))) {
+          os_res_never__E__check__CheckError _c8 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "TypeError: Send/Sync marker $impl! target must be a struct or enum");
+          if (_c8.is_err) {
+            os_drop_string__String(&os_l_tnm_4);
+            os_drop_types__Ty(&os_l_self_ty_1);
+            os_drop_string__String(&os_l_trait_raw_0);
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+          }
+          abort();
+        }
+        if (os_l_is_send_3) {
+          (void)(os_fn_hashmap__insert_bang__string__String__bool__h3((&(((((os_p_ck)->reg)).send_impls))), os_l_tnm_4, (!(os_l_is_neg_2))));
+        } else {
+          (void)(os_fn_hashmap__insert_bang__string__String__bool__h3((&(((((os_p_ck)->reg)).sync_impls))), os_l_tnm_4, (!(os_l_is_neg_2))));
+        }
       }
     } else {
-      {
-        os_string__String os_l_trait_canon_4 = os_fn_check__resolve_sym__h3(((os_check__Checker const *)(os_p_ck)), (&(os_l_trait_raw_0)));
+      if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
+        os_res_never__E__check__CheckError _c9 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
+        if (_c9.is_err) {
+          os_drop_types__Ty(&os_l_self_ty_1);
+          os_drop_string__String(&os_l_trait_raw_0);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+        }
+        abort();
+      }
+      if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Drop")) {
         {
-          size_t os_l_sslot_5 = os_fn_hashmap__find_slot__string__String__check__SigDef((&(((os_p_ck)->sigs))), (&(os_l_trait_canon_4)));
-          if (os_l_sslot_5 < ((((os_p_ck)->sigs)).cap)) {
-            {
-              size_t os_l_nops_6 = os_fn_vec__len__check__SigOpDef((&((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops))));
-              size_t os_l_tmid_7 = (((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->mod_id);
+          os_string__String os_l_tnm_5 = os_fn_types__ty_name__h3((&(os_l_self_ty_1)));
+          os_string__String os_l_dcn_6 = os_fn_string__from_str__h3("os_impl_Drop_");
+          os_fn_types__push_mangled_bang__h3((&(os_l_dcn_6)), (&(os_l_tnm_5)));
+          (void)(os_fn_hashmap__insert_bang__string__String__string__String__h3((&(((((os_p_ck)->reg)).custom_drops))), os_l_tnm_5, os_l_dcn_6));
+        }
+      } else {
+        {
+          os_string__String os_l_trait_canon_7 = os_fn_check__resolve_sym__h3(((os_check__Checker const *)(os_p_ck)), (&(os_l_trait_raw_0)));
+          {
+            size_t os_l_sslot_8 = os_fn_hashmap__find_slot__string__String__check__SigDef((&(((os_p_ck)->sigs))), (&(os_l_trait_canon_7)));
+            if (os_l_sslot_8 < ((((os_p_ck)->sigs)).cap)) {
               {
-                os_hashmap__HashMap__string__String__types__Ty os_l_nenv_8 = os_fn_hashmap__new__string__String__types__Ty();
-                (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__h3((&(os_l_nenv_8)), os_fn_string__from_str__h3("Self"), os_fn_types__ty_clone__h3((&(os_l_self_ty_1)))));
+                size_t os_l_nops_9 = os_fn_vec__len__check__SigOpDef((&((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops))));
+                size_t os_l_tmid_10 = (((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->mod_id);
                 {
-                  size_t os_l_prev_mod_9 = ((os_p_ck)->cur_mod);
-                  os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c3 = os_fn_check__swap_type_env_bang__h3(os_p_ck, os_l_nenv_8);
-                  if (_c3.is_err) {
-                    os_drop_string__String(&os_l_trait_canon_4);
-                    os_drop_types__Ty(&os_l_self_ty_1);
-                    os_drop_string__String(&os_l_trait_raw_0);
-                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
-                  }
-                  os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_10 = _c3.ok;
-                  ((os_p_ck)->cur_mod) = os_l_tmid_7;
+                  os_hashmap__HashMap__string__String__types__Ty os_l_nenv_11 = os_fn_hashmap__new__string__String__types__Ty();
+                  (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__h3((&(os_l_nenv_11)), os_fn_string__from_str__h3("Self"), os_fn_types__ty_clone__h3((&(os_l_self_ty_1)))));
                   {
-                    size_t os_l_oi_11 = ((size_t)(INT64_C(0)));
-                    while (1) {
-                      if (os_l_oi_11 < os_l_nops_6) {
-                        {
-                          os_string__String os_l_opnm_12 = os_fn_string__clone__h3((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops)).data) + os_l_oi_11))->op_name))));
-                          os_vec__Vec__ast__SExpr os_l_pasts_13 = os_fn_ast__clone_sexpr_vec__h3((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops)).data) + os_l_oi_11))->param_asts))));
-                          os_ast__SExpr os_l_rast_14 = os_fn_ast__clone_sexpr__h3((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_5))->ops)).data) + os_l_oi_11))->ret_ast))));
-                          {
-                            os_vec__Vec__types__Ty os_l_ptys_15 = os_fn_vec__new__types__Ty();
-                            size_t os_l_np_16 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_13)));
-                            {
-                              size_t os_l_pi_17 = ((size_t)(INT64_C(0)));
-                              while (1) {
-                                if (os_l_pi_17 < os_l_np_16) {
-                                  os_res_types__Ty__E__check__CheckError _c4 = os_fn_check__parse_type_bang__h3(os_p_ck, (((os_l_pasts_13).data) + os_l_pi_17));
-                                  if (_c4.is_err) {
-                                    os_drop_vec__Vec__types__Ty(&os_l_ptys_15);
-                                    os_drop_ast__SExpr(&os_l_rast_14);
-                                    os_drop_vec__Vec__ast__SExpr(&os_l_pasts_13);
-                                    os_drop_string__String(&os_l_opnm_12);
-                                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_10);
-                                    os_drop_string__String(&os_l_trait_canon_4);
-                                    os_drop_types__Ty(&os_l_self_ty_1);
-                                    os_drop_string__String(&os_l_trait_raw_0);
-                                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-                                  }
-                                  os_fn_vec__push_bang__types__Ty__h3((&(os_l_ptys_15)), _c4.ok);
-                                  size_t _rc5 = (os_l_pi_17 + ((size_t)(INT64_C(1))));
-                                  os_l_pi_17 = _rc5;
-                                  continue;
-                                }
-                                break;
-                              }
-                            }
-                            {
-                              os_res_types__Ty__E__check__CheckError _c6 = os_fn_check__parse_type_bang__h3(os_p_ck, (&(os_l_rast_14)));
-                              if (_c6.is_err) {
-                                os_drop_vec__Vec__types__Ty(&os_l_ptys_15);
-                                os_drop_ast__SExpr(&os_l_rast_14);
-                                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_13);
-                                os_drop_string__String(&os_l_opnm_12);
-                                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_10);
-                                os_drop_string__String(&os_l_trait_canon_4);
-                                os_drop_types__Ty(&os_l_self_ty_1);
-                                os_drop_string__String(&os_l_trait_raw_0);
-                                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-                              }
-                              os_types__Ty os_l_rty_18 = _c6.ok;
-                              os_string__String os_l_key_19 = os_fn_check__make_impl_key__h3((&(os_l_trait_canon_4)), (&(os_l_self_ty_1)), (&(os_l_opnm_12)));
-                              os_string__String os_l_icn_20 = os_fn_string__from_str__h3("os_impl_");
-                              os_fn_types__push_mangled_bang__h3((&(os_l_icn_20)), (&(os_l_key_19)));
-                              (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__h3((&(((os_p_ck)->impls))), os_fn_string__clone__h3((&(os_l_key_19))), ((os_check__FnSig){ os_l_key_19, os_l_icn_20, os_l_ptys_15, os_l_rty_18, false, os_fn_string__new(), os_fn_types__t_void(), false })));
-                            }
-                          }
-                          os_drop_ast__SExpr(&os_l_rast_14);
-                          os_drop_vec__Vec__ast__SExpr(&os_l_pasts_13);
-                          os_drop_string__String(&os_l_opnm_12);
-                        }
-                        size_t _rc7 = (os_l_oi_11 + ((size_t)(INT64_C(1))));
-                        os_l_oi_11 = _rc7;
-                        continue;
-                      }
-                      break;
-                    }
-                  }
-                  ((os_p_ck)->cur_mod) = os_l_prev_mod_9;
-                  {
-                    os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c8 = os_fn_check__swap_type_env_bang__h3(os_p_ck, os_l_prev_env_10);
-                    if (_c8.is_err) {
-                      os_drop_string__String(&os_l_trait_canon_4);
+                    size_t os_l_prev_mod_12 = ((os_p_ck)->cur_mod);
+                    os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c10 = os_fn_check__swap_type_env_bang__h3(os_p_ck, os_l_nenv_11);
+                    if (_c10.is_err) {
+                      os_drop_string__String(&os_l_trait_canon_7);
                       os_drop_types__Ty(&os_l_self_ty_1);
                       os_drop_string__String(&os_l_trait_raw_0);
-                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c10.err };
                     }
-                    os_hashmap__HashMap__string__String__types__Ty os_l__de_21 = _c8.ok;
-                    (void)os_l__de_21;
-                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__de_21);
+                    os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_13 = _c10.ok;
+                    ((os_p_ck)->cur_mod) = os_l_tmid_10;
+                    {
+                      size_t os_l_oi_14 = ((size_t)(INT64_C(0)));
+                      while (1) {
+                        if (os_l_oi_14 < os_l_nops_9) {
+                          {
+                            os_string__String os_l_opnm_15 = os_fn_string__clone__h3((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops)).data) + os_l_oi_14))->op_name))));
+                            os_vec__Vec__ast__SExpr os_l_pasts_16 = os_fn_ast__clone_sexpr_vec__h3((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops)).data) + os_l_oi_14))->param_asts))));
+                            os_ast__SExpr os_l_rast_17 = os_fn_ast__clone_sexpr__h3((&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_8))->ops)).data) + os_l_oi_14))->ret_ast))));
+                            {
+                              os_vec__Vec__types__Ty os_l_ptys_18 = os_fn_vec__new__types__Ty();
+                              size_t os_l_np_19 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_16)));
+                              {
+                                size_t os_l_pi_20 = ((size_t)(INT64_C(0)));
+                                while (1) {
+                                  if (os_l_pi_20 < os_l_np_19) {
+                                    os_res_types__Ty__E__check__CheckError _c11 = os_fn_check__parse_type_bang__h3(os_p_ck, (((os_l_pasts_16).data) + os_l_pi_20));
+                                    if (_c11.is_err) {
+                                      os_drop_vec__Vec__types__Ty(&os_l_ptys_18);
+                                      os_drop_ast__SExpr(&os_l_rast_17);
+                                      os_drop_vec__Vec__ast__SExpr(&os_l_pasts_16);
+                                      os_drop_string__String(&os_l_opnm_15);
+                                      os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_13);
+                                      os_drop_string__String(&os_l_trait_canon_7);
+                                      os_drop_types__Ty(&os_l_self_ty_1);
+                                      os_drop_string__String(&os_l_trait_raw_0);
+                                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c11.err };
+                                    }
+                                    os_fn_vec__push_bang__types__Ty__h3((&(os_l_ptys_18)), _c11.ok);
+                                    size_t _rc12 = (os_l_pi_20 + ((size_t)(INT64_C(1))));
+                                    os_l_pi_20 = _rc12;
+                                    continue;
+                                  }
+                                  break;
+                                }
+                              }
+                              {
+                                os_res_types__Ty__E__check__CheckError _c13 = os_fn_check__parse_type_bang__h3(os_p_ck, (&(os_l_rast_17)));
+                                if (_c13.is_err) {
+                                  os_drop_vec__Vec__types__Ty(&os_l_ptys_18);
+                                  os_drop_ast__SExpr(&os_l_rast_17);
+                                  os_drop_vec__Vec__ast__SExpr(&os_l_pasts_16);
+                                  os_drop_string__String(&os_l_opnm_15);
+                                  os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_13);
+                                  os_drop_string__String(&os_l_trait_canon_7);
+                                  os_drop_types__Ty(&os_l_self_ty_1);
+                                  os_drop_string__String(&os_l_trait_raw_0);
+                                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                                }
+                                os_types__Ty os_l_rty_21 = _c13.ok;
+                                os_string__String os_l_key_22 = os_fn_check__make_impl_key__h3((&(os_l_trait_canon_7)), (&(os_l_self_ty_1)), (&(os_l_opnm_15)));
+                                os_string__String os_l_icn_23 = os_fn_string__from_str__h3("os_impl_");
+                                os_fn_types__push_mangled_bang__h3((&(os_l_icn_23)), (&(os_l_key_22)));
+                                (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__h3((&(((os_p_ck)->impls))), os_fn_string__clone__h3((&(os_l_key_22))), ((os_check__FnSig){ os_l_key_22, os_l_icn_23, os_l_ptys_18, os_l_rty_21, false, os_fn_string__new(), os_fn_types__t_void(), false })));
+                              }
+                            }
+                            os_drop_ast__SExpr(&os_l_rast_17);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_pasts_16);
+                            os_drop_string__String(&os_l_opnm_15);
+                          }
+                          size_t _rc14 = (os_l_oi_14 + ((size_t)(INT64_C(1))));
+                          os_l_oi_14 = _rc14;
+                          continue;
+                        }
+                        break;
+                      }
+                    }
+                    ((os_p_ck)->cur_mod) = os_l_prev_mod_12;
+                    {
+                      os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c15 = os_fn_check__swap_type_env_bang__h3(os_p_ck, os_l_prev_env_13);
+                      if (_c15.is_err) {
+                        os_drop_string__String(&os_l_trait_canon_7);
+                        os_drop_types__Ty(&os_l_self_ty_1);
+                        os_drop_string__String(&os_l_trait_raw_0);
+                        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c15.err };
+                      }
+                      os_hashmap__HashMap__string__String__types__Ty os_l__de_24 = _c15.ok;
+                      (void)os_l__de_24;
+                      os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__de_24);
+                    }
                   }
                 }
               }
             }
           }
+          os_drop_string__String(&os_l_trait_canon_7);
         }
-        os_drop_string__String(&os_l_trait_canon_4);
       }
     }
     os_drop_types__Ty(&os_l_self_ty_1);
     os_drop_string__String(&os_l_trait_raw_0);
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_vec__Vec__check__WhereClause os_fn_vec__with_cap__check__WhereClause__h3(size_t os_p_cap0) {
+  os_vec__Vec__check__WhereClause _lr0;
+  {
+    os_vec__Vec__check__WhereClause os_l_v_0 = os_fn_vec__new__check__WhereClause();
+    if (os_p_cap0 > ((size_t)(INT64_C(0)))) {
+      os_fn_vec__reserve_bang__check__WhereClause__h3((&(os_l_v_0)), os_p_cap0);
+    }
+    _lr0 = os_l_v_0;
+  }
+  return _lr0;
+}
+
+static void os_fn_vec__push_bang__check__WhereClause__h3(os_vec__Vec__check__WhereClause * os_p_v, os_check__WhereClause os_p_val) {
+  if (((os_p_v)->len) == ((os_p_v)->cap)) {
+    os_fn_vec__reserve_bang__check__WhereClause__h3(os_p_v, ((size_t)(INT64_C(1))));
+  }
+  {
+    size_t os_l_idx_0 = ((os_p_v)->len);
+    (*((((os_p_v)->data) + os_l_idx_0))) = os_p_val;
+    ((os_p_v)->len) = (os_l_idx_0 + ((size_t)(INT64_C(1))));
+  }
+}
+
+static os_res_bool__E__check__CheckError os_fn_check__check_one_where_bang__h3(os_check__Checker * os_p_ck, os_check__WhereClause const * os_p_wc, os_string__String * os_p_out_ty_s) {
+  bool _lr0;
+  {
+    os_res_types__Ty__E__check__CheckError _c1 = os_fn_check__parse_type_bang__h3(os_p_ck, (&(((os_p_wc)->target))));
+    if (_c1.is_err) {
+      return (os_res_bool__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    os_types__Ty os_l_tty_0 = _c1.ok;
+    os_fn_check__set_str_field_bang__h3(os_p_out_ty_s, os_fn_types__ty_to_string__h3((&(os_l_tty_0))));
+    bool _if2;
+    if (os_fn_string__eq_str_q((&(((os_p_wc)->trait_name))), "Send")) {
+      _if2 = os_fn_types__ty_is_send_q__h3((&(((os_p_ck)->reg))), (&(os_l_tty_0)));
+    } else {
+      bool _if3;
+      if (os_fn_string__eq_str_q((&(((os_p_wc)->trait_name))), "Sync")) {
+        _if3 = os_fn_types__ty_is_sync_q__h3((&(((os_p_ck)->reg))), (&(os_l_tty_0)));
+      } else {
+        bool _lr4;
+        {
+          os_string__String os_l_tcanon_1 = os_fn_check__resolve_sym__h3(((os_check__Checker const *)(os_p_ck)), (&(((os_p_wc)->trait_name))));
+          os_res_bool__E__check__CheckError _c5 = os_fn_check__ty_satisfies_sig_q__h3(((os_check__Checker const *)(os_p_ck)), (&(os_l_tcanon_1)), (&(os_l_tty_0)));
+          if (_c5.is_err) {
+            os_drop_string__String(&os_l_tcanon_1);
+            os_drop_types__Ty(&os_l_tty_0);
+            return (os_res_bool__E__check__CheckError){ .is_err = true, .err = _c5.err };
+          }
+          _lr4 = _c5.ok;
+          os_drop_string__String(&os_l_tcanon_1);
+        }
+        _if3 = _lr4;
+      }
+      _if2 = _if3;
+    }
+    _lr0 = _if2;
+    os_drop_types__Ty(&os_l_tty_0);
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _lr0 };
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass3_slice_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
@@ -51047,8 +52733,8 @@ static os_res_void__E__check__CheckError os_fn_check__pass3_default_handle_bang_
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass3_impl_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
-    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait and Type");
     if (_c0.is_err) {
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
     }
@@ -51060,181 +52746,24 @@ static os_res_void__E__check__CheckError os_fn_check__pass3_impl_bang__h3(os_che
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
     }
     os_string__String os_l_trait_raw_0 = _c1.ok;
-    os_res_types__Ty__E__check__CheckError _c2 = os_fn_check__parse_type_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+    os_res_bool__E__check__CheckError _c2 = os_fn_check__is_marker_trait_q__h3((&(os_l_trait_raw_0)));
     if (_c2.is_err) {
       os_drop_string__String(&os_l_trait_raw_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
-    os_types__Ty os_l_self_ty_1 = _c2.ok;
-    if (os_fn_string__eq_str_q((&(os_l_trait_raw_0)), "Drop")) {
-      {
-        os_string__String os_l_tnm_2 = os_fn_types__ty_name__h3((&(os_l_self_ty_1)));
-        os_string__String os_l_dcn_3 = os_fn_string__from_str__h3("os_impl_Drop_");
-        os_string__String os_l_self_nm_4 = os_fn_string__from_str__h3("self");
-        os_vec__Vec__ast__SExpr os_l_dbody_5 = os_fn_vec__new__ast__SExpr();
-        os_fn_types__push_mangled_bang__h3((&(os_l_dcn_3)), (&(os_l_tnm_2)));
-        os_res_void__E__check__CheckError _c3 = os_fn_check__extract_impl_method_bang__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_4)), (&(os_l_dbody_5)));
+    if (!(_c2.ok)) {
+      if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(4)))) {
+        os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $impl! expects Trait, Type, and method definitions");
         if (_c3.is_err) {
-          os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-          os_drop_string__String(&os_l_self_nm_4);
-          os_drop_string__String(&os_l_dcn_3);
-          os_drop_string__String(&os_l_tnm_2);
-          os_drop_types__Ty(&os_l_self_ty_1);
           os_drop_string__String(&os_l_trait_raw_0);
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
         }
-        {
-          os_vec__Vec__string__String os_l_pnms_6 = os_fn_vec__new__string__String();
-          os_vec__Vec__types__Ty os_l_ptys_7 = os_fn_vec__new__types__Ty();
-          os_fn_vec__push_bang__string__String__h3((&(os_l_pnms_6)), os_l_self_nm_4);
-          os_fn_vec__push_bang__types__Ty__h3((&(os_l_ptys_7)), os_fn_types__t_mut__h3(os_l_self_ty_1));
-          os_res_void__E__check__CheckError _c4 = os_fn_check__check_fn_body_common_bang__h3(os_p_ck, os_fn_string__clone__h3((&(os_l_dcn_3))), os_l_dcn_3, (&(os_l_pnms_6)), (&(os_l_ptys_7)), os_fn_types__t_void(), os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_dbody_5)));
-          if (_c4.is_err) {
-            os_drop_vec__Vec__types__Ty(&os_l_ptys_7);
-            os_drop_vec__Vec__string__String(&os_l_pnms_6);
-            os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-            os_drop_string__String(&os_l_tnm_2);
-            os_drop_string__String(&os_l_trait_raw_0);
-            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-          }
-          os_drop_vec__Vec__types__Ty(&os_l_ptys_7);
-          os_drop_vec__Vec__string__String(&os_l_pnms_6);
-        }
-        os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-        os_drop_string__String(&os_l_tnm_2);
+        abort();
       }
-    } else {
-      {
-        {
-          os_string__String os_l_trait_canon_8 = os_fn_check__resolve_sym__h3(((os_check__Checker const *)(os_p_ck)), (&(os_l_trait_raw_0)));
-          size_t os_l_n_9 = os_fn_vec__len__ast__SExpr(os_p_xs);
-          {
-            size_t os_l_mi_10 = ((size_t)(INT64_C(3)));
-            while (1) {
-              if (os_l_mi_10 < os_l_n_9) {
-                {
-                  os_vec__Vec__ast__SExpr os_l_mxs_11 = os_fn_vec__new__ast__SExpr();
-                  os_vec__Vec__ast__SExpr os_l_hxs_12 = os_fn_vec__new__ast__SExpr();
-                  os_vec__Vec__ast__SExpr os_l_basts_13 = os_fn_vec__new__ast__SExpr();
-                  os_res_void__E__check__CheckError _c5 = os_fn_check__extract_list_elems_bang__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + os_l_mi_10), (&(os_l_mxs_11)));
-                  if (_c5.is_err) {
-                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                    os_drop_string__String(&os_l_trait_canon_8);
-                    os_drop_types__Ty(&os_l_self_ty_1);
-                    os_drop_string__String(&os_l_trait_raw_0);
-                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
-                  }
-                  os_res_void__E__check__CheckError _c6 = os_fn_check__extract_list_elems_bang__h3(((os_check__Checker const *)(os_p_ck)), (((os_l_mxs_11).data) + ((size_t)(INT64_C(1)))), (&(os_l_hxs_12)));
-                  if (_c6.is_err) {
-                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                    os_drop_string__String(&os_l_trait_canon_8);
-                    os_drop_types__Ty(&os_l_self_ty_1);
-                    os_drop_string__String(&os_l_trait_raw_0);
-                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-                  }
-                  {
-                    os_res_string__String__E__check__CheckError _c7 = os_fn_check__expect_sym__h3(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_12).data) + ((size_t)(INT64_C(0)))), "method name");
-                    if (_c7.is_err) {
-                      os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                      os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                      os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                      os_drop_string__String(&os_l_trait_canon_8);
-                      os_drop_types__Ty(&os_l_self_ty_1);
-                      os_drop_string__String(&os_l_trait_raw_0);
-                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
-                    }
-                    os_string__String os_l_mnm_14 = _c7.ok;
-                    size_t os_l_nh_15 = os_fn_vec__len__ast__SExpr((&(os_l_hxs_12)));
-                    size_t os_l_nm_16 = os_fn_vec__len__ast__SExpr((&(os_l_mxs_11)));
-                    os_vec__Vec__string__String os_l_pnms_17 = os_fn_vec__new__string__String();
-                    {
-                      size_t os_l_pi_18 = ((size_t)(INT64_C(1)));
-                      while (1) {
-                        if (os_l_pi_18 < os_l_nh_15) {
-                          os_res_string__String__E__check__CheckError _c8 = os_fn_check__expect_sym__h3(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_12).data) + os_l_pi_18), "param name");
-                          if (_c8.is_err) {
-                            os_drop_vec__Vec__string__String(&os_l_pnms_17);
-                            os_drop_string__String(&os_l_mnm_14);
-                            os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                            os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                            os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                            os_drop_string__String(&os_l_trait_canon_8);
-                            os_drop_types__Ty(&os_l_self_ty_1);
-                            os_drop_string__String(&os_l_trait_raw_0);
-                            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
-                          }
-                          os_fn_vec__push_bang__string__String__h3((&(os_l_pnms_17)), _c8.ok);
-                          size_t _rc9 = (os_l_pi_18 + ((size_t)(INT64_C(1))));
-                          os_l_pi_18 = _rc9;
-                          continue;
-                        }
-                        break;
-                      }
-                    }
-                    {
-                      size_t os_l_bi_19 = ((size_t)(INT64_C(2)));
-                      while (1) {
-                        if (os_l_bi_19 < os_l_nm_16) {
-                          os_fn_vec__push_bang__ast__SExpr__h3((&(os_l_basts_13)), os_fn_ast__clone_sexpr__h3((((os_l_mxs_11).data) + os_l_bi_19)));
-                          size_t _rc10 = (os_l_bi_19 + ((size_t)(INT64_C(1))));
-                          os_l_bi_19 = _rc10;
-                          continue;
-                        }
-                        break;
-                      }
-                    }
-                    {
-                      os_string__String os_l_ikey_20 = os_fn_check__make_impl_key__h3((&(os_l_trait_canon_8)), (&(os_l_self_ty_1)), (&(os_l_mnm_14)));
-                      {
-                        size_t os_l_islot_21 = os_fn_hashmap__find_slot__string__String__check__FnSig((&(((os_p_ck)->impls))), (&(os_l_ikey_20)));
-                        if (os_l_islot_21 < ((((os_p_ck)->impls)).cap)) {
-                          {
-                            os_string__String os_l_icn_22 = os_fn_string__clone__h3((&((((((((os_p_ck)->impls)).vals) + os_l_islot_21))->cname))));
-                            os_vec__Vec__types__Ty os_l_ptys_23 = os_fn_check__clone_ty_vec__h3((&((((((((os_p_ck)->impls)).vals) + os_l_islot_21))->params))));
-                            os_types__Ty os_l_rty_24 = os_fn_types__ty_clone__h3((&((((((((os_p_ck)->impls)).vals) + os_l_islot_21))->ret))));
-                            os_res_void__E__check__CheckError _c11 = os_fn_check__check_fn_body_common_bang__h3(os_p_ck, os_l_ikey_20, os_l_icn_22, (&(os_l_pnms_17)), (&(os_l_ptys_23)), os_l_rty_24, os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_basts_13)));
-                            if (_c11.is_err) {
-                              os_drop_vec__Vec__types__Ty(&os_l_ptys_23);
-                              os_drop_vec__Vec__string__String(&os_l_pnms_17);
-                              os_drop_string__String(&os_l_mnm_14);
-                              os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                              os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                              os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                              os_drop_string__String(&os_l_trait_canon_8);
-                              os_drop_types__Ty(&os_l_self_ty_1);
-                              os_drop_string__String(&os_l_trait_raw_0);
-                              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c11.err };
-                            }
-                            os_drop_vec__Vec__types__Ty(&os_l_ptys_23);
-                          }
-                        } else {
-                          {
-                            os_drop_string__String(&os_l_ikey_20);
-                          }
-                        }
-                      }
-                    }
-                    os_drop_vec__Vec__string__String(&os_l_pnms_17);
-                    os_drop_string__String(&os_l_mnm_14);
-                  }
-                  os_drop_vec__Vec__ast__SExpr(&os_l_basts_13);
-                  os_drop_vec__Vec__ast__SExpr(&os_l_hxs_12);
-                  os_drop_vec__Vec__ast__SExpr(&os_l_mxs_11);
-                }
-                size_t _rc12 = (os_l_mi_10 + ((size_t)(INT64_C(1))));
-                os_l_mi_10 = _rc12;
-                continue;
-              }
-              break;
-            }
-          }
-          os_drop_string__String(&os_l_trait_canon_8);
-        }
-        os_drop_types__Ty(&os_l_self_ty_1);
+      os_res_void__E__check__CheckError _c4 = os_fn_check__pass3_impl_body_bang__h3(os_p_ck, (&(os_l_trait_raw_0)), os_p_xs, os_p_sp);
+      if (_c4.is_err) {
+        os_drop_string__String(&os_l_trait_raw_0);
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
       }
     }
     os_drop_string__String(&os_l_trait_raw_0);
@@ -53227,6 +54756,10 @@ static os_res_void__E__check__CheckError os_fn_check__pass0_def_load_nm_bang__h2
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_vec__Vec__check__WhereClause os_fn_vec__new__check__WhereClause(void) {
+  return ((os_vec__Vec__check__WhereClause){ ((os_check__WhereClause *)NULL), ((size_t)(INT64_C(0))), ((size_t)(INT64_C(0))) });
+}
+
 static os_res_void__E__check__CheckError os_fn_check__parse_forall_params_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_pe, os_vec__Vec__string__String * os_p_out) {
   os_ast__SExpr const * _ms0 = os_p_pe;
   switch (_ms0->tag) {
@@ -53288,7 +54821,7 @@ static os_res_void__E__check__CheckError os_fn_check__parse_forall_params_bang__
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2) {
   {
     {
       size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
@@ -53296,7 +54829,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__h2
         size_t os_l_i_1 = os_p_start;
         while (1) {
           if (os_l_i_1 < os_l_n_0) {
-            os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_item_bang__h2(os_p_ck, os_p_tparams, (((os_p_xs)->data) + os_l_i_1), (&(os_p_aeff)), (&(os_p_aty)), os_p_ut2);
+            os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_item_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, (((os_p_xs)->data) + os_l_i_1), (&(os_p_aeff)), (&(os_p_aty)), os_p_ut2);
             if (_c0.is_err) {
               os_drop_types__Ty(&os_p_aty);
               os_drop_string__String(&os_p_aeff);
@@ -53642,6 +55175,28 @@ static os_res_void__E__check__CheckError os_fn_check__mark_global_mut_bang__h2(o
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_res_bool__E__check__CheckError os_fn_check__is_marker_trait_q__h2(os_string__String const * os_p_s) {
+  bool _if0;
+  if (os_fn_string__eq_str_q(os_p_s, "Send")) {
+    _if0 = true;
+  } else {
+    bool _if1;
+    if (os_fn_string__eq_str_q(os_p_s, "Sync")) {
+      _if1 = true;
+    } else {
+      bool _if2;
+      if (os_fn_string__eq_str_q(os_p_s, "!Send")) {
+        _if2 = true;
+      } else {
+        _if2 = os_fn_string__eq_str_q(os_p_s, "!Sync");
+      }
+      _if1 = _if2;
+    }
+    _if0 = _if1;
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _if0 };
+}
+
 static os_string__String os_fn_types__ty_name__h2(os_types__Ty const * os_p_t) {
   os_string__String _mr0;
   os_types__Ty const * _ms1 = os_p_t;
@@ -53883,6 +55438,109 @@ static bool os_fn_hashmap__insert_bang__string__String__check__FnSig__h2(os_hash
   return _lr2;
 }
 
+static void os_fn_vec__reserve_bang__check__WhereClause__h2(os_vec__Vec__check__WhereClause * os_p_v, size_t os_p_extra) {
+  {
+    size_t os_l_need_0 = (((os_p_v)->len) + os_p_extra);
+    if (os_l_need_0 > ((os_p_v)->cap)) {
+      {
+        size_t _if0;
+        if (((os_p_v)->cap) == ((size_t)(INT64_C(0)))) {
+          _if0 = ((size_t)(INT64_C(4)));
+        } else {
+          _if0 = (((os_p_v)->cap) * ((size_t)(INT64_C(2))));
+        }
+        size_t os_l_doubled_1 = _if0;
+        size_t _if1;
+        if (os_l_doubled_1 < os_l_need_0) {
+          _if1 = os_l_need_0;
+        } else {
+          _if1 = os_l_doubled_1;
+        }
+        size_t os_l_new_cap_2 = _if1;
+        size_t os_l_bytes_3 = (os_l_new_cap_2 * sizeof(os_check__WhereClause));
+        void * _if2;
+        if ((((os_p_v)->data)) == NULL) {
+          _if2 = os_h_alloc__Alloc_h2_alloc(os_l_bytes_3);
+        } else {
+          _if2 = os_h_alloc__Alloc_h2_realloc(((void *)(((os_p_v)->data))), os_l_bytes_3);
+        }
+        void * os_l_raw_4 = _if2;
+        ((os_p_v)->data) = ((os_check__WhereClause *)(os_l_raw_4));
+        ((os_p_v)->cap) = os_l_new_cap_2;
+      }
+    }
+  }
+}
+
+static bool os_fn_types__ty_is_send_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t) {
+  bool _lr0;
+  {
+    os_hashmap__HashMap__string__String__bool os_l_visited_0 = os_fn_hashmap__new__string__String__bool();
+    _lr0 = os_fn_types__ty_is_send_v_q__h2(os_p_reg, os_p_t, (&(os_l_visited_0)));
+    os_drop_hashmap__HashMap__string__String__bool(&os_l_visited_0);
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__ty_is_sync_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t) {
+  bool _lr0;
+  {
+    os_hashmap__HashMap__string__String__bool os_l_visited_0 = os_fn_hashmap__new__string__String__bool();
+    _lr0 = os_fn_types__ty_is_sync_v_q__h2(os_p_reg, os_p_t, (&(os_l_visited_0)));
+    os_drop_hashmap__HashMap__string__String__bool(&os_l_visited_0);
+  }
+  return _lr0;
+}
+
+static os_res_bool__E__check__CheckError os_fn_check__ty_satisfies_sig_q__h2(os_check__Checker const * os_p_ck, os_string__String const * os_p_trait_canon, os_types__Ty const * os_p_target_ty) {
+  bool _lr0;
+  {
+    size_t os_l_sslot_0 = os_fn_hashmap__find_slot__string__String__check__SigDef((&(((os_p_ck)->sigs))), os_p_trait_canon);
+    bool _if1;
+    if (os_l_sslot_0 >= ((((os_p_ck)->sigs)).cap)) {
+      _if1 = false;
+    } else {
+      bool _lr2;
+      {
+        size_t os_l_nops_1 = os_fn_vec__len__check__SigOpDef((&((((((((os_p_ck)->sigs)).vals) + os_l_sslot_0))->ops))));
+        bool _lp3;
+        {
+          size_t os_l_oi_2 = ((size_t)(INT64_C(0)));
+          while (1) {
+            bool _if4;
+            if (os_l_oi_2 < os_l_nops_1) {
+              bool _lr5;
+              {
+                os_string__String os_l_ikey_3 = os_fn_check__make_impl_key__h2(os_p_trait_canon, os_p_target_ty, (&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_0))->ops)).data) + os_l_oi_2))->op_name))));
+                bool _if6;
+                if (os_fn_hashmap__contains_q__string__String__check__FnSig((&(((os_p_ck)->impls))), (&(os_l_ikey_3)))) {
+                  size_t _rc7 = (os_l_oi_2 + ((size_t)(INT64_C(1))));
+                  os_drop_string__String(&os_l_ikey_3);
+                  os_l_oi_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _lr5 = _if6;
+                os_drop_string__String(&os_l_ikey_3);
+              }
+              _if4 = _lr5;
+            } else {
+              _if4 = true;
+            }
+            _lp3 = _if4;
+            break;
+          }
+        }
+        _lr2 = _lp3;
+      }
+      _if1 = _lr2;
+    }
+    _lr0 = _if1;
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _lr0 };
+}
+
 static os_res_void__E__check__CheckError os_fn_check__check_t2_handler_clauses_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_eff_canon, size_t os_p_sslot, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_hid, os_ast__Span os_p_sp) {
   {
     size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
@@ -54091,201 +55749,179 @@ static os_res_void__E__check__CheckError os_fn_check__check_t2_handler_clauses_b
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
-  os_ast__SExpr const * _ms0 = os_p_me;
-  switch (_ms0->tag) {
-    case 5: {
-      os_vec__Vec__ast__SExpr const * os_l_mxs_0 = &_ms0->data.v_5.f0;
-      os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__extract_impl_method_list_bang__h2(os_p_ck, os_l_mxs_0, os_l_sp_1, os_p_out_self, os_p_out_body);
-      if (_c1.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-      }
-      break;
-    }
-    case 0: {
-      os_ast__Span os_l_sp_2 = _ms0->data.v_0.f1;
-      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_2, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c2.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
-      }
-      abort();
-      break;
-    }
-    case 1: {
-      os_ast__Span os_l_sp_3 = _ms0->data.v_1.f1;
-      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_3, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c3.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
-      }
-      abort();
-      break;
-    }
-    case 2: {
-      os_ast__Span os_l_sp_4 = _ms0->data.v_2.f1;
-      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_4, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c4.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-      }
-      abort();
-      break;
-    }
-    case 3: {
-      os_ast__Span os_l_sp_5 = _ms0->data.v_3.f1;
-      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_5, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c5.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
-      }
-      abort();
-      break;
-    }
-    case 4: {
-      os_ast__Span os_l_sp_6 = _ms0->data.v_4.f1;
-      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_6, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c6.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-      }
-      abort();
-      break;
-    }
-    default: abort();
-  }
-  return (os_res_void__E__check__CheckError){ .is_err = false };
-}
-
-static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out) {
-  os_ast__SExpr const * _ms0 = os_p_e;
-  switch (_ms0->tag) {
-    case 5: {
-      os_vec__Vec__ast__SExpr const * os_l_xs_0 = &_ms0->data.v_5.f0;
-      {
-        size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_l_xs_0);
-        {
-          size_t os_l_i_2 = ((size_t)(INT64_C(0)));
-          while (1) {
-            if (os_l_i_2 < os_l_n_1) {
-              os_fn_vec__push_bang__ast__SExpr__h2(os_p_out, os_fn_ast__clone_sexpr__h2((((os_l_xs_0)->data) + os_l_i_2)));
-              size_t _rc1 = (os_l_i_2 + ((size_t)(INT64_C(1))));
-              os_l_i_2 = _rc1;
-              continue;
-            }
-            break;
-          }
-        }
-      }
-      break;
-    }
-    case 0: {
-      os_ast__Span os_l_sp_3 = _ms0->data.v_0.f1;
-      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_3, "SyntaxError: expected list");
-      if (_c2.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
-      }
-      abort();
-      break;
-    }
-    case 1: {
-      os_ast__Span os_l_sp_4 = _ms0->data.v_1.f1;
-      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_4, "SyntaxError: expected list");
-      if (_c3.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
-      }
-      abort();
-      break;
-    }
-    case 2: {
-      os_ast__Span os_l_sp_5 = _ms0->data.v_2.f1;
-      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_5, "SyntaxError: expected list");
-      if (_c4.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-      }
-      abort();
-      break;
-    }
-    case 3: {
-      os_ast__Span os_l_sp_6 = _ms0->data.v_3.f1;
-      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_6, "SyntaxError: expected list");
-      if (_c5.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
-      }
-      abort();
-      break;
-    }
-    case 4: {
-      os_ast__Span os_l_sp_7 = _ms0->data.v_4.f1;
-      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_7, "SyntaxError: expected list");
-      if (_c6.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-      }
-      abort();
-      break;
-    }
-    default: abort();
-  }
-  return (os_res_void__E__check__CheckError){ .is_err = false };
-}
-
-static size_t os_fn_hashmap__find_slot__string__String__check__FnSig(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key) {
-  size_t _lr0;
+static os_res_void__E__check__CheckError os_fn_check__pass3_impl_body_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_trait_raw, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
   {
-    size_t os_l_c_0 = ((os_p_m)->cap);
-    size_t _if1;
-    if (os_l_c_0 == ((size_t)(INT64_C(0)))) {
-      _if1 = os_l_c_0;
-    } else {
-      size_t _lr2;
-      {
-        size_t os_l_mask_1 = (os_l_c_0 - ((size_t)(INT64_C(1))));
-        size_t os_l_start_2 = (((size_t)(os_impl_cmp__Hash_c58_c58string__String_c58_c58hash(os_p_key))) & os_l_mask_1);
-        size_t _lp3;
-        {
-          size_t os_l_idx_3 = os_l_start_2;
-          size_t os_l_steps_4 = ((size_t)(INT64_C(0)));
-          while (1) {
-            size_t _if4;
-            if (os_l_steps_4 >= os_l_c_0) {
-              _if4 = os_l_c_0;
-            } else {
-              size_t _lr5;
-              {
-                uint8_t os_l_st_5 = (*((((os_p_m)->states) + os_l_idx_3)));
-                size_t _if6;
-                if (os_l_st_5 == ((uint8_t)(INT64_C(0)))) {
-                  _if6 = os_l_c_0;
-                } else {
-                  bool _if8;
-                  if (os_l_st_5 == ((uint8_t)(INT64_C(1)))) {
-                    _if8 = os_impl_cmp__Eq_c58_c58string__String_c58_c58eq((((os_p_m)->keys) + os_l_idx_3), os_p_key);
-                  } else {
-                    _if8 = false;
-                  }
-                  size_t _if7;
-                  if (_if8) {
-                    _if7 = os_l_idx_3;
-                  } else {
-                    size_t _rc9 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
-                    size_t _rc10 = (os_l_steps_4 + ((size_t)(INT64_C(1))));
-                    os_l_idx_3 = _rc9;
-                    os_l_steps_4 = _rc10;
-                    continue;
-                  }
-                  _if6 = _if7;
-                }
-                _lr5 = _if6;
-              }
-              _if4 = _lr5;
-            }
-            _lp3 = _if4;
-            break;
-          }
-        }
-        _lr2 = _lp3;
-      }
-      _if1 = _lr2;
+    os_res_types__Ty__E__check__CheckError _c0 = os_fn_check__parse_type_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
     }
-    _lr0 = _if1;
+    os_types__Ty os_l_self_ty_0 = _c0.ok;
+    if (os_fn_string__eq_str_q(os_p_trait_raw, "Drop")) {
+      {
+        os_string__String os_l_tnm_1 = os_fn_types__ty_name__h2((&(os_l_self_ty_0)));
+        os_string__String os_l_dcn_2 = os_fn_string__from_str__h2("os_impl_Drop_");
+        os_string__String os_l_self_nm_3 = os_fn_string__from_str__h2("self");
+        os_vec__Vec__ast__SExpr os_l_dbody_4 = os_fn_vec__new__ast__SExpr();
+        os_fn_types__push_mangled_bang__h2((&(os_l_dcn_2)), (&(os_l_tnm_1)));
+        os_res_void__E__check__CheckError _c1 = os_fn_check__extract_impl_method_bang__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_3)), (&(os_l_dbody_4)));
+        if (_c1.is_err) {
+          os_drop_vec__Vec__ast__SExpr(&os_l_dbody_4);
+          os_drop_string__String(&os_l_self_nm_3);
+          os_drop_string__String(&os_l_dcn_2);
+          os_drop_string__String(&os_l_tnm_1);
+          os_drop_types__Ty(&os_l_self_ty_0);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+        }
+        {
+          os_vec__Vec__string__String os_l_pnms_5 = os_fn_vec__new__string__String();
+          os_vec__Vec__types__Ty os_l_ptys_6 = os_fn_vec__new__types__Ty();
+          os_fn_vec__push_bang__string__String__h2((&(os_l_pnms_5)), os_l_self_nm_3);
+          os_fn_vec__push_bang__types__Ty__h2((&(os_l_ptys_6)), os_fn_types__t_mut__h2(os_l_self_ty_0));
+          os_res_void__E__check__CheckError _c2 = os_fn_check__check_fn_body_common_bang__h2(os_p_ck, os_fn_string__clone__h2((&(os_l_dcn_2))), os_l_dcn_2, (&(os_l_pnms_5)), (&(os_l_ptys_6)), os_fn_types__t_void(), os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_dbody_4)));
+          if (_c2.is_err) {
+            os_drop_vec__Vec__types__Ty(&os_l_ptys_6);
+            os_drop_vec__Vec__string__String(&os_l_pnms_5);
+            os_drop_vec__Vec__ast__SExpr(&os_l_dbody_4);
+            os_drop_string__String(&os_l_tnm_1);
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+          }
+          os_drop_vec__Vec__types__Ty(&os_l_ptys_6);
+          os_drop_vec__Vec__string__String(&os_l_pnms_5);
+        }
+        os_drop_vec__Vec__ast__SExpr(&os_l_dbody_4);
+        os_drop_string__String(&os_l_tnm_1);
+      }
+    } else {
+      {
+        {
+          os_string__String os_l_trait_canon_7 = os_fn_check__resolve_sym__h2(((os_check__Checker const *)(os_p_ck)), os_p_trait_raw);
+          size_t os_l_n_8 = os_fn_vec__len__ast__SExpr(os_p_xs);
+          {
+            size_t os_l_mi_9 = ((size_t)(INT64_C(3)));
+            while (1) {
+              if (os_l_mi_9 < os_l_n_8) {
+                {
+                  os_vec__Vec__ast__SExpr os_l_mxs_10 = os_fn_vec__new__ast__SExpr();
+                  os_vec__Vec__ast__SExpr os_l_hxs_11 = os_fn_vec__new__ast__SExpr();
+                  os_vec__Vec__ast__SExpr os_l_basts_12 = os_fn_vec__new__ast__SExpr();
+                  os_res_void__E__check__CheckError _c3 = os_fn_check__extract_list_elems_bang__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + os_l_mi_9), (&(os_l_mxs_10)));
+                  if (_c3.is_err) {
+                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                    os_drop_string__String(&os_l_trait_canon_7);
+                    os_drop_types__Ty(&os_l_self_ty_0);
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+                  }
+                  os_res_void__E__check__CheckError _c4 = os_fn_check__extract_list_elems_bang__h2(((os_check__Checker const *)(os_p_ck)), (((os_l_mxs_10).data) + ((size_t)(INT64_C(1)))), (&(os_l_hxs_11)));
+                  if (_c4.is_err) {
+                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                    os_drop_string__String(&os_l_trait_canon_7);
+                    os_drop_types__Ty(&os_l_self_ty_0);
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+                  }
+                  {
+                    os_res_string__String__E__check__CheckError _c5 = os_fn_check__expect_sym__h2(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_11).data) + ((size_t)(INT64_C(0)))), "method name");
+                    if (_c5.is_err) {
+                      os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                      os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                      os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                      os_drop_string__String(&os_l_trait_canon_7);
+                      os_drop_types__Ty(&os_l_self_ty_0);
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+                    }
+                    os_string__String os_l_mnm_13 = _c5.ok;
+                    size_t os_l_nh_14 = os_fn_vec__len__ast__SExpr((&(os_l_hxs_11)));
+                    size_t os_l_nm_15 = os_fn_vec__len__ast__SExpr((&(os_l_mxs_10)));
+                    os_vec__Vec__string__String os_l_pnms_16 = os_fn_vec__new__string__String();
+                    {
+                      size_t os_l_pi_17 = ((size_t)(INT64_C(1)));
+                      while (1) {
+                        if (os_l_pi_17 < os_l_nh_14) {
+                          os_res_string__String__E__check__CheckError _c6 = os_fn_check__expect_sym__h2(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_11).data) + os_l_pi_17), "param name");
+                          if (_c6.is_err) {
+                            os_drop_vec__Vec__string__String(&os_l_pnms_16);
+                            os_drop_string__String(&os_l_mnm_13);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                            os_drop_string__String(&os_l_trait_canon_7);
+                            os_drop_types__Ty(&os_l_self_ty_0);
+                            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+                          }
+                          os_fn_vec__push_bang__string__String__h2((&(os_l_pnms_16)), _c6.ok);
+                          size_t _rc7 = (os_l_pi_17 + ((size_t)(INT64_C(1))));
+                          os_l_pi_17 = _rc7;
+                          continue;
+                        }
+                        break;
+                      }
+                    }
+                    {
+                      size_t os_l_bi_18 = ((size_t)(INT64_C(2)));
+                      while (1) {
+                        if (os_l_bi_18 < os_l_nm_15) {
+                          os_fn_vec__push_bang__ast__SExpr__h2((&(os_l_basts_12)), os_fn_ast__clone_sexpr__h2((((os_l_mxs_10).data) + os_l_bi_18)));
+                          size_t _rc8 = (os_l_bi_18 + ((size_t)(INT64_C(1))));
+                          os_l_bi_18 = _rc8;
+                          continue;
+                        }
+                        break;
+                      }
+                    }
+                    {
+                      os_string__String os_l_ikey_19 = os_fn_check__make_impl_key__h2((&(os_l_trait_canon_7)), (&(os_l_self_ty_0)), (&(os_l_mnm_13)));
+                      {
+                        size_t os_l_islot_20 = os_fn_hashmap__find_slot__string__String__check__FnSig((&(((os_p_ck)->impls))), (&(os_l_ikey_19)));
+                        if (os_l_islot_20 < ((((os_p_ck)->impls)).cap)) {
+                          {
+                            os_string__String os_l_icn_21 = os_fn_string__clone__h2((&((((((((os_p_ck)->impls)).vals) + os_l_islot_20))->cname))));
+                            os_vec__Vec__types__Ty os_l_ptys_22 = os_fn_check__clone_ty_vec__h2((&((((((((os_p_ck)->impls)).vals) + os_l_islot_20))->params))));
+                            os_types__Ty os_l_rty_23 = os_fn_types__ty_clone__h2((&((((((((os_p_ck)->impls)).vals) + os_l_islot_20))->ret))));
+                            os_res_void__E__check__CheckError _c9 = os_fn_check__check_fn_body_common_bang__h2(os_p_ck, os_l_ikey_19, os_l_icn_21, (&(os_l_pnms_16)), (&(os_l_ptys_22)), os_l_rty_23, os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_basts_12)));
+                            if (_c9.is_err) {
+                              os_drop_vec__Vec__types__Ty(&os_l_ptys_22);
+                              os_drop_vec__Vec__string__String(&os_l_pnms_16);
+                              os_drop_string__String(&os_l_mnm_13);
+                              os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                              os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                              os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                              os_drop_string__String(&os_l_trait_canon_7);
+                              os_drop_types__Ty(&os_l_self_ty_0);
+                              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                            }
+                            os_drop_vec__Vec__types__Ty(&os_l_ptys_22);
+                          }
+                        } else {
+                          {
+                            os_drop_string__String(&os_l_ikey_19);
+                          }
+                        }
+                      }
+                    }
+                    os_drop_vec__Vec__string__String(&os_l_pnms_16);
+                    os_drop_string__String(&os_l_mnm_13);
+                  }
+                  os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                }
+                size_t _rc10 = (os_l_mi_9 + ((size_t)(INT64_C(1))));
+                os_l_mi_9 = _rc10;
+                continue;
+              }
+              break;
+            }
+          }
+          os_drop_string__String(&os_l_trait_canon_7);
+        }
+        os_drop_types__Ty(&os_l_self_ty_0);
+      }
+    }
   }
-  return _lr0;
+  return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
 static os_res_void__E__check__CheckError os_fn_check__pass3_def_lhs_bang__h2(os_check__Checker * os_p_ck, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
@@ -57670,159 +59306,6 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_list_mem_bang_
   return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = false, .ok = _if0 };
 }
 
-static void os_fn_hashmap__rehash_bang__string__String__bool__h2(os_hashmap__HashMap__string__String__bool * os_p_m, size_t os_p_new_cap) {
-  {
-    uint8_t * os_l_old_states_0 = ((os_p_m)->states);
-    os_string__String * os_l_old_keys_1 = ((os_p_m)->keys);
-    bool * os_l_old_vals_2 = ((os_p_m)->vals);
-    size_t os_l_old_cap_3 = ((os_p_m)->cap);
-    uint8_t * os_l_ns_4 = ((uint8_t *)(os_h_alloc__Alloc_h2_alloc(os_p_new_cap)));
-    os_string__String * os_l_nk_5 = ((os_string__String *)(os_h_alloc__Alloc_h2_alloc((os_p_new_cap * sizeof(os_string__String)))));
-    bool * os_l_nv_6 = ((bool *)(os_h_alloc__Alloc_h2_alloc((os_p_new_cap * sizeof(bool)))));
-    size_t os_l_mask_7 = (os_p_new_cap - ((size_t)(INT64_C(1))));
-    {
-      size_t os_l_i_8 = ((size_t)(INT64_C(0)));
-      while (1) {
-        if (os_l_i_8 < os_p_new_cap) {
-          (*((os_l_ns_4 + os_l_i_8))) = ((uint8_t)(INT64_C(0)));
-          size_t _rc0 = (os_l_i_8 + ((size_t)(INT64_C(1))));
-          os_l_i_8 = _rc0;
-          continue;
-        }
-        break;
-      }
-    }
-    {
-      size_t os_l_live_9 = ((size_t)(INT64_C(0)));
-      {
-        size_t os_l_i_10 = ((size_t)(INT64_C(0)));
-        while (1) {
-          if (os_l_i_10 < os_l_old_cap_3) {
-            {
-              uint8_t os_l_st_11 = (*((os_l_old_states_0 + os_l_i_10)));
-              if (os_l_st_11 == ((uint8_t)(INT64_C(1)))) {
-                {
-                  uint64_t os_l_h_12 = os_impl_cmp__Hash_c58_c58string__String_c58_c58hash((os_l_old_keys_1 + os_l_i_10));
-                  size_t _lp1;
-                  {
-                    size_t os_l_idx_13 = (((size_t)(os_l_h_12)) & os_l_mask_7);
-                    while (1) {
-                      size_t _if2;
-                      if ((*((os_l_ns_4 + os_l_idx_13))) == ((uint8_t)(INT64_C(0)))) {
-                        _if2 = os_l_idx_13;
-                      } else {
-                        size_t _rc3 = ((os_l_idx_13 + ((size_t)(INT64_C(1)))) & os_l_mask_7);
-                        os_l_idx_13 = _rc3;
-                        continue;
-                      }
-                      _lp1 = _if2;
-                      break;
-                    }
-                  }
-                  size_t os_l_dst_14 = _lp1;
-                  (*((os_l_ns_4 + os_l_dst_14))) = ((uint8_t)(INT64_C(1)));
-                  (*((os_l_nk_5 + os_l_dst_14))) = (*((os_l_old_keys_1 + os_l_i_10)));
-                  (*((os_l_nv_6 + os_l_dst_14))) = (*((os_l_old_vals_2 + os_l_i_10)));
-                  os_l_live_9 = (os_l_live_9 + ((size_t)(INT64_C(1))));
-                }
-              }
-            }
-            size_t _rc4 = (os_l_i_10 + ((size_t)(INT64_C(1))));
-            os_l_i_10 = _rc4;
-            continue;
-          }
-          break;
-        }
-      }
-      if (!(((os_l_old_states_0) == NULL))) {
-        os_h_alloc__Alloc_h2_free(((void *)(os_l_old_states_0)));
-        os_h_alloc__Alloc_h2_free(((void *)(os_l_old_keys_1)));
-        os_h_alloc__Alloc_h2_free(((void *)(os_l_old_vals_2)));
-      }
-      ((os_p_m)->states) = os_l_ns_4;
-      ((os_p_m)->keys) = os_l_nk_5;
-      ((os_p_m)->vals) = os_l_nv_6;
-      ((os_p_m)->cap) = os_p_new_cap;
-      ((os_p_m)->len) = os_l_live_9;
-      ((os_p_m)->used) = os_l_live_9;
-    }
-  }
-}
-
-static size_t os_fn_hashmap__find_insert_slot__string__String__bool__h2(os_hashmap__HashMap__string__String__bool const * os_p_m, os_string__String const * os_p_key) {
-  size_t _lr0;
-  {
-    size_t os_l_c_0 = ((os_p_m)->cap);
-    size_t os_l_mask_1 = (os_l_c_0 - ((size_t)(INT64_C(1))));
-    size_t os_l_start_2 = (((size_t)(os_impl_cmp__Hash_c58_c58string__String_c58_c58hash(os_p_key))) & os_l_mask_1);
-    size_t _lp1;
-    {
-      size_t os_l_idx_3 = os_l_start_2;
-      size_t os_l_first_tomb_4 = os_l_c_0;
-      size_t os_l_steps_5 = ((size_t)(INT64_C(0)));
-      while (1) {
-        size_t _if2;
-        if (os_l_steps_5 >= os_l_c_0) {
-          _if2 = os_l_first_tomb_4;
-        } else {
-          size_t _lr3;
-          {
-            uint8_t os_l_st_6 = (*((((os_p_m)->states) + os_l_idx_3)));
-            size_t _if4;
-            if (os_l_st_6 == ((uint8_t)(INT64_C(0)))) {
-              size_t _if5;
-              if (os_l_first_tomb_4 < os_l_c_0) {
-                _if5 = os_l_first_tomb_4;
-              } else {
-                _if5 = os_l_idx_3;
-              }
-              _if4 = _if5;
-            } else {
-              size_t _if6;
-              if (os_l_st_6 == ((uint8_t)(INT64_C(2)))) {
-                size_t _rc7 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
-                size_t _if8;
-                if (os_l_first_tomb_4 < os_l_c_0) {
-                  _if8 = os_l_first_tomb_4;
-                } else {
-                  _if8 = os_l_idx_3;
-                }
-                size_t _rc9 = _if8;
-                size_t _rc10 = (os_l_steps_5 + ((size_t)(INT64_C(1))));
-                os_l_idx_3 = _rc7;
-                os_l_first_tomb_4 = _rc9;
-                os_l_steps_5 = _rc10;
-                continue;
-              } else {
-                size_t _if11;
-                if (os_impl_cmp__Eq_c58_c58string__String_c58_c58eq((((os_p_m)->keys) + os_l_idx_3), os_p_key)) {
-                  _if11 = os_l_idx_3;
-                } else {
-                  size_t _rc12 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
-                  size_t _rc13 = os_l_first_tomb_4;
-                  size_t _rc14 = (os_l_steps_5 + ((size_t)(INT64_C(1))));
-                  os_l_idx_3 = _rc12;
-                  os_l_first_tomb_4 = _rc13;
-                  os_l_steps_5 = _rc14;
-                  continue;
-                }
-                _if6 = _if11;
-              }
-              _if4 = _if6;
-            }
-            _lr3 = _if4;
-          }
-          _if2 = _lr3;
-        }
-        _lp1 = _if2;
-        break;
-      }
-    }
-    _lr0 = _lp1;
-  }
-  return _lr0;
-}
-
 static void os_fn_types__collect_struct_field_tys_bang__h2(os_types__StructDef const * os_p_sd, os_vec__Vec__types__Ty * os_p_fts) {
   {
     size_t os_l_nf_0 = os_fn_vec__len__types__FieldDef((&(((os_p_sd)->fields))));
@@ -58198,7 +59681,7 @@ static os_res_void__E__check__CheckError os_fn_check__parse_forall_params_bang__
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2) {
   {
     {
       size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
@@ -58206,7 +59689,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__de
         size_t os_l_i_1 = os_p_start;
         while (1) {
           if (os_l_i_1 < os_l_n_0) {
-            os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_item_bang__def(os_p_ck, os_p_tparams, (((os_p_xs)->data) + os_l_i_1), (&(os_p_aeff)), (&(os_p_aty)), os_p_ut2);
+            os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_item_bang__def(os_p_ck, os_p_tparams, os_p_bounds, (((os_p_xs)->data) + os_l_i_1), (&(os_p_aeff)), (&(os_p_aty)), os_p_ut2);
             if (_c0.is_err) {
               os_drop_types__Ty(&os_p_aty);
               os_drop_string__String(&os_p_aeff);
@@ -58552,6 +60035,28 @@ static os_res_void__E__check__CheckError os_fn_check__mark_global_mut_bang__def(
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_res_bool__E__check__CheckError os_fn_check__is_marker_trait_q__def(os_string__String const * os_p_s) {
+  bool _if0;
+  if (os_fn_string__eq_str_q(os_p_s, "Send")) {
+    _if0 = true;
+  } else {
+    bool _if1;
+    if (os_fn_string__eq_str_q(os_p_s, "Sync")) {
+      _if1 = true;
+    } else {
+      bool _if2;
+      if (os_fn_string__eq_str_q(os_p_s, "!Send")) {
+        _if2 = true;
+      } else {
+        _if2 = os_fn_string__eq_str_q(os_p_s, "!Sync");
+      }
+      _if1 = _if2;
+    }
+    _if0 = _if1;
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _if0 };
+}
+
 static os_string__String os_fn_check__resolve_sym__def(os_check__Checker const * os_p_ck, os_string__String const * os_p_s) {
   os_string__String _lr0;
   {
@@ -58649,6 +60154,109 @@ static bool os_fn_hashmap__insert_bang__string__String__check__FnSig__def(os_has
     _lr2 = _if3;
   }
   return _lr2;
+}
+
+static void os_fn_vec__reserve_bang__check__WhereClause__def(os_vec__Vec__check__WhereClause * os_p_v, size_t os_p_extra) {
+  {
+    size_t os_l_need_0 = (((os_p_v)->len) + os_p_extra);
+    if (os_l_need_0 > ((os_p_v)->cap)) {
+      {
+        size_t _if0;
+        if (((os_p_v)->cap) == ((size_t)(INT64_C(0)))) {
+          _if0 = ((size_t)(INT64_C(4)));
+        } else {
+          _if0 = (((os_p_v)->cap) * ((size_t)(INT64_C(2))));
+        }
+        size_t os_l_doubled_1 = _if0;
+        size_t _if1;
+        if (os_l_doubled_1 < os_l_need_0) {
+          _if1 = os_l_need_0;
+        } else {
+          _if1 = os_l_doubled_1;
+        }
+        size_t os_l_new_cap_2 = _if1;
+        size_t os_l_bytes_3 = (os_l_new_cap_2 * sizeof(os_check__WhereClause));
+        void * _if2;
+        if ((((os_p_v)->data)) == NULL) {
+          _if2 = os_h_alloc__Alloc_def_alloc(os_l_bytes_3);
+        } else {
+          _if2 = os_h_alloc__Alloc_def_realloc(((void *)(((os_p_v)->data))), os_l_bytes_3);
+        }
+        void * os_l_raw_4 = _if2;
+        ((os_p_v)->data) = ((os_check__WhereClause *)(os_l_raw_4));
+        ((os_p_v)->cap) = os_l_new_cap_2;
+      }
+    }
+  }
+}
+
+static bool os_fn_types__ty_is_send_q__def(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t) {
+  bool _lr0;
+  {
+    os_hashmap__HashMap__string__String__bool os_l_visited_0 = os_fn_hashmap__new__string__String__bool();
+    _lr0 = os_fn_types__ty_is_send_v_q__def(os_p_reg, os_p_t, (&(os_l_visited_0)));
+    os_drop_hashmap__HashMap__string__String__bool(&os_l_visited_0);
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__ty_is_sync_q__def(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t) {
+  bool _lr0;
+  {
+    os_hashmap__HashMap__string__String__bool os_l_visited_0 = os_fn_hashmap__new__string__String__bool();
+    _lr0 = os_fn_types__ty_is_sync_v_q__def(os_p_reg, os_p_t, (&(os_l_visited_0)));
+    os_drop_hashmap__HashMap__string__String__bool(&os_l_visited_0);
+  }
+  return _lr0;
+}
+
+static os_res_bool__E__check__CheckError os_fn_check__ty_satisfies_sig_q__def(os_check__Checker const * os_p_ck, os_string__String const * os_p_trait_canon, os_types__Ty const * os_p_target_ty) {
+  bool _lr0;
+  {
+    size_t os_l_sslot_0 = os_fn_hashmap__find_slot__string__String__check__SigDef((&(((os_p_ck)->sigs))), os_p_trait_canon);
+    bool _if1;
+    if (os_l_sslot_0 >= ((((os_p_ck)->sigs)).cap)) {
+      _if1 = false;
+    } else {
+      bool _lr2;
+      {
+        size_t os_l_nops_1 = os_fn_vec__len__check__SigOpDef((&((((((((os_p_ck)->sigs)).vals) + os_l_sslot_0))->ops))));
+        bool _lp3;
+        {
+          size_t os_l_oi_2 = ((size_t)(INT64_C(0)));
+          while (1) {
+            bool _if4;
+            if (os_l_oi_2 < os_l_nops_1) {
+              bool _lr5;
+              {
+                os_string__String os_l_ikey_3 = os_fn_check__make_impl_key__def(os_p_trait_canon, os_p_target_ty, (&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_0))->ops)).data) + os_l_oi_2))->op_name))));
+                bool _if6;
+                if (os_fn_hashmap__contains_q__string__String__check__FnSig((&(((os_p_ck)->impls))), (&(os_l_ikey_3)))) {
+                  size_t _rc7 = (os_l_oi_2 + ((size_t)(INT64_C(1))));
+                  os_drop_string__String(&os_l_ikey_3);
+                  os_l_oi_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _lr5 = _if6;
+                os_drop_string__String(&os_l_ikey_3);
+              }
+              _if4 = _lr5;
+            } else {
+              _if4 = true;
+            }
+            _lp3 = _if4;
+            break;
+          }
+        }
+        _lr2 = _lp3;
+      }
+      _if1 = _lr2;
+    }
+    _lr0 = _if1;
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _lr0 };
 }
 
 static os_res_void__E__check__CheckError os_fn_check__check_t2_handler_clauses_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_eff_canon, size_t os_p_sslot, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_hid, os_ast__Span os_p_sp) {
@@ -58859,136 +60467,177 @@ static os_res_void__E__check__CheckError os_fn_check__check_t2_handler_clauses_b
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
-  os_ast__SExpr const * _ms0 = os_p_me;
-  switch (_ms0->tag) {
-    case 5: {
-      os_vec__Vec__ast__SExpr const * os_l_mxs_0 = &_ms0->data.v_5.f0;
-      os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__extract_impl_method_list_bang__def(os_p_ck, os_l_mxs_0, os_l_sp_1, os_p_out_self, os_p_out_body);
-      if (_c1.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-      }
-      break;
+static os_res_void__E__check__CheckError os_fn_check__pass3_impl_body_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_trait_raw, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+  {
+    os_res_types__Ty__E__check__CheckError _c0 = os_fn_check__parse_type_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
     }
-    case 0: {
-      os_ast__Span os_l_sp_2 = _ms0->data.v_0.f1;
-      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_2, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c2.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
-      }
-      abort();
-      break;
-    }
-    case 1: {
-      os_ast__Span os_l_sp_3 = _ms0->data.v_1.f1;
-      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_3, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c3.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
-      }
-      abort();
-      break;
-    }
-    case 2: {
-      os_ast__Span os_l_sp_4 = _ms0->data.v_2.f1;
-      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_4, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c4.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-      }
-      abort();
-      break;
-    }
-    case 3: {
-      os_ast__Span os_l_sp_5 = _ms0->data.v_3.f1;
-      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_5, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c5.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
-      }
-      abort();
-      break;
-    }
-    case 4: {
-      os_ast__Span os_l_sp_6 = _ms0->data.v_4.f1;
-      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_6, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c6.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-      }
-      abort();
-      break;
-    }
-    default: abort();
-  }
-  return (os_res_void__E__check__CheckError){ .is_err = false };
-}
-
-static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out) {
-  os_ast__SExpr const * _ms0 = os_p_e;
-  switch (_ms0->tag) {
-    case 5: {
-      os_vec__Vec__ast__SExpr const * os_l_xs_0 = &_ms0->data.v_5.f0;
+    os_types__Ty os_l_self_ty_0 = _c0.ok;
+    if (os_fn_string__eq_str_q(os_p_trait_raw, "Drop")) {
       {
-        size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_l_xs_0);
-        {
-          size_t os_l_i_2 = ((size_t)(INT64_C(0)));
-          while (1) {
-            if (os_l_i_2 < os_l_n_1) {
-              os_fn_vec__push_bang__ast__SExpr__def(os_p_out, os_fn_ast__clone_sexpr__def((((os_l_xs_0)->data) + os_l_i_2)));
-              size_t _rc1 = (os_l_i_2 + ((size_t)(INT64_C(1))));
-              os_l_i_2 = _rc1;
-              continue;
-            }
-            break;
-          }
+        os_string__String os_l_tnm_1 = os_fn_types__ty_name__def((&(os_l_self_ty_0)));
+        os_string__String os_l_dcn_2 = os_fn_string__from_str__def("os_impl_Drop_");
+        os_string__String os_l_self_nm_3 = os_fn_string__from_str__def("self");
+        os_vec__Vec__ast__SExpr os_l_dbody_4 = os_fn_vec__new__ast__SExpr();
+        os_fn_types__push_mangled_bang__def((&(os_l_dcn_2)), (&(os_l_tnm_1)));
+        os_res_void__E__check__CheckError _c1 = os_fn_check__extract_impl_method_bang__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_3)), (&(os_l_dbody_4)));
+        if (_c1.is_err) {
+          os_drop_vec__Vec__ast__SExpr(&os_l_dbody_4);
+          os_drop_string__String(&os_l_self_nm_3);
+          os_drop_string__String(&os_l_dcn_2);
+          os_drop_string__String(&os_l_tnm_1);
+          os_drop_types__Ty(&os_l_self_ty_0);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
         }
+        {
+          os_vec__Vec__string__String os_l_pnms_5 = os_fn_vec__new__string__String();
+          os_vec__Vec__types__Ty os_l_ptys_6 = os_fn_vec__new__types__Ty();
+          os_fn_vec__push_bang__string__String__def((&(os_l_pnms_5)), os_l_self_nm_3);
+          os_fn_vec__push_bang__types__Ty__def((&(os_l_ptys_6)), os_fn_types__t_mut__def(os_l_self_ty_0));
+          os_res_void__E__check__CheckError _c2 = os_fn_check__check_fn_body_common_bang__def(os_p_ck, os_fn_string__clone__def((&(os_l_dcn_2))), os_l_dcn_2, (&(os_l_pnms_5)), (&(os_l_ptys_6)), os_fn_types__t_void(), os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_dbody_4)));
+          if (_c2.is_err) {
+            os_drop_vec__Vec__types__Ty(&os_l_ptys_6);
+            os_drop_vec__Vec__string__String(&os_l_pnms_5);
+            os_drop_vec__Vec__ast__SExpr(&os_l_dbody_4);
+            os_drop_string__String(&os_l_tnm_1);
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+          }
+          os_drop_vec__Vec__types__Ty(&os_l_ptys_6);
+          os_drop_vec__Vec__string__String(&os_l_pnms_5);
+        }
+        os_drop_vec__Vec__ast__SExpr(&os_l_dbody_4);
+        os_drop_string__String(&os_l_tnm_1);
       }
-      break;
-    }
-    case 0: {
-      os_ast__Span os_l_sp_3 = _ms0->data.v_0.f1;
-      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_3, "SyntaxError: expected list");
-      if (_c2.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+    } else {
+      {
+        {
+          os_string__String os_l_trait_canon_7 = os_fn_check__resolve_sym__def(((os_check__Checker const *)(os_p_ck)), os_p_trait_raw);
+          size_t os_l_n_8 = os_fn_vec__len__ast__SExpr(os_p_xs);
+          {
+            size_t os_l_mi_9 = ((size_t)(INT64_C(3)));
+            while (1) {
+              if (os_l_mi_9 < os_l_n_8) {
+                {
+                  os_vec__Vec__ast__SExpr os_l_mxs_10 = os_fn_vec__new__ast__SExpr();
+                  os_vec__Vec__ast__SExpr os_l_hxs_11 = os_fn_vec__new__ast__SExpr();
+                  os_vec__Vec__ast__SExpr os_l_basts_12 = os_fn_vec__new__ast__SExpr();
+                  os_res_void__E__check__CheckError _c3 = os_fn_check__extract_list_elems_bang__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + os_l_mi_9), (&(os_l_mxs_10)));
+                  if (_c3.is_err) {
+                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                    os_drop_string__String(&os_l_trait_canon_7);
+                    os_drop_types__Ty(&os_l_self_ty_0);
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+                  }
+                  os_res_void__E__check__CheckError _c4 = os_fn_check__extract_list_elems_bang__def(((os_check__Checker const *)(os_p_ck)), (((os_l_mxs_10).data) + ((size_t)(INT64_C(1)))), (&(os_l_hxs_11)));
+                  if (_c4.is_err) {
+                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                    os_drop_string__String(&os_l_trait_canon_7);
+                    os_drop_types__Ty(&os_l_self_ty_0);
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+                  }
+                  {
+                    os_res_string__String__E__check__CheckError _c5 = os_fn_check__expect_sym__def(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_11).data) + ((size_t)(INT64_C(0)))), "method name");
+                    if (_c5.is_err) {
+                      os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                      os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                      os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                      os_drop_string__String(&os_l_trait_canon_7);
+                      os_drop_types__Ty(&os_l_self_ty_0);
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+                    }
+                    os_string__String os_l_mnm_13 = _c5.ok;
+                    size_t os_l_nh_14 = os_fn_vec__len__ast__SExpr((&(os_l_hxs_11)));
+                    size_t os_l_nm_15 = os_fn_vec__len__ast__SExpr((&(os_l_mxs_10)));
+                    os_vec__Vec__string__String os_l_pnms_16 = os_fn_vec__new__string__String();
+                    {
+                      size_t os_l_pi_17 = ((size_t)(INT64_C(1)));
+                      while (1) {
+                        if (os_l_pi_17 < os_l_nh_14) {
+                          os_res_string__String__E__check__CheckError _c6 = os_fn_check__expect_sym__def(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_11).data) + os_l_pi_17), "param name");
+                          if (_c6.is_err) {
+                            os_drop_vec__Vec__string__String(&os_l_pnms_16);
+                            os_drop_string__String(&os_l_mnm_13);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                            os_drop_string__String(&os_l_trait_canon_7);
+                            os_drop_types__Ty(&os_l_self_ty_0);
+                            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+                          }
+                          os_fn_vec__push_bang__string__String__def((&(os_l_pnms_16)), _c6.ok);
+                          size_t _rc7 = (os_l_pi_17 + ((size_t)(INT64_C(1))));
+                          os_l_pi_17 = _rc7;
+                          continue;
+                        }
+                        break;
+                      }
+                    }
+                    {
+                      size_t os_l_bi_18 = ((size_t)(INT64_C(2)));
+                      while (1) {
+                        if (os_l_bi_18 < os_l_nm_15) {
+                          os_fn_vec__push_bang__ast__SExpr__def((&(os_l_basts_12)), os_fn_ast__clone_sexpr__def((((os_l_mxs_10).data) + os_l_bi_18)));
+                          size_t _rc8 = (os_l_bi_18 + ((size_t)(INT64_C(1))));
+                          os_l_bi_18 = _rc8;
+                          continue;
+                        }
+                        break;
+                      }
+                    }
+                    {
+                      os_string__String os_l_ikey_19 = os_fn_check__make_impl_key__def((&(os_l_trait_canon_7)), (&(os_l_self_ty_0)), (&(os_l_mnm_13)));
+                      {
+                        size_t os_l_islot_20 = os_fn_hashmap__find_slot__string__String__check__FnSig((&(((os_p_ck)->impls))), (&(os_l_ikey_19)));
+                        if (os_l_islot_20 < ((((os_p_ck)->impls)).cap)) {
+                          {
+                            os_string__String os_l_icn_21 = os_fn_string__clone__def((&((((((((os_p_ck)->impls)).vals) + os_l_islot_20))->cname))));
+                            os_vec__Vec__types__Ty os_l_ptys_22 = os_fn_check__clone_ty_vec__def((&((((((((os_p_ck)->impls)).vals) + os_l_islot_20))->params))));
+                            os_types__Ty os_l_rty_23 = os_fn_types__ty_clone__def((&((((((((os_p_ck)->impls)).vals) + os_l_islot_20))->ret))));
+                            os_res_void__E__check__CheckError _c9 = os_fn_check__check_fn_body_common_bang__def(os_p_ck, os_l_ikey_19, os_l_icn_21, (&(os_l_pnms_16)), (&(os_l_ptys_22)), os_l_rty_23, os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_basts_12)));
+                            if (_c9.is_err) {
+                              os_drop_vec__Vec__types__Ty(&os_l_ptys_22);
+                              os_drop_vec__Vec__string__String(&os_l_pnms_16);
+                              os_drop_string__String(&os_l_mnm_13);
+                              os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                              os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                              os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                              os_drop_string__String(&os_l_trait_canon_7);
+                              os_drop_types__Ty(&os_l_self_ty_0);
+                              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                            }
+                            os_drop_vec__Vec__types__Ty(&os_l_ptys_22);
+                          }
+                        } else {
+                          {
+                            os_drop_string__String(&os_l_ikey_19);
+                          }
+                        }
+                      }
+                    }
+                    os_drop_vec__Vec__string__String(&os_l_pnms_16);
+                    os_drop_string__String(&os_l_mnm_13);
+                  }
+                  os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                }
+                size_t _rc10 = (os_l_mi_9 + ((size_t)(INT64_C(1))));
+                os_l_mi_9 = _rc10;
+                continue;
+              }
+              break;
+            }
+          }
+          os_drop_string__String(&os_l_trait_canon_7);
+        }
+        os_drop_types__Ty(&os_l_self_ty_0);
       }
-      abort();
-      break;
     }
-    case 1: {
-      os_ast__Span os_l_sp_4 = _ms0->data.v_1.f1;
-      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_4, "SyntaxError: expected list");
-      if (_c3.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
-      }
-      abort();
-      break;
-    }
-    case 2: {
-      os_ast__Span os_l_sp_5 = _ms0->data.v_2.f1;
-      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_5, "SyntaxError: expected list");
-      if (_c4.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-      }
-      abort();
-      break;
-    }
-    case 3: {
-      os_ast__Span os_l_sp_6 = _ms0->data.v_3.f1;
-      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_6, "SyntaxError: expected list");
-      if (_c5.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
-      }
-      abort();
-      break;
-    }
-    case 4: {
-      os_ast__Span os_l_sp_7 = _ms0->data.v_4.f1;
-      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_7, "SyntaxError: expected list");
-      if (_c6.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-      }
-      abort();
-      break;
-    }
-    default: abort();
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -61175,7 +62824,7 @@ static os_res_void__E__check__CheckError os_fn_check__parse_forall_params_bang__
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_aeff, os_types__Ty os_p_aty, bool os_p_ut2) {
   {
     {
       size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
@@ -61183,7 +62832,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_body_bang__h3
         size_t os_l_i_1 = os_p_start;
         while (1) {
           if (os_l_i_1 < os_l_n_0) {
-            os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_item_bang__h3(os_p_ck, os_p_tparams, (((os_p_xs)->data) + os_l_i_1), (&(os_p_aeff)), (&(os_p_aty)), os_p_ut2);
+            os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_item_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, (((os_p_xs)->data) + os_l_i_1), (&(os_p_aeff)), (&(os_p_aty)), os_p_ut2);
             if (_c0.is_err) {
               os_drop_types__Ty(&os_p_aty);
               os_drop_string__String(&os_p_aeff);
@@ -61529,6 +63178,28 @@ static os_res_void__E__check__CheckError os_fn_check__mark_global_mut_bang__h3(o
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_res_bool__E__check__CheckError os_fn_check__is_marker_trait_q__h3(os_string__String const * os_p_s) {
+  bool _if0;
+  if (os_fn_string__eq_str_q(os_p_s, "Send")) {
+    _if0 = true;
+  } else {
+    bool _if1;
+    if (os_fn_string__eq_str_q(os_p_s, "Sync")) {
+      _if1 = true;
+    } else {
+      bool _if2;
+      if (os_fn_string__eq_str_q(os_p_s, "!Send")) {
+        _if2 = true;
+      } else {
+        _if2 = os_fn_string__eq_str_q(os_p_s, "!Sync");
+      }
+      _if1 = _if2;
+    }
+    _if0 = _if1;
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _if0 };
+}
+
 static os_string__String os_fn_check__resolve_sym__h3(os_check__Checker const * os_p_ck, os_string__String const * os_p_s) {
   os_string__String _lr0;
   {
@@ -61626,6 +63297,109 @@ static bool os_fn_hashmap__insert_bang__string__String__check__FnSig__h3(os_hash
     _lr2 = _if3;
   }
   return _lr2;
+}
+
+static void os_fn_vec__reserve_bang__check__WhereClause__h3(os_vec__Vec__check__WhereClause * os_p_v, size_t os_p_extra) {
+  {
+    size_t os_l_need_0 = (((os_p_v)->len) + os_p_extra);
+    if (os_l_need_0 > ((os_p_v)->cap)) {
+      {
+        size_t _if0;
+        if (((os_p_v)->cap) == ((size_t)(INT64_C(0)))) {
+          _if0 = ((size_t)(INT64_C(4)));
+        } else {
+          _if0 = (((os_p_v)->cap) * ((size_t)(INT64_C(2))));
+        }
+        size_t os_l_doubled_1 = _if0;
+        size_t _if1;
+        if (os_l_doubled_1 < os_l_need_0) {
+          _if1 = os_l_need_0;
+        } else {
+          _if1 = os_l_doubled_1;
+        }
+        size_t os_l_new_cap_2 = _if1;
+        size_t os_l_bytes_3 = (os_l_new_cap_2 * sizeof(os_check__WhereClause));
+        void * _if2;
+        if ((((os_p_v)->data)) == NULL) {
+          _if2 = os_h_alloc__Alloc_h3_alloc(os_l_bytes_3);
+        } else {
+          _if2 = os_h_alloc__Alloc_h3_realloc(((void *)(((os_p_v)->data))), os_l_bytes_3);
+        }
+        void * os_l_raw_4 = _if2;
+        ((os_p_v)->data) = ((os_check__WhereClause *)(os_l_raw_4));
+        ((os_p_v)->cap) = os_l_new_cap_2;
+      }
+    }
+  }
+}
+
+static bool os_fn_types__ty_is_send_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t) {
+  bool _lr0;
+  {
+    os_hashmap__HashMap__string__String__bool os_l_visited_0 = os_fn_hashmap__new__string__String__bool();
+    _lr0 = os_fn_types__ty_is_send_v_q__h3(os_p_reg, os_p_t, (&(os_l_visited_0)));
+    os_drop_hashmap__HashMap__string__String__bool(&os_l_visited_0);
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__ty_is_sync_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t) {
+  bool _lr0;
+  {
+    os_hashmap__HashMap__string__String__bool os_l_visited_0 = os_fn_hashmap__new__string__String__bool();
+    _lr0 = os_fn_types__ty_is_sync_v_q__h3(os_p_reg, os_p_t, (&(os_l_visited_0)));
+    os_drop_hashmap__HashMap__string__String__bool(&os_l_visited_0);
+  }
+  return _lr0;
+}
+
+static os_res_bool__E__check__CheckError os_fn_check__ty_satisfies_sig_q__h3(os_check__Checker const * os_p_ck, os_string__String const * os_p_trait_canon, os_types__Ty const * os_p_target_ty) {
+  bool _lr0;
+  {
+    size_t os_l_sslot_0 = os_fn_hashmap__find_slot__string__String__check__SigDef((&(((os_p_ck)->sigs))), os_p_trait_canon);
+    bool _if1;
+    if (os_l_sslot_0 >= ((((os_p_ck)->sigs)).cap)) {
+      _if1 = false;
+    } else {
+      bool _lr2;
+      {
+        size_t os_l_nops_1 = os_fn_vec__len__check__SigOpDef((&((((((((os_p_ck)->sigs)).vals) + os_l_sslot_0))->ops))));
+        bool _lp3;
+        {
+          size_t os_l_oi_2 = ((size_t)(INT64_C(0)));
+          while (1) {
+            bool _if4;
+            if (os_l_oi_2 < os_l_nops_1) {
+              bool _lr5;
+              {
+                os_string__String os_l_ikey_3 = os_fn_check__make_impl_key__h3(os_p_trait_canon, os_p_target_ty, (&(((((((((((((os_p_ck)->sigs)).vals) + os_l_sslot_0))->ops)).data) + os_l_oi_2))->op_name))));
+                bool _if6;
+                if (os_fn_hashmap__contains_q__string__String__check__FnSig((&(((os_p_ck)->impls))), (&(os_l_ikey_3)))) {
+                  size_t _rc7 = (os_l_oi_2 + ((size_t)(INT64_C(1))));
+                  os_drop_string__String(&os_l_ikey_3);
+                  os_l_oi_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _lr5 = _if6;
+                os_drop_string__String(&os_l_ikey_3);
+              }
+              _if4 = _lr5;
+            } else {
+              _if4 = true;
+            }
+            _lp3 = _if4;
+            break;
+          }
+        }
+        _lr2 = _lp3;
+      }
+      _if1 = _lr2;
+    }
+    _lr0 = _if1;
+  }
+  return (os_res_bool__E__check__CheckError){ .is_err = false, .ok = _lr0 };
 }
 
 static os_res_void__E__check__CheckError os_fn_check__check_t2_handler_clauses_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_eff_canon, size_t os_p_sslot, os_vec__Vec__ast__SExpr const * os_p_xs, size_t os_p_start, os_string__String os_p_hid, os_ast__Span os_p_sp) {
@@ -61836,136 +63610,177 @@ static os_res_void__E__check__CheckError os_fn_check__check_t2_handler_clauses_b
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
-  os_ast__SExpr const * _ms0 = os_p_me;
-  switch (_ms0->tag) {
-    case 5: {
-      os_vec__Vec__ast__SExpr const * os_l_mxs_0 = &_ms0->data.v_5.f0;
-      os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__extract_impl_method_list_bang__h3(os_p_ck, os_l_mxs_0, os_l_sp_1, os_p_out_self, os_p_out_body);
-      if (_c1.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-      }
-      break;
+static os_res_void__E__check__CheckError os_fn_check__pass3_impl_body_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_trait_raw, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+  {
+    os_res_types__Ty__E__check__CheckError _c0 = os_fn_check__parse_type_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
     }
-    case 0: {
-      os_ast__Span os_l_sp_2 = _ms0->data.v_0.f1;
-      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_2, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c2.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
-      }
-      abort();
-      break;
-    }
-    case 1: {
-      os_ast__Span os_l_sp_3 = _ms0->data.v_1.f1;
-      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_3, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c3.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
-      }
-      abort();
-      break;
-    }
-    case 2: {
-      os_ast__Span os_l_sp_4 = _ms0->data.v_2.f1;
-      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_4, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c4.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-      }
-      abort();
-      break;
-    }
-    case 3: {
-      os_ast__Span os_l_sp_5 = _ms0->data.v_3.f1;
-      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_5, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c5.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
-      }
-      abort();
-      break;
-    }
-    case 4: {
-      os_ast__Span os_l_sp_6 = _ms0->data.v_4.f1;
-      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_6, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
-      if (_c6.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-      }
-      abort();
-      break;
-    }
-    default: abort();
-  }
-  return (os_res_void__E__check__CheckError){ .is_err = false };
-}
-
-static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out) {
-  os_ast__SExpr const * _ms0 = os_p_e;
-  switch (_ms0->tag) {
-    case 5: {
-      os_vec__Vec__ast__SExpr const * os_l_xs_0 = &_ms0->data.v_5.f0;
+    os_types__Ty os_l_self_ty_0 = _c0.ok;
+    if (os_fn_string__eq_str_q(os_p_trait_raw, "Drop")) {
       {
-        size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_l_xs_0);
-        {
-          size_t os_l_i_2 = ((size_t)(INT64_C(0)));
-          while (1) {
-            if (os_l_i_2 < os_l_n_1) {
-              os_fn_vec__push_bang__ast__SExpr__h3(os_p_out, os_fn_ast__clone_sexpr__h3((((os_l_xs_0)->data) + os_l_i_2)));
-              size_t _rc1 = (os_l_i_2 + ((size_t)(INT64_C(1))));
-              os_l_i_2 = _rc1;
-              continue;
-            }
-            break;
-          }
+        os_string__String os_l_tnm_1 = os_fn_types__ty_name__h3((&(os_l_self_ty_0)));
+        os_string__String os_l_dcn_2 = os_fn_string__from_str__h3("os_impl_Drop_");
+        os_string__String os_l_self_nm_3 = os_fn_string__from_str__h3("self");
+        os_vec__Vec__ast__SExpr os_l_dbody_4 = os_fn_vec__new__ast__SExpr();
+        os_fn_types__push_mangled_bang__h3((&(os_l_dcn_2)), (&(os_l_tnm_1)));
+        os_res_void__E__check__CheckError _c1 = os_fn_check__extract_impl_method_bang__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_3)), (&(os_l_dbody_4)));
+        if (_c1.is_err) {
+          os_drop_vec__Vec__ast__SExpr(&os_l_dbody_4);
+          os_drop_string__String(&os_l_self_nm_3);
+          os_drop_string__String(&os_l_dcn_2);
+          os_drop_string__String(&os_l_tnm_1);
+          os_drop_types__Ty(&os_l_self_ty_0);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
         }
+        {
+          os_vec__Vec__string__String os_l_pnms_5 = os_fn_vec__new__string__String();
+          os_vec__Vec__types__Ty os_l_ptys_6 = os_fn_vec__new__types__Ty();
+          os_fn_vec__push_bang__string__String__h3((&(os_l_pnms_5)), os_l_self_nm_3);
+          os_fn_vec__push_bang__types__Ty__h3((&(os_l_ptys_6)), os_fn_types__t_mut__h3(os_l_self_ty_0));
+          os_res_void__E__check__CheckError _c2 = os_fn_check__check_fn_body_common_bang__h3(os_p_ck, os_fn_string__clone__h3((&(os_l_dcn_2))), os_l_dcn_2, (&(os_l_pnms_5)), (&(os_l_ptys_6)), os_fn_types__t_void(), os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_dbody_4)));
+          if (_c2.is_err) {
+            os_drop_vec__Vec__types__Ty(&os_l_ptys_6);
+            os_drop_vec__Vec__string__String(&os_l_pnms_5);
+            os_drop_vec__Vec__ast__SExpr(&os_l_dbody_4);
+            os_drop_string__String(&os_l_tnm_1);
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+          }
+          os_drop_vec__Vec__types__Ty(&os_l_ptys_6);
+          os_drop_vec__Vec__string__String(&os_l_pnms_5);
+        }
+        os_drop_vec__Vec__ast__SExpr(&os_l_dbody_4);
+        os_drop_string__String(&os_l_tnm_1);
       }
-      break;
-    }
-    case 0: {
-      os_ast__Span os_l_sp_3 = _ms0->data.v_0.f1;
-      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_3, "SyntaxError: expected list");
-      if (_c2.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+    } else {
+      {
+        {
+          os_string__String os_l_trait_canon_7 = os_fn_check__resolve_sym__h3(((os_check__Checker const *)(os_p_ck)), os_p_trait_raw);
+          size_t os_l_n_8 = os_fn_vec__len__ast__SExpr(os_p_xs);
+          {
+            size_t os_l_mi_9 = ((size_t)(INT64_C(3)));
+            while (1) {
+              if (os_l_mi_9 < os_l_n_8) {
+                {
+                  os_vec__Vec__ast__SExpr os_l_mxs_10 = os_fn_vec__new__ast__SExpr();
+                  os_vec__Vec__ast__SExpr os_l_hxs_11 = os_fn_vec__new__ast__SExpr();
+                  os_vec__Vec__ast__SExpr os_l_basts_12 = os_fn_vec__new__ast__SExpr();
+                  os_res_void__E__check__CheckError _c3 = os_fn_check__extract_list_elems_bang__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + os_l_mi_9), (&(os_l_mxs_10)));
+                  if (_c3.is_err) {
+                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                    os_drop_string__String(&os_l_trait_canon_7);
+                    os_drop_types__Ty(&os_l_self_ty_0);
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+                  }
+                  os_res_void__E__check__CheckError _c4 = os_fn_check__extract_list_elems_bang__h3(((os_check__Checker const *)(os_p_ck)), (((os_l_mxs_10).data) + ((size_t)(INT64_C(1)))), (&(os_l_hxs_11)));
+                  if (_c4.is_err) {
+                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                    os_drop_string__String(&os_l_trait_canon_7);
+                    os_drop_types__Ty(&os_l_self_ty_0);
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+                  }
+                  {
+                    os_res_string__String__E__check__CheckError _c5 = os_fn_check__expect_sym__h3(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_11).data) + ((size_t)(INT64_C(0)))), "method name");
+                    if (_c5.is_err) {
+                      os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                      os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                      os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                      os_drop_string__String(&os_l_trait_canon_7);
+                      os_drop_types__Ty(&os_l_self_ty_0);
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+                    }
+                    os_string__String os_l_mnm_13 = _c5.ok;
+                    size_t os_l_nh_14 = os_fn_vec__len__ast__SExpr((&(os_l_hxs_11)));
+                    size_t os_l_nm_15 = os_fn_vec__len__ast__SExpr((&(os_l_mxs_10)));
+                    os_vec__Vec__string__String os_l_pnms_16 = os_fn_vec__new__string__String();
+                    {
+                      size_t os_l_pi_17 = ((size_t)(INT64_C(1)));
+                      while (1) {
+                        if (os_l_pi_17 < os_l_nh_14) {
+                          os_res_string__String__E__check__CheckError _c6 = os_fn_check__expect_sym__h3(((os_check__Checker const *)(os_p_ck)), (((os_l_hxs_11).data) + os_l_pi_17), "param name");
+                          if (_c6.is_err) {
+                            os_drop_vec__Vec__string__String(&os_l_pnms_16);
+                            os_drop_string__String(&os_l_mnm_13);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                            os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                            os_drop_string__String(&os_l_trait_canon_7);
+                            os_drop_types__Ty(&os_l_self_ty_0);
+                            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+                          }
+                          os_fn_vec__push_bang__string__String__h3((&(os_l_pnms_16)), _c6.ok);
+                          size_t _rc7 = (os_l_pi_17 + ((size_t)(INT64_C(1))));
+                          os_l_pi_17 = _rc7;
+                          continue;
+                        }
+                        break;
+                      }
+                    }
+                    {
+                      size_t os_l_bi_18 = ((size_t)(INT64_C(2)));
+                      while (1) {
+                        if (os_l_bi_18 < os_l_nm_15) {
+                          os_fn_vec__push_bang__ast__SExpr__h3((&(os_l_basts_12)), os_fn_ast__clone_sexpr__h3((((os_l_mxs_10).data) + os_l_bi_18)));
+                          size_t _rc8 = (os_l_bi_18 + ((size_t)(INT64_C(1))));
+                          os_l_bi_18 = _rc8;
+                          continue;
+                        }
+                        break;
+                      }
+                    }
+                    {
+                      os_string__String os_l_ikey_19 = os_fn_check__make_impl_key__h3((&(os_l_trait_canon_7)), (&(os_l_self_ty_0)), (&(os_l_mnm_13)));
+                      {
+                        size_t os_l_islot_20 = os_fn_hashmap__find_slot__string__String__check__FnSig((&(((os_p_ck)->impls))), (&(os_l_ikey_19)));
+                        if (os_l_islot_20 < ((((os_p_ck)->impls)).cap)) {
+                          {
+                            os_string__String os_l_icn_21 = os_fn_string__clone__h3((&((((((((os_p_ck)->impls)).vals) + os_l_islot_20))->cname))));
+                            os_vec__Vec__types__Ty os_l_ptys_22 = os_fn_check__clone_ty_vec__h3((&((((((((os_p_ck)->impls)).vals) + os_l_islot_20))->params))));
+                            os_types__Ty os_l_rty_23 = os_fn_types__ty_clone__h3((&((((((((os_p_ck)->impls)).vals) + os_l_islot_20))->ret))));
+                            os_res_void__E__check__CheckError _c9 = os_fn_check__check_fn_body_common_bang__h3(os_p_ck, os_l_ikey_19, os_l_icn_21, (&(os_l_pnms_16)), (&(os_l_ptys_22)), os_l_rty_23, os_fn_string__new(), os_fn_types__t_void(), false, (&(os_l_basts_12)));
+                            if (_c9.is_err) {
+                              os_drop_vec__Vec__types__Ty(&os_l_ptys_22);
+                              os_drop_vec__Vec__string__String(&os_l_pnms_16);
+                              os_drop_string__String(&os_l_mnm_13);
+                              os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                              os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                              os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                              os_drop_string__String(&os_l_trait_canon_7);
+                              os_drop_types__Ty(&os_l_self_ty_0);
+                              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                            }
+                            os_drop_vec__Vec__types__Ty(&os_l_ptys_22);
+                          }
+                        } else {
+                          {
+                            os_drop_string__String(&os_l_ikey_19);
+                          }
+                        }
+                      }
+                    }
+                    os_drop_vec__Vec__string__String(&os_l_pnms_16);
+                    os_drop_string__String(&os_l_mnm_13);
+                  }
+                  os_drop_vec__Vec__ast__SExpr(&os_l_basts_12);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_hxs_11);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_mxs_10);
+                }
+                size_t _rc10 = (os_l_mi_9 + ((size_t)(INT64_C(1))));
+                os_l_mi_9 = _rc10;
+                continue;
+              }
+              break;
+            }
+          }
+          os_drop_string__String(&os_l_trait_canon_7);
+        }
+        os_drop_types__Ty(&os_l_self_ty_0);
       }
-      abort();
-      break;
     }
-    case 1: {
-      os_ast__Span os_l_sp_4 = _ms0->data.v_1.f1;
-      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_4, "SyntaxError: expected list");
-      if (_c3.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
-      }
-      abort();
-      break;
-    }
-    case 2: {
-      os_ast__Span os_l_sp_5 = _ms0->data.v_2.f1;
-      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_5, "SyntaxError: expected list");
-      if (_c4.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
-      }
-      abort();
-      break;
-    }
-    case 3: {
-      os_ast__Span os_l_sp_6 = _ms0->data.v_3.f1;
-      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_6, "SyntaxError: expected list");
-      if (_c5.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
-      }
-      abort();
-      break;
-    }
-    case 4: {
-      os_ast__Span os_l_sp_7 = _ms0->data.v_4.f1;
-      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_7, "SyntaxError: expected list");
-      if (_c6.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
-      }
-      abort();
-      break;
-    }
-    default: abort();
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -63939,13 +65754,13 @@ static os_res_void__E__check__CheckError os_fn_check__parse_forall_param_vec_ban
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   os_ast__SExpr const * _ms0 = os_p_form;
   switch (_ms0->tag) {
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_xs_0 = &_ms0->data.v_5.f0;
       os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_list_bang__h2(os_p_ck, os_p_tparams, os_l_xs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_list_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_l_xs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -64669,8 +66484,283 @@ static size_t os_fn_hashmap__find_insert_slot__string__String__check__FnSig__h2(
   return _lr0;
 }
 
+static bool os_fn_types__ty_is_send_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _mr0;
+  os_types__Ty const * _ms1 = os_p_t;
+  switch (_ms1->tag) {
+    case 0: {
+      _mr0 = true;
+      break;
+    }
+    case 1: {
+      _mr0 = true;
+      break;
+    }
+    case 2: {
+      _mr0 = true;
+      break;
+    }
+    case 3: {
+      _mr0 = false;
+      break;
+    }
+    case 4: {
+      _mr0 = false;
+      break;
+    }
+    case 8: {
+      _mr0 = false;
+      break;
+    }
+    case 9: {
+      _mr0 = false;
+      break;
+    }
+    case 5: {
+      _mr0 = false;
+      break;
+    }
+    case 6: {
+      _mr0 = false;
+      break;
+    }
+    case 7: {
+      os_types__Ty * const * os_l_inner_0 = &_ms1->data.v_7.f0;
+      _mr0 = os_fn_types__ty_is_send_v_q__h2(os_p_reg, (*(os_l_inner_0)), os_p_visited);
+      break;
+    }
+    case 10: {
+      os_types__Ty * const * os_l_inner_1 = &_ms1->data.v_10.f0;
+      _mr0 = os_fn_types__ty_is_send_v_q__h2(os_p_reg, (*(os_l_inner_1)), os_p_visited);
+      break;
+    }
+    case 11: {
+      _mr0 = true;
+      break;
+    }
+    case 12: {
+      os_types__Ty * const * os_l_inner_2 = &_ms1->data.v_12.f0;
+      _mr0 = os_fn_types__ty_is_send_v_q__h2(os_p_reg, (*(os_l_inner_2)), os_p_visited);
+      break;
+    }
+    case 13: {
+      os_string__String const * os_l_nm_3 = &_ms1->data.v_13.f0;
+      bool _lr2;
+      {
+        size_t os_l_slot_4 = os_fn_hashmap__find_slot__string__String__types__StructDef((&(((os_p_reg)->structs))), os_l_nm_3);
+        bool _if3;
+        if (os_l_slot_4 < ((((os_p_reg)->structs)).cap)) {
+          _if3 = os_fn_types__struct_is_send_v_q__h2(os_p_reg, (((((os_p_reg)->structs)).vals) + os_l_slot_4), os_p_visited);
+        } else {
+          _if3 = false;
+        }
+        _lr2 = _if3;
+      }
+      _mr0 = _lr2;
+      break;
+    }
+    case 14: {
+      os_string__String const * os_l_nm_5 = &_ms1->data.v_14.f0;
+      bool _lr4;
+      {
+        size_t os_l_slot_6 = os_fn_hashmap__find_slot__string__String__types__EnumDef((&(((os_p_reg)->enums))), os_l_nm_5);
+        bool _if5;
+        if (os_l_slot_6 < ((((os_p_reg)->enums)).cap)) {
+          _if5 = os_fn_types__enum_is_send_v_q__h2(os_p_reg, (((((os_p_reg)->enums)).vals) + os_l_slot_6), os_p_visited);
+        } else {
+          _if5 = false;
+        }
+        _lr4 = _if5;
+      }
+      _mr0 = _lr4;
+      break;
+    }
+    case 15: {
+      _mr0 = true;
+      break;
+    }
+    default: abort();
+  }
+  return _mr0;
+}
+
+static bool os_fn_types__ty_is_sync_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _mr0;
+  os_types__Ty const * _ms1 = os_p_t;
+  switch (_ms1->tag) {
+    case 0: {
+      _mr0 = true;
+      break;
+    }
+    case 1: {
+      _mr0 = true;
+      break;
+    }
+    case 2: {
+      _mr0 = true;
+      break;
+    }
+    case 3: {
+      _mr0 = false;
+      break;
+    }
+    case 4: {
+      _mr0 = false;
+      break;
+    }
+    case 8: {
+      _mr0 = false;
+      break;
+    }
+    case 9: {
+      _mr0 = false;
+      break;
+    }
+    case 5: {
+      _mr0 = false;
+      break;
+    }
+    case 6: {
+      _mr0 = false;
+      break;
+    }
+    case 7: {
+      os_types__Ty * const * os_l_inner_0 = &_ms1->data.v_7.f0;
+      _mr0 = os_fn_types__ty_is_sync_v_q__h2(os_p_reg, (*(os_l_inner_0)), os_p_visited);
+      break;
+    }
+    case 10: {
+      os_types__Ty * const * os_l_inner_1 = &_ms1->data.v_10.f0;
+      _mr0 = os_fn_types__ty_is_sync_v_q__h2(os_p_reg, (*(os_l_inner_1)), os_p_visited);
+      break;
+    }
+    case 11: {
+      _mr0 = true;
+      break;
+    }
+    case 12: {
+      _mr0 = true;
+      break;
+    }
+    case 13: {
+      os_string__String const * os_l_nm_2 = &_ms1->data.v_13.f0;
+      bool _lr2;
+      {
+        size_t os_l_slot_3 = os_fn_hashmap__find_slot__string__String__types__StructDef((&(((os_p_reg)->structs))), os_l_nm_2);
+        bool _if3;
+        if (os_l_slot_3 < ((((os_p_reg)->structs)).cap)) {
+          _if3 = os_fn_types__struct_is_sync_v_q__h2(os_p_reg, (((((os_p_reg)->structs)).vals) + os_l_slot_3), os_p_visited);
+        } else {
+          _if3 = false;
+        }
+        _lr2 = _if3;
+      }
+      _mr0 = _lr2;
+      break;
+    }
+    case 14: {
+      os_string__String const * os_l_nm_4 = &_ms1->data.v_14.f0;
+      bool _lr4;
+      {
+        size_t os_l_slot_5 = os_fn_hashmap__find_slot__string__String__types__EnumDef((&(((os_p_reg)->enums))), os_l_nm_4);
+        bool _if5;
+        if (os_l_slot_5 < ((((os_p_reg)->enums)).cap)) {
+          _if5 = os_fn_types__enum_is_sync_v_q__h2(os_p_reg, (((((os_p_reg)->enums)).vals) + os_l_slot_5), os_p_visited);
+        } else {
+          _if5 = false;
+        }
+        _lr4 = _if5;
+      }
+      _mr0 = _lr4;
+      break;
+    }
+    case 15: {
+      _mr0 = true;
+      break;
+    }
+    default: abort();
+  }
+  return _mr0;
+}
+
+static bool os_fn_hashmap__contains_q__string__String__check__FnSig(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key) {
+  return (os_fn_hashmap__find_slot__string__String__check__FnSig(os_p_m, os_p_key) < ((os_p_m)->cap));
+}
+
 static os_vec__Vec__ir__HandlerOpIR os_fn_vec__new__ir__HandlerOpIR(void) {
   return ((os_vec__Vec__ir__HandlerOpIR){ ((os_ir__HandlerOpIR *)NULL), ((size_t)(INT64_C(0))), ((size_t)(INT64_C(0))) });
+}
+
+static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out) {
+  os_ast__SExpr const * _ms0 = os_p_e;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_xs_0 = &_ms0->data.v_5.f0;
+      {
+        size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_l_xs_0);
+        {
+          size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+          while (1) {
+            if (os_l_i_2 < os_l_n_1) {
+              os_fn_vec__push_bang__ast__SExpr__h2(os_p_out, os_fn_ast__clone_sexpr__h2((((os_l_xs_0)->data) + os_l_i_2)));
+              size_t _rc1 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+              os_l_i_2 = _rc1;
+              continue;
+            }
+            break;
+          }
+        }
+      }
+      break;
+    }
+    case 0: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_3, "SyntaxError: expected list");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      abort();
+      break;
+    }
+    case 1: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_4, "SyntaxError: expected list");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      }
+      abort();
+      break;
+    }
+    case 2: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_5, "SyntaxError: expected list");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_6 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_6, "SyntaxError: expected list");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_7 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_7, "SyntaxError: expected list");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
 static bool os_fn_check__str_eq_q__h2(os_string__String const * os_p_a, os_string__String const * os_p_b) {
@@ -64705,47 +66795,129 @@ static void os_fn_vec__push_bang__ir__HandlerT2Def__h2(os_vec__Vec__ir__HandlerT
   }
 }
 
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
-  if (os_fn_vec__len__ast__SExpr(os_p_mxs) < ((size_t)(INT64_C(3)))) {
-    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(os_p_ck, os_p_sp, "SyntaxError: $impl! method must be ($def! (name params...) body...)");
-    if (_c0.is_err) {
-      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
+  os_ast__SExpr const * _ms0 = os_p_me;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_mxs_0 = &_ms0->data.v_5.f0;
+      os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
+      os_res_void__E__check__CheckError _c1 = os_fn_check__extract_impl_method_list_bang__h2(os_p_ck, os_l_mxs_0, os_l_sp_1, os_p_out_self, os_p_out_body);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+      }
+      break;
     }
-    abort();
-  }
-  {
-    os_vec__Vec__ast__SExpr os_l_hsyms_0 = os_fn_vec__new__ast__SExpr();
-    os_res_void__E__check__CheckError _c1 = os_fn_check__extract_list_elems_bang__h2(os_p_ck, (((os_p_mxs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_hsyms_0)));
-    if (_c1.is_err) {
-      os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
-      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-    }
-    if (os_fn_vec__len__ast__SExpr((&(os_l_hsyms_0))) >= ((size_t)(INT64_C(2)))) {
-      os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__h2(os_p_ck, (((os_l_hsyms_0).data) + ((size_t)(INT64_C(1)))), "self param");
+    case 0: {
+      os_ast__Span os_l_sp_2 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_2, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
       if (_c2.is_err) {
-        os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
       }
-      os_fn_check__set_str_field_bang__h2(os_p_out_self, _c2.ok);
+      abort();
+      break;
     }
-    {
-      size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_p_mxs);
-      {
-        size_t os_l_i_2 = ((size_t)(INT64_C(2)));
-        while (1) {
-          if (os_l_i_2 < os_l_n_1) {
-            os_fn_vec__push_bang__ast__SExpr__h2(os_p_out_body, os_fn_ast__clone_sexpr__h2((((os_p_mxs)->data) + os_l_i_2)));
-            size_t _rc3 = (os_l_i_2 + ((size_t)(INT64_C(1))));
-            os_l_i_2 = _rc3;
-            continue;
-          }
-          break;
-        }
+    case 1: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_3, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
       }
+      abort();
+      break;
     }
-    os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+    case 2: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_4, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_5, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_6 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_6, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static size_t os_fn_hashmap__find_slot__string__String__check__FnSig(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key) {
+  size_t _lr0;
+  {
+    size_t os_l_c_0 = ((os_p_m)->cap);
+    size_t _if1;
+    if (os_l_c_0 == ((size_t)(INT64_C(0)))) {
+      _if1 = os_l_c_0;
+    } else {
+      size_t _lr2;
+      {
+        size_t os_l_mask_1 = (os_l_c_0 - ((size_t)(INT64_C(1))));
+        size_t os_l_start_2 = (((size_t)(os_impl_cmp__Hash_c58_c58string__String_c58_c58hash(os_p_key))) & os_l_mask_1);
+        size_t _lp3;
+        {
+          size_t os_l_idx_3 = os_l_start_2;
+          size_t os_l_steps_4 = ((size_t)(INT64_C(0)));
+          while (1) {
+            size_t _if4;
+            if (os_l_steps_4 >= os_l_c_0) {
+              _if4 = os_l_c_0;
+            } else {
+              size_t _lr5;
+              {
+                uint8_t os_l_st_5 = (*((((os_p_m)->states) + os_l_idx_3)));
+                size_t _if6;
+                if (os_l_st_5 == ((uint8_t)(INT64_C(0)))) {
+                  _if6 = os_l_c_0;
+                } else {
+                  bool _if8;
+                  if (os_l_st_5 == ((uint8_t)(INT64_C(1)))) {
+                    _if8 = os_impl_cmp__Eq_c58_c58string__String_c58_c58eq((((os_p_m)->keys) + os_l_idx_3), os_p_key);
+                  } else {
+                    _if8 = false;
+                  }
+                  size_t _if7;
+                  if (_if8) {
+                    _if7 = os_l_idx_3;
+                  } else {
+                    size_t _rc9 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                    size_t _rc10 = (os_l_steps_4 + ((size_t)(INT64_C(1))));
+                    os_l_idx_3 = _rc9;
+                    os_l_steps_4 = _rc10;
+                    continue;
+                  }
+                  _if6 = _if7;
+                }
+                _lr5 = _if6;
+              }
+              _if4 = _lr5;
+            }
+            _lp3 = _if4;
+            break;
+          }
+        }
+        _lr2 = _lp3;
+      }
+      _if1 = _lr2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
 }
 
 static os_res_void__E__check__CheckError os_fn_check__check_fn_def_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_lxs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
@@ -65981,22 +68153,24 @@ static os_res_string__String__E__check__CheckError os_fn_check__ensure_gen_fn_in
         {
           size_t os_l_tmid_2 = (((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->mod_id);
           os_vec__Vec__string__String os_l_tparams_3 = os_fn_check__clone_str_vec__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->tparams))));
-          os_vec__Vec__ast__SExpr os_l_pasts_4 = os_fn_ast__clone_sexpr_vec__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_asts))));
-          os_ast__SExpr os_l_rast_5 = os_fn_ast__clone_sexpr__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->ret_ast))));
-          os_vec__Vec__string__String os_l_pnms_6 = os_fn_check__clone_str_vec__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_nms))));
-          os_vec__Vec__ast__SExpr os_l_basts_7 = os_fn_ast__clone_sexpr_vec__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->body_ast))));
-          os_string__String os_l_aeff_8 = os_fn_string__clone__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_eff))));
-          os_types__Ty os_l_aty_9 = os_fn_types__ty_clone__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_ty))));
-          bool os_l_ut2_10 = (((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->uses_t2);
+          os_vec__Vec__check__WhereClause os_l_bounds_4 = os_fn_check__clone_where_vec__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->bounds))));
+          os_vec__Vec__ast__SExpr os_l_pasts_5 = os_fn_ast__clone_sexpr_vec__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_asts))));
+          os_ast__SExpr os_l_rast_6 = os_fn_ast__clone_sexpr__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->ret_ast))));
+          os_vec__Vec__string__String os_l_pnms_7 = os_fn_check__clone_str_vec__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_nms))));
+          os_vec__Vec__ast__SExpr os_l_basts_8 = os_fn_ast__clone_sexpr_vec__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->body_ast))));
+          os_string__String os_l_aeff_9 = os_fn_string__clone__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_eff))));
+          os_types__Ty os_l_aty_10 = os_fn_types__ty_clone__h2((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_ty))));
+          bool os_l_ut2_11 = (((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->uses_t2);
           if (os_fn_vec__len__string__String((&(os_l_tparams_3))) != os_fn_vec__len__types__Ty(os_p_targs)) {
             os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str2_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "TypeError: wrong number of type arguments for generic function '", os_fn_string__as_cstr(os_p_canon), "'");
             if (_c5.is_err) {
-              os_drop_types__Ty(&os_l_aty_9);
-              os_drop_string__String(&os_l_aeff_8);
-              os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-              os_drop_vec__Vec__string__String(&os_l_pnms_6);
-              os_drop_ast__SExpr(&os_l_rast_5);
-              os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+              os_drop_types__Ty(&os_l_aty_10);
+              os_drop_string__String(&os_l_aeff_9);
+              os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+              os_drop_vec__Vec__string__String(&os_l_pnms_7);
+              os_drop_ast__SExpr(&os_l_rast_6);
+              os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+              os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
               os_drop_vec__Vec__string__String(&os_l_tparams_3);
               os_drop_string__String(&os_l_inst_nm_0);
               return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c5.err };
@@ -66005,15 +68179,15 @@ static os_res_string__String__E__check__CheckError os_fn_check__ensure_gen_fn_in
           }
           os_string__String _lr6;
           {
-            os_hashmap__HashMap__string__String__types__Ty os_l_nenv_11 = os_fn_hashmap__new__string__String__types__Ty();
-            size_t os_l_nt_12 = os_fn_vec__len__string__String((&(os_l_tparams_3)));
+            os_hashmap__HashMap__string__String__types__Ty os_l_nenv_12 = os_fn_hashmap__new__string__String__types__Ty();
+            size_t os_l_nt_13 = os_fn_vec__len__string__String((&(os_l_tparams_3)));
             {
-              size_t os_l_i_13 = ((size_t)(INT64_C(0)));
+              size_t os_l_i_14 = ((size_t)(INT64_C(0)));
               while (1) {
-                if (os_l_i_13 < os_l_nt_12) {
-                  (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__h2((&(os_l_nenv_11)), os_fn_string__clone__h2((((os_l_tparams_3).data) + os_l_i_13)), os_fn_types__ty_clone__h2((((os_p_targs)->data) + os_l_i_13))));
-                  size_t _rc7 = (os_l_i_13 + ((size_t)(INT64_C(1))));
-                  os_l_i_13 = _rc7;
+                if (os_l_i_14 < os_l_nt_13) {
+                  (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__h2((&(os_l_nenv_12)), os_fn_string__clone__h2((((os_l_tparams_3).data) + os_l_i_14)), os_fn_types__ty_clone__h2((((os_p_targs)->data) + os_l_i_14))));
+                  size_t _rc7 = (os_l_i_14 + ((size_t)(INT64_C(1))));
+                  os_l_i_14 = _rc7;
                   continue;
                 }
                 break;
@@ -66021,113 +68195,147 @@ static os_res_string__String__E__check__CheckError os_fn_check__ensure_gen_fn_in
             }
             os_string__String _lr8;
             {
-              size_t os_l_prev_mod_14 = ((os_p_ck)->cur_mod);
-              os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c9 = os_fn_check__swap_type_env_bang__h2(os_p_ck, os_l_nenv_11);
+              size_t os_l_prev_mod_15 = ((os_p_ck)->cur_mod);
+              os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c9 = os_fn_check__swap_type_env_bang__h2(os_p_ck, os_l_nenv_12);
               if (_c9.is_err) {
-                os_drop_types__Ty(&os_l_aty_9);
-                os_drop_string__String(&os_l_aeff_8);
-                os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                os_drop_ast__SExpr(&os_l_rast_5);
-                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                 os_drop_vec__Vec__string__String(&os_l_tparams_3);
                 os_drop_string__String(&os_l_inst_nm_0);
                 return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c9.err };
               }
-              os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_15 = _c9.ok;
+              os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_16 = _c9.ok;
               ((os_p_ck)->cur_mod) = os_l_tmid_2;
               os_res_void__E__check__CheckError _c10 = os_fn_check__bind_mod_gen_types_in_env_bang__h2(os_p_ck, os_l_tmid_2, os_p_targs, os_p_sp);
               if (_c10.is_err) {
-                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_15);
-                os_drop_types__Ty(&os_l_aty_9);
-                os_drop_string__String(&os_l_aeff_8);
-                os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                os_drop_ast__SExpr(&os_l_rast_5);
-                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                 os_drop_vec__Vec__string__String(&os_l_tparams_3);
                 os_drop_string__String(&os_l_inst_nm_0);
                 return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c10.err };
               }
+              os_res_void__E__check__CheckError _c11 = os_fn_check__apply_gen_marker_impls_bang__h2(os_p_ck);
+              if (_c11.is_err) {
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
+                os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                os_drop_string__String(&os_l_inst_nm_0);
+                return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c11.err };
+              }
+              os_res_void__E__check__CheckError _c12 = os_fn_check__enforce_where_bounds_bang__h2(os_p_ck, (&(os_l_bounds_4)), os_p_sp);
+              if (_c12.is_err) {
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
+                os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                os_drop_string__String(&os_l_inst_nm_0);
+                return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c12.err };
+              }
               {
-                os_vec__Vec__types__Ty os_l_ptys_16 = os_fn_vec__new__types__Ty();
-                size_t os_l_np_17 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_4)));
+                os_vec__Vec__types__Ty os_l_ptys_17 = os_fn_vec__new__types__Ty();
+                size_t os_l_np_18 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_5)));
                 {
-                  size_t os_l_i_18 = ((size_t)(INT64_C(0)));
+                  size_t os_l_i_19 = ((size_t)(INT64_C(0)));
                   while (1) {
-                    if (os_l_i_18 < os_l_np_17) {
-                      os_res_types__Ty__E__check__CheckError _c11 = os_fn_check__parse_type_bang__h2(os_p_ck, (((os_l_pasts_4).data) + os_l_i_18));
-                      if (_c11.is_err) {
-                        os_drop_vec__Vec__types__Ty(&os_l_ptys_16);
-                        os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_15);
-                        os_drop_types__Ty(&os_l_aty_9);
-                        os_drop_string__String(&os_l_aeff_8);
-                        os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                        os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                        os_drop_ast__SExpr(&os_l_rast_5);
-                        os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                    if (os_l_i_19 < os_l_np_18) {
+                      os_res_types__Ty__E__check__CheckError _c13 = os_fn_check__parse_type_bang__h2(os_p_ck, (((os_l_pasts_5).data) + os_l_i_19));
+                      if (_c13.is_err) {
+                        os_drop_vec__Vec__types__Ty(&os_l_ptys_17);
+                        os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                        os_drop_types__Ty(&os_l_aty_10);
+                        os_drop_string__String(&os_l_aeff_9);
+                        os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                        os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                        os_drop_ast__SExpr(&os_l_rast_6);
+                        os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                        os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                         os_drop_vec__Vec__string__String(&os_l_tparams_3);
                         os_drop_string__String(&os_l_inst_nm_0);
-                        return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c11.err };
+                        return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c13.err };
                       }
-                      os_fn_vec__push_bang__types__Ty__h2((&(os_l_ptys_16)), _c11.ok);
-                      size_t _rc12 = (os_l_i_18 + ((size_t)(INT64_C(1))));
-                      os_l_i_18 = _rc12;
+                      os_fn_vec__push_bang__types__Ty__h2((&(os_l_ptys_17)), _c13.ok);
+                      size_t _rc14 = (os_l_i_19 + ((size_t)(INT64_C(1))));
+                      os_l_i_19 = _rc14;
                       continue;
                     }
                     break;
                   }
                 }
                 {
-                  os_res_types__Ty__E__check__CheckError _c13 = os_fn_check__parse_type_bang__h2(os_p_ck, (&(os_l_rast_5)));
-                  if (_c13.is_err) {
-                    os_drop_vec__Vec__types__Ty(&os_l_ptys_16);
-                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_15);
-                    os_drop_types__Ty(&os_l_aty_9);
-                    os_drop_string__String(&os_l_aeff_8);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                    os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                    os_drop_ast__SExpr(&os_l_rast_5);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                  os_res_types__Ty__E__check__CheckError _c15 = os_fn_check__parse_type_bang__h2(os_p_ck, (&(os_l_rast_6)));
+                  if (_c15.is_err) {
+                    os_drop_vec__Vec__types__Ty(&os_l_ptys_17);
+                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                    os_drop_types__Ty(&os_l_aty_10);
+                    os_drop_string__String(&os_l_aeff_9);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                    os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                    os_drop_ast__SExpr(&os_l_rast_6);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                    os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                     os_drop_vec__Vec__string__String(&os_l_tparams_3);
                     os_drop_string__String(&os_l_inst_nm_0);
-                    return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                    return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c15.err };
                   }
-                  os_types__Ty os_l_rty_19 = _c13.ok;
-                  os_string__String os_l_fcn_20 = os_fn_check__make_fn_cname__h2((&(os_l_inst_nm_0)));
-                  if (os_fn_string__len((&(os_l_aeff_8))) > ((size_t)(INT64_C(0)))) {
+                  os_types__Ty os_l_rty_20 = _c15.ok;
+                  os_string__String os_l_fcn_21 = os_fn_check__make_fn_cname__h2((&(os_l_inst_nm_0)));
+                  if (os_fn_string__len((&(os_l_aeff_9))) > ((size_t)(INT64_C(0)))) {
                     {
-                      os_string__String os_l__rcn_21 = os_fn_types__register_result_bang__h2((&(((os_p_ck)->reg))), (&(os_l_rty_19)), (&(os_l_aty_9)));
-                      (void)os_l__rcn_21;
-                      os_drop_string__String(&os_l__rcn_21);
+                      os_string__String os_l__rcn_22 = os_fn_types__register_result_bang__h2((&(((os_p_ck)->reg))), (&(os_l_rty_20)), (&(os_l_aty_10)));
+                      (void)os_l__rcn_22;
+                      os_drop_string__String(&os_l__rcn_22);
                     }
                   }
-                  (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__h2((&(((os_p_ck)->fns))), os_fn_string__clone__h2((&(os_l_inst_nm_0))), ((os_check__FnSig){ os_fn_string__clone__h2((&(os_l_inst_nm_0))), os_fn_string__clone__h2((&(os_l_fcn_20))), os_fn_check__clone_ty_vec__h2((&(os_l_ptys_16))), os_fn_types__ty_clone__h2((&(os_l_rty_19))), false, os_fn_string__clone__h2((&(os_l_aeff_8))), os_fn_types__ty_clone__h2((&(os_l_aty_9))), os_l_ut2_10 })));
-                  os_fn_vec__push_bang__check__PendingGenFn__h2((&(((os_p_ck)->pending_fns))), ((os_check__PendingGenFn){ os_l_tmid_2, os_fn_string__clone__h2((&(os_l_inst_nm_0))), os_l_fcn_20, os_l_tparams_3, os_fn_check__clone_ty_vec__h2(os_p_targs), os_l_pnms_6, os_l_ptys_16, os_l_rty_19, os_l_aeff_8, os_l_aty_9, os_l_ut2_10, os_l_basts_7 }));
+                  (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__h2((&(((os_p_ck)->fns))), os_fn_string__clone__h2((&(os_l_inst_nm_0))), ((os_check__FnSig){ os_fn_string__clone__h2((&(os_l_inst_nm_0))), os_fn_string__clone__h2((&(os_l_fcn_21))), os_fn_check__clone_ty_vec__h2((&(os_l_ptys_17))), os_fn_types__ty_clone__h2((&(os_l_rty_20))), false, os_fn_string__clone__h2((&(os_l_aeff_9))), os_fn_types__ty_clone__h2((&(os_l_aty_10))), os_l_ut2_11 })));
+                  os_fn_vec__push_bang__check__PendingGenFn__h2((&(((os_p_ck)->pending_fns))), ((os_check__PendingGenFn){ os_l_tmid_2, os_fn_string__clone__h2((&(os_l_inst_nm_0))), os_l_fcn_21, os_l_tparams_3, os_fn_check__clone_ty_vec__h2(os_p_targs), os_l_pnms_7, os_l_ptys_17, os_l_rty_20, os_l_aeff_9, os_l_aty_10, os_l_ut2_11, os_l_basts_8 }));
                 }
               }
-              ((os_p_ck)->cur_mod) = os_l_prev_mod_14;
-              os_string__String _lr14;
+              ((os_p_ck)->cur_mod) = os_l_prev_mod_15;
+              os_string__String _lr16;
               {
-                os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c15 = os_fn_check__swap_type_env_bang__h2(os_p_ck, os_l_prev_env_15);
-                if (_c15.is_err) {
-                  os_drop_ast__SExpr(&os_l_rast_5);
-                  os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c17 = os_fn_check__swap_type_env_bang__h2(os_p_ck, os_l_prev_env_16);
+                if (_c17.is_err) {
+                  os_drop_ast__SExpr(&os_l_rast_6);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                  os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                   os_drop_string__String(&os_l_inst_nm_0);
-                  return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c15.err };
+                  return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c17.err };
                 }
-                os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_22 = _c15.ok;
-                (void)os_l__drop_env_22;
-                _lr14 = os_l_inst_nm_0;
-                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_22);
+                os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_23 = _c17.ok;
+                (void)os_l__drop_env_23;
+                _lr16 = os_l_inst_nm_0;
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_23);
               }
-              _lr8 = _lr14;
+              _lr8 = _lr16;
             }
             _lr6 = _lr8;
           }
           _lr4 = _lr6;
-          os_drop_ast__SExpr(&os_l_rast_5);
-          os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+          os_drop_ast__SExpr(&os_l_rast_6);
+          os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+          os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
         }
         _lr2 = _lr4;
       }
@@ -68595,13 +70803,13 @@ static os_res_void__E__check__CheckError os_fn_check__parse_forall_param_vec_ban
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   os_ast__SExpr const * _ms0 = os_p_form;
   switch (_ms0->tag) {
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_xs_0 = &_ms0->data.v_5.f0;
       os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_list_bang__def(os_p_ck, os_p_tparams, os_l_xs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_list_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_l_xs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -69325,6 +71533,277 @@ static size_t os_fn_hashmap__find_insert_slot__string__String__check__FnSig__def
   return _lr0;
 }
 
+static bool os_fn_types__ty_is_send_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _mr0;
+  os_types__Ty const * _ms1 = os_p_t;
+  switch (_ms1->tag) {
+    case 0: {
+      _mr0 = true;
+      break;
+    }
+    case 1: {
+      _mr0 = true;
+      break;
+    }
+    case 2: {
+      _mr0 = true;
+      break;
+    }
+    case 3: {
+      _mr0 = false;
+      break;
+    }
+    case 4: {
+      _mr0 = false;
+      break;
+    }
+    case 8: {
+      _mr0 = false;
+      break;
+    }
+    case 9: {
+      _mr0 = false;
+      break;
+    }
+    case 5: {
+      _mr0 = false;
+      break;
+    }
+    case 6: {
+      _mr0 = false;
+      break;
+    }
+    case 7: {
+      os_types__Ty * const * os_l_inner_0 = &_ms1->data.v_7.f0;
+      _mr0 = os_fn_types__ty_is_send_v_q__def(os_p_reg, (*(os_l_inner_0)), os_p_visited);
+      break;
+    }
+    case 10: {
+      os_types__Ty * const * os_l_inner_1 = &_ms1->data.v_10.f0;
+      _mr0 = os_fn_types__ty_is_send_v_q__def(os_p_reg, (*(os_l_inner_1)), os_p_visited);
+      break;
+    }
+    case 11: {
+      _mr0 = true;
+      break;
+    }
+    case 12: {
+      os_types__Ty * const * os_l_inner_2 = &_ms1->data.v_12.f0;
+      _mr0 = os_fn_types__ty_is_send_v_q__def(os_p_reg, (*(os_l_inner_2)), os_p_visited);
+      break;
+    }
+    case 13: {
+      os_string__String const * os_l_nm_3 = &_ms1->data.v_13.f0;
+      bool _lr2;
+      {
+        size_t os_l_slot_4 = os_fn_hashmap__find_slot__string__String__types__StructDef((&(((os_p_reg)->structs))), os_l_nm_3);
+        bool _if3;
+        if (os_l_slot_4 < ((((os_p_reg)->structs)).cap)) {
+          _if3 = os_fn_types__struct_is_send_v_q__def(os_p_reg, (((((os_p_reg)->structs)).vals) + os_l_slot_4), os_p_visited);
+        } else {
+          _if3 = false;
+        }
+        _lr2 = _if3;
+      }
+      _mr0 = _lr2;
+      break;
+    }
+    case 14: {
+      os_string__String const * os_l_nm_5 = &_ms1->data.v_14.f0;
+      bool _lr4;
+      {
+        size_t os_l_slot_6 = os_fn_hashmap__find_slot__string__String__types__EnumDef((&(((os_p_reg)->enums))), os_l_nm_5);
+        bool _if5;
+        if (os_l_slot_6 < ((((os_p_reg)->enums)).cap)) {
+          _if5 = os_fn_types__enum_is_send_v_q__def(os_p_reg, (((((os_p_reg)->enums)).vals) + os_l_slot_6), os_p_visited);
+        } else {
+          _if5 = false;
+        }
+        _lr4 = _if5;
+      }
+      _mr0 = _lr4;
+      break;
+    }
+    case 15: {
+      _mr0 = true;
+      break;
+    }
+    default: abort();
+  }
+  return _mr0;
+}
+
+static bool os_fn_types__ty_is_sync_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _mr0;
+  os_types__Ty const * _ms1 = os_p_t;
+  switch (_ms1->tag) {
+    case 0: {
+      _mr0 = true;
+      break;
+    }
+    case 1: {
+      _mr0 = true;
+      break;
+    }
+    case 2: {
+      _mr0 = true;
+      break;
+    }
+    case 3: {
+      _mr0 = false;
+      break;
+    }
+    case 4: {
+      _mr0 = false;
+      break;
+    }
+    case 8: {
+      _mr0 = false;
+      break;
+    }
+    case 9: {
+      _mr0 = false;
+      break;
+    }
+    case 5: {
+      _mr0 = false;
+      break;
+    }
+    case 6: {
+      _mr0 = false;
+      break;
+    }
+    case 7: {
+      os_types__Ty * const * os_l_inner_0 = &_ms1->data.v_7.f0;
+      _mr0 = os_fn_types__ty_is_sync_v_q__def(os_p_reg, (*(os_l_inner_0)), os_p_visited);
+      break;
+    }
+    case 10: {
+      os_types__Ty * const * os_l_inner_1 = &_ms1->data.v_10.f0;
+      _mr0 = os_fn_types__ty_is_sync_v_q__def(os_p_reg, (*(os_l_inner_1)), os_p_visited);
+      break;
+    }
+    case 11: {
+      _mr0 = true;
+      break;
+    }
+    case 12: {
+      _mr0 = true;
+      break;
+    }
+    case 13: {
+      os_string__String const * os_l_nm_2 = &_ms1->data.v_13.f0;
+      bool _lr2;
+      {
+        size_t os_l_slot_3 = os_fn_hashmap__find_slot__string__String__types__StructDef((&(((os_p_reg)->structs))), os_l_nm_2);
+        bool _if3;
+        if (os_l_slot_3 < ((((os_p_reg)->structs)).cap)) {
+          _if3 = os_fn_types__struct_is_sync_v_q__def(os_p_reg, (((((os_p_reg)->structs)).vals) + os_l_slot_3), os_p_visited);
+        } else {
+          _if3 = false;
+        }
+        _lr2 = _if3;
+      }
+      _mr0 = _lr2;
+      break;
+    }
+    case 14: {
+      os_string__String const * os_l_nm_4 = &_ms1->data.v_14.f0;
+      bool _lr4;
+      {
+        size_t os_l_slot_5 = os_fn_hashmap__find_slot__string__String__types__EnumDef((&(((os_p_reg)->enums))), os_l_nm_4);
+        bool _if5;
+        if (os_l_slot_5 < ((((os_p_reg)->enums)).cap)) {
+          _if5 = os_fn_types__enum_is_sync_v_q__def(os_p_reg, (((((os_p_reg)->enums)).vals) + os_l_slot_5), os_p_visited);
+        } else {
+          _if5 = false;
+        }
+        _lr4 = _if5;
+      }
+      _mr0 = _lr4;
+      break;
+    }
+    case 15: {
+      _mr0 = true;
+      break;
+    }
+    default: abort();
+  }
+  return _mr0;
+}
+
+static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out) {
+  os_ast__SExpr const * _ms0 = os_p_e;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_xs_0 = &_ms0->data.v_5.f0;
+      {
+        size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_l_xs_0);
+        {
+          size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+          while (1) {
+            if (os_l_i_2 < os_l_n_1) {
+              os_fn_vec__push_bang__ast__SExpr__def(os_p_out, os_fn_ast__clone_sexpr__def((((os_l_xs_0)->data) + os_l_i_2)));
+              size_t _rc1 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+              os_l_i_2 = _rc1;
+              continue;
+            }
+            break;
+          }
+        }
+      }
+      break;
+    }
+    case 0: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_3, "SyntaxError: expected list");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      abort();
+      break;
+    }
+    case 1: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_4, "SyntaxError: expected list");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      }
+      abort();
+      break;
+    }
+    case 2: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_5, "SyntaxError: expected list");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_6 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_6, "SyntaxError: expected list");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_7 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_7, "SyntaxError: expected list");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static bool os_fn_check__str_eq_q__def(os_string__String const * os_p_a, os_string__String const * os_p_b) {
   return os_fn_string__eq_str_q(os_p_a, os_fn_string__as_cstr(os_p_b));
 }
@@ -69357,45 +71836,64 @@ static void os_fn_vec__push_bang__ir__HandlerT2Def__def(os_vec__Vec__ir__Handler
   }
 }
 
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
-  if (os_fn_vec__len__ast__SExpr(os_p_mxs) < ((size_t)(INT64_C(3)))) {
-    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(os_p_ck, os_p_sp, "SyntaxError: $impl! method must be ($def! (name params...) body...)");
-    if (_c0.is_err) {
-      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
+  os_ast__SExpr const * _ms0 = os_p_me;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_mxs_0 = &_ms0->data.v_5.f0;
+      os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
+      os_res_void__E__check__CheckError _c1 = os_fn_check__extract_impl_method_list_bang__def(os_p_ck, os_l_mxs_0, os_l_sp_1, os_p_out_self, os_p_out_body);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+      }
+      break;
     }
-    abort();
-  }
-  {
-    os_vec__Vec__ast__SExpr os_l_hsyms_0 = os_fn_vec__new__ast__SExpr();
-    os_res_void__E__check__CheckError _c1 = os_fn_check__extract_list_elems_bang__def(os_p_ck, (((os_p_mxs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_hsyms_0)));
-    if (_c1.is_err) {
-      os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
-      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-    }
-    if (os_fn_vec__len__ast__SExpr((&(os_l_hsyms_0))) >= ((size_t)(INT64_C(2)))) {
-      os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__def(os_p_ck, (((os_l_hsyms_0).data) + ((size_t)(INT64_C(1)))), "self param");
+    case 0: {
+      os_ast__Span os_l_sp_2 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_2, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
       if (_c2.is_err) {
-        os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
       }
-      os_fn_check__set_str_field_bang__def(os_p_out_self, _c2.ok);
+      abort();
+      break;
     }
-    {
-      size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_p_mxs);
-      {
-        size_t os_l_i_2 = ((size_t)(INT64_C(2)));
-        while (1) {
-          if (os_l_i_2 < os_l_n_1) {
-            os_fn_vec__push_bang__ast__SExpr__def(os_p_out_body, os_fn_ast__clone_sexpr__def((((os_p_mxs)->data) + os_l_i_2)));
-            size_t _rc3 = (os_l_i_2 + ((size_t)(INT64_C(1))));
-            os_l_i_2 = _rc3;
-            continue;
-          }
-          break;
-        }
+    case 1: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_3, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
       }
+      abort();
+      break;
     }
-    os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+    case 2: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_4, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_5, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_6 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_6, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -70460,22 +72958,24 @@ static os_res_string__String__E__check__CheckError os_fn_check__ensure_gen_fn_in
         {
           size_t os_l_tmid_2 = (((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->mod_id);
           os_vec__Vec__string__String os_l_tparams_3 = os_fn_check__clone_str_vec__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->tparams))));
-          os_vec__Vec__ast__SExpr os_l_pasts_4 = os_fn_ast__clone_sexpr_vec__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_asts))));
-          os_ast__SExpr os_l_rast_5 = os_fn_ast__clone_sexpr__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->ret_ast))));
-          os_vec__Vec__string__String os_l_pnms_6 = os_fn_check__clone_str_vec__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_nms))));
-          os_vec__Vec__ast__SExpr os_l_basts_7 = os_fn_ast__clone_sexpr_vec__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->body_ast))));
-          os_string__String os_l_aeff_8 = os_fn_string__clone__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_eff))));
-          os_types__Ty os_l_aty_9 = os_fn_types__ty_clone__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_ty))));
-          bool os_l_ut2_10 = (((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->uses_t2);
+          os_vec__Vec__check__WhereClause os_l_bounds_4 = os_fn_check__clone_where_vec__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->bounds))));
+          os_vec__Vec__ast__SExpr os_l_pasts_5 = os_fn_ast__clone_sexpr_vec__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_asts))));
+          os_ast__SExpr os_l_rast_6 = os_fn_ast__clone_sexpr__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->ret_ast))));
+          os_vec__Vec__string__String os_l_pnms_7 = os_fn_check__clone_str_vec__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_nms))));
+          os_vec__Vec__ast__SExpr os_l_basts_8 = os_fn_ast__clone_sexpr_vec__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->body_ast))));
+          os_string__String os_l_aeff_9 = os_fn_string__clone__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_eff))));
+          os_types__Ty os_l_aty_10 = os_fn_types__ty_clone__def((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_ty))));
+          bool os_l_ut2_11 = (((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->uses_t2);
           if (os_fn_vec__len__string__String((&(os_l_tparams_3))) != os_fn_vec__len__types__Ty(os_p_targs)) {
             os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str2_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "TypeError: wrong number of type arguments for generic function '", os_fn_string__as_cstr(os_p_canon), "'");
             if (_c5.is_err) {
-              os_drop_types__Ty(&os_l_aty_9);
-              os_drop_string__String(&os_l_aeff_8);
-              os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-              os_drop_vec__Vec__string__String(&os_l_pnms_6);
-              os_drop_ast__SExpr(&os_l_rast_5);
-              os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+              os_drop_types__Ty(&os_l_aty_10);
+              os_drop_string__String(&os_l_aeff_9);
+              os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+              os_drop_vec__Vec__string__String(&os_l_pnms_7);
+              os_drop_ast__SExpr(&os_l_rast_6);
+              os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+              os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
               os_drop_vec__Vec__string__String(&os_l_tparams_3);
               os_drop_string__String(&os_l_inst_nm_0);
               return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c5.err };
@@ -70484,15 +72984,15 @@ static os_res_string__String__E__check__CheckError os_fn_check__ensure_gen_fn_in
           }
           os_string__String _lr6;
           {
-            os_hashmap__HashMap__string__String__types__Ty os_l_nenv_11 = os_fn_hashmap__new__string__String__types__Ty();
-            size_t os_l_nt_12 = os_fn_vec__len__string__String((&(os_l_tparams_3)));
+            os_hashmap__HashMap__string__String__types__Ty os_l_nenv_12 = os_fn_hashmap__new__string__String__types__Ty();
+            size_t os_l_nt_13 = os_fn_vec__len__string__String((&(os_l_tparams_3)));
             {
-              size_t os_l_i_13 = ((size_t)(INT64_C(0)));
+              size_t os_l_i_14 = ((size_t)(INT64_C(0)));
               while (1) {
-                if (os_l_i_13 < os_l_nt_12) {
-                  (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__def((&(os_l_nenv_11)), os_fn_string__clone__def((((os_l_tparams_3).data) + os_l_i_13)), os_fn_types__ty_clone__def((((os_p_targs)->data) + os_l_i_13))));
-                  size_t _rc7 = (os_l_i_13 + ((size_t)(INT64_C(1))));
-                  os_l_i_13 = _rc7;
+                if (os_l_i_14 < os_l_nt_13) {
+                  (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__def((&(os_l_nenv_12)), os_fn_string__clone__def((((os_l_tparams_3).data) + os_l_i_14)), os_fn_types__ty_clone__def((((os_p_targs)->data) + os_l_i_14))));
+                  size_t _rc7 = (os_l_i_14 + ((size_t)(INT64_C(1))));
+                  os_l_i_14 = _rc7;
                   continue;
                 }
                 break;
@@ -70500,113 +73000,147 @@ static os_res_string__String__E__check__CheckError os_fn_check__ensure_gen_fn_in
             }
             os_string__String _lr8;
             {
-              size_t os_l_prev_mod_14 = ((os_p_ck)->cur_mod);
-              os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c9 = os_fn_check__swap_type_env_bang__def(os_p_ck, os_l_nenv_11);
+              size_t os_l_prev_mod_15 = ((os_p_ck)->cur_mod);
+              os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c9 = os_fn_check__swap_type_env_bang__def(os_p_ck, os_l_nenv_12);
               if (_c9.is_err) {
-                os_drop_types__Ty(&os_l_aty_9);
-                os_drop_string__String(&os_l_aeff_8);
-                os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                os_drop_ast__SExpr(&os_l_rast_5);
-                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                 os_drop_vec__Vec__string__String(&os_l_tparams_3);
                 os_drop_string__String(&os_l_inst_nm_0);
                 return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c9.err };
               }
-              os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_15 = _c9.ok;
+              os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_16 = _c9.ok;
               ((os_p_ck)->cur_mod) = os_l_tmid_2;
               os_res_void__E__check__CheckError _c10 = os_fn_check__bind_mod_gen_types_in_env_bang__def(os_p_ck, os_l_tmid_2, os_p_targs, os_p_sp);
               if (_c10.is_err) {
-                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_15);
-                os_drop_types__Ty(&os_l_aty_9);
-                os_drop_string__String(&os_l_aeff_8);
-                os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                os_drop_ast__SExpr(&os_l_rast_5);
-                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                 os_drop_vec__Vec__string__String(&os_l_tparams_3);
                 os_drop_string__String(&os_l_inst_nm_0);
                 return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c10.err };
               }
+              os_res_void__E__check__CheckError _c11 = os_fn_check__apply_gen_marker_impls_bang__def(os_p_ck);
+              if (_c11.is_err) {
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
+                os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                os_drop_string__String(&os_l_inst_nm_0);
+                return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c11.err };
+              }
+              os_res_void__E__check__CheckError _c12 = os_fn_check__enforce_where_bounds_bang__def(os_p_ck, (&(os_l_bounds_4)), os_p_sp);
+              if (_c12.is_err) {
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
+                os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                os_drop_string__String(&os_l_inst_nm_0);
+                return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c12.err };
+              }
               {
-                os_vec__Vec__types__Ty os_l_ptys_16 = os_fn_vec__new__types__Ty();
-                size_t os_l_np_17 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_4)));
+                os_vec__Vec__types__Ty os_l_ptys_17 = os_fn_vec__new__types__Ty();
+                size_t os_l_np_18 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_5)));
                 {
-                  size_t os_l_i_18 = ((size_t)(INT64_C(0)));
+                  size_t os_l_i_19 = ((size_t)(INT64_C(0)));
                   while (1) {
-                    if (os_l_i_18 < os_l_np_17) {
-                      os_res_types__Ty__E__check__CheckError _c11 = os_fn_check__parse_type_bang__def(os_p_ck, (((os_l_pasts_4).data) + os_l_i_18));
-                      if (_c11.is_err) {
-                        os_drop_vec__Vec__types__Ty(&os_l_ptys_16);
-                        os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_15);
-                        os_drop_types__Ty(&os_l_aty_9);
-                        os_drop_string__String(&os_l_aeff_8);
-                        os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                        os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                        os_drop_ast__SExpr(&os_l_rast_5);
-                        os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                    if (os_l_i_19 < os_l_np_18) {
+                      os_res_types__Ty__E__check__CheckError _c13 = os_fn_check__parse_type_bang__def(os_p_ck, (((os_l_pasts_5).data) + os_l_i_19));
+                      if (_c13.is_err) {
+                        os_drop_vec__Vec__types__Ty(&os_l_ptys_17);
+                        os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                        os_drop_types__Ty(&os_l_aty_10);
+                        os_drop_string__String(&os_l_aeff_9);
+                        os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                        os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                        os_drop_ast__SExpr(&os_l_rast_6);
+                        os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                        os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                         os_drop_vec__Vec__string__String(&os_l_tparams_3);
                         os_drop_string__String(&os_l_inst_nm_0);
-                        return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c11.err };
+                        return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c13.err };
                       }
-                      os_fn_vec__push_bang__types__Ty__def((&(os_l_ptys_16)), _c11.ok);
-                      size_t _rc12 = (os_l_i_18 + ((size_t)(INT64_C(1))));
-                      os_l_i_18 = _rc12;
+                      os_fn_vec__push_bang__types__Ty__def((&(os_l_ptys_17)), _c13.ok);
+                      size_t _rc14 = (os_l_i_19 + ((size_t)(INT64_C(1))));
+                      os_l_i_19 = _rc14;
                       continue;
                     }
                     break;
                   }
                 }
                 {
-                  os_res_types__Ty__E__check__CheckError _c13 = os_fn_check__parse_type_bang__def(os_p_ck, (&(os_l_rast_5)));
-                  if (_c13.is_err) {
-                    os_drop_vec__Vec__types__Ty(&os_l_ptys_16);
-                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_15);
-                    os_drop_types__Ty(&os_l_aty_9);
-                    os_drop_string__String(&os_l_aeff_8);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                    os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                    os_drop_ast__SExpr(&os_l_rast_5);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                  os_res_types__Ty__E__check__CheckError _c15 = os_fn_check__parse_type_bang__def(os_p_ck, (&(os_l_rast_6)));
+                  if (_c15.is_err) {
+                    os_drop_vec__Vec__types__Ty(&os_l_ptys_17);
+                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                    os_drop_types__Ty(&os_l_aty_10);
+                    os_drop_string__String(&os_l_aeff_9);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                    os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                    os_drop_ast__SExpr(&os_l_rast_6);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                    os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                     os_drop_vec__Vec__string__String(&os_l_tparams_3);
                     os_drop_string__String(&os_l_inst_nm_0);
-                    return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                    return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c15.err };
                   }
-                  os_types__Ty os_l_rty_19 = _c13.ok;
-                  os_string__String os_l_fcn_20 = os_fn_check__make_fn_cname__def((&(os_l_inst_nm_0)));
-                  if (os_fn_string__len((&(os_l_aeff_8))) > ((size_t)(INT64_C(0)))) {
+                  os_types__Ty os_l_rty_20 = _c15.ok;
+                  os_string__String os_l_fcn_21 = os_fn_check__make_fn_cname__def((&(os_l_inst_nm_0)));
+                  if (os_fn_string__len((&(os_l_aeff_9))) > ((size_t)(INT64_C(0)))) {
                     {
-                      os_string__String os_l__rcn_21 = os_fn_types__register_result_bang__def((&(((os_p_ck)->reg))), (&(os_l_rty_19)), (&(os_l_aty_9)));
-                      (void)os_l__rcn_21;
-                      os_drop_string__String(&os_l__rcn_21);
+                      os_string__String os_l__rcn_22 = os_fn_types__register_result_bang__def((&(((os_p_ck)->reg))), (&(os_l_rty_20)), (&(os_l_aty_10)));
+                      (void)os_l__rcn_22;
+                      os_drop_string__String(&os_l__rcn_22);
                     }
                   }
-                  (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__def((&(((os_p_ck)->fns))), os_fn_string__clone__def((&(os_l_inst_nm_0))), ((os_check__FnSig){ os_fn_string__clone__def((&(os_l_inst_nm_0))), os_fn_string__clone__def((&(os_l_fcn_20))), os_fn_check__clone_ty_vec__def((&(os_l_ptys_16))), os_fn_types__ty_clone__def((&(os_l_rty_19))), false, os_fn_string__clone__def((&(os_l_aeff_8))), os_fn_types__ty_clone__def((&(os_l_aty_9))), os_l_ut2_10 })));
-                  os_fn_vec__push_bang__check__PendingGenFn__def((&(((os_p_ck)->pending_fns))), ((os_check__PendingGenFn){ os_l_tmid_2, os_fn_string__clone__def((&(os_l_inst_nm_0))), os_l_fcn_20, os_l_tparams_3, os_fn_check__clone_ty_vec__def(os_p_targs), os_l_pnms_6, os_l_ptys_16, os_l_rty_19, os_l_aeff_8, os_l_aty_9, os_l_ut2_10, os_l_basts_7 }));
+                  (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__def((&(((os_p_ck)->fns))), os_fn_string__clone__def((&(os_l_inst_nm_0))), ((os_check__FnSig){ os_fn_string__clone__def((&(os_l_inst_nm_0))), os_fn_string__clone__def((&(os_l_fcn_21))), os_fn_check__clone_ty_vec__def((&(os_l_ptys_17))), os_fn_types__ty_clone__def((&(os_l_rty_20))), false, os_fn_string__clone__def((&(os_l_aeff_9))), os_fn_types__ty_clone__def((&(os_l_aty_10))), os_l_ut2_11 })));
+                  os_fn_vec__push_bang__check__PendingGenFn__def((&(((os_p_ck)->pending_fns))), ((os_check__PendingGenFn){ os_l_tmid_2, os_fn_string__clone__def((&(os_l_inst_nm_0))), os_l_fcn_21, os_l_tparams_3, os_fn_check__clone_ty_vec__def(os_p_targs), os_l_pnms_7, os_l_ptys_17, os_l_rty_20, os_l_aeff_9, os_l_aty_10, os_l_ut2_11, os_l_basts_8 }));
                 }
               }
-              ((os_p_ck)->cur_mod) = os_l_prev_mod_14;
-              os_string__String _lr14;
+              ((os_p_ck)->cur_mod) = os_l_prev_mod_15;
+              os_string__String _lr16;
               {
-                os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c15 = os_fn_check__swap_type_env_bang__def(os_p_ck, os_l_prev_env_15);
-                if (_c15.is_err) {
-                  os_drop_ast__SExpr(&os_l_rast_5);
-                  os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c17 = os_fn_check__swap_type_env_bang__def(os_p_ck, os_l_prev_env_16);
+                if (_c17.is_err) {
+                  os_drop_ast__SExpr(&os_l_rast_6);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                  os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                   os_drop_string__String(&os_l_inst_nm_0);
-                  return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c15.err };
+                  return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c17.err };
                 }
-                os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_22 = _c15.ok;
-                (void)os_l__drop_env_22;
-                _lr14 = os_l_inst_nm_0;
-                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_22);
+                os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_23 = _c17.ok;
+                (void)os_l__drop_env_23;
+                _lr16 = os_l_inst_nm_0;
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_23);
               }
-              _lr8 = _lr14;
+              _lr8 = _lr16;
             }
             _lr6 = _lr8;
           }
           _lr4 = _lr6;
-          os_drop_ast__SExpr(&os_l_rast_5);
-          os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+          os_drop_ast__SExpr(&os_l_rast_6);
+          os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+          os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
         }
         _lr2 = _lr4;
       }
@@ -72909,13 +75443,13 @@ static os_res_void__E__check__CheckError os_fn_check__parse_forall_param_vec_ban
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_item_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_form, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   os_ast__SExpr const * _ms0 = os_p_form;
   switch (_ms0->tag) {
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_xs_0 = &_ms0->data.v_5.f0;
       os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_list_bang__h3(os_p_ck, os_p_tparams, os_l_xs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_list_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_l_xs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -73639,6 +76173,277 @@ static size_t os_fn_hashmap__find_insert_slot__string__String__check__FnSig__h3(
   return _lr0;
 }
 
+static bool os_fn_types__ty_is_send_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _mr0;
+  os_types__Ty const * _ms1 = os_p_t;
+  switch (_ms1->tag) {
+    case 0: {
+      _mr0 = true;
+      break;
+    }
+    case 1: {
+      _mr0 = true;
+      break;
+    }
+    case 2: {
+      _mr0 = true;
+      break;
+    }
+    case 3: {
+      _mr0 = false;
+      break;
+    }
+    case 4: {
+      _mr0 = false;
+      break;
+    }
+    case 8: {
+      _mr0 = false;
+      break;
+    }
+    case 9: {
+      _mr0 = false;
+      break;
+    }
+    case 5: {
+      _mr0 = false;
+      break;
+    }
+    case 6: {
+      _mr0 = false;
+      break;
+    }
+    case 7: {
+      os_types__Ty * const * os_l_inner_0 = &_ms1->data.v_7.f0;
+      _mr0 = os_fn_types__ty_is_send_v_q__h3(os_p_reg, (*(os_l_inner_0)), os_p_visited);
+      break;
+    }
+    case 10: {
+      os_types__Ty * const * os_l_inner_1 = &_ms1->data.v_10.f0;
+      _mr0 = os_fn_types__ty_is_send_v_q__h3(os_p_reg, (*(os_l_inner_1)), os_p_visited);
+      break;
+    }
+    case 11: {
+      _mr0 = true;
+      break;
+    }
+    case 12: {
+      os_types__Ty * const * os_l_inner_2 = &_ms1->data.v_12.f0;
+      _mr0 = os_fn_types__ty_is_send_v_q__h3(os_p_reg, (*(os_l_inner_2)), os_p_visited);
+      break;
+    }
+    case 13: {
+      os_string__String const * os_l_nm_3 = &_ms1->data.v_13.f0;
+      bool _lr2;
+      {
+        size_t os_l_slot_4 = os_fn_hashmap__find_slot__string__String__types__StructDef((&(((os_p_reg)->structs))), os_l_nm_3);
+        bool _if3;
+        if (os_l_slot_4 < ((((os_p_reg)->structs)).cap)) {
+          _if3 = os_fn_types__struct_is_send_v_q__h3(os_p_reg, (((((os_p_reg)->structs)).vals) + os_l_slot_4), os_p_visited);
+        } else {
+          _if3 = false;
+        }
+        _lr2 = _if3;
+      }
+      _mr0 = _lr2;
+      break;
+    }
+    case 14: {
+      os_string__String const * os_l_nm_5 = &_ms1->data.v_14.f0;
+      bool _lr4;
+      {
+        size_t os_l_slot_6 = os_fn_hashmap__find_slot__string__String__types__EnumDef((&(((os_p_reg)->enums))), os_l_nm_5);
+        bool _if5;
+        if (os_l_slot_6 < ((((os_p_reg)->enums)).cap)) {
+          _if5 = os_fn_types__enum_is_send_v_q__h3(os_p_reg, (((((os_p_reg)->enums)).vals) + os_l_slot_6), os_p_visited);
+        } else {
+          _if5 = false;
+        }
+        _lr4 = _if5;
+      }
+      _mr0 = _lr4;
+      break;
+    }
+    case 15: {
+      _mr0 = true;
+      break;
+    }
+    default: abort();
+  }
+  return _mr0;
+}
+
+static bool os_fn_types__ty_is_sync_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__Ty const * os_p_t, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _mr0;
+  os_types__Ty const * _ms1 = os_p_t;
+  switch (_ms1->tag) {
+    case 0: {
+      _mr0 = true;
+      break;
+    }
+    case 1: {
+      _mr0 = true;
+      break;
+    }
+    case 2: {
+      _mr0 = true;
+      break;
+    }
+    case 3: {
+      _mr0 = false;
+      break;
+    }
+    case 4: {
+      _mr0 = false;
+      break;
+    }
+    case 8: {
+      _mr0 = false;
+      break;
+    }
+    case 9: {
+      _mr0 = false;
+      break;
+    }
+    case 5: {
+      _mr0 = false;
+      break;
+    }
+    case 6: {
+      _mr0 = false;
+      break;
+    }
+    case 7: {
+      os_types__Ty * const * os_l_inner_0 = &_ms1->data.v_7.f0;
+      _mr0 = os_fn_types__ty_is_sync_v_q__h3(os_p_reg, (*(os_l_inner_0)), os_p_visited);
+      break;
+    }
+    case 10: {
+      os_types__Ty * const * os_l_inner_1 = &_ms1->data.v_10.f0;
+      _mr0 = os_fn_types__ty_is_sync_v_q__h3(os_p_reg, (*(os_l_inner_1)), os_p_visited);
+      break;
+    }
+    case 11: {
+      _mr0 = true;
+      break;
+    }
+    case 12: {
+      _mr0 = true;
+      break;
+    }
+    case 13: {
+      os_string__String const * os_l_nm_2 = &_ms1->data.v_13.f0;
+      bool _lr2;
+      {
+        size_t os_l_slot_3 = os_fn_hashmap__find_slot__string__String__types__StructDef((&(((os_p_reg)->structs))), os_l_nm_2);
+        bool _if3;
+        if (os_l_slot_3 < ((((os_p_reg)->structs)).cap)) {
+          _if3 = os_fn_types__struct_is_sync_v_q__h3(os_p_reg, (((((os_p_reg)->structs)).vals) + os_l_slot_3), os_p_visited);
+        } else {
+          _if3 = false;
+        }
+        _lr2 = _if3;
+      }
+      _mr0 = _lr2;
+      break;
+    }
+    case 14: {
+      os_string__String const * os_l_nm_4 = &_ms1->data.v_14.f0;
+      bool _lr4;
+      {
+        size_t os_l_slot_5 = os_fn_hashmap__find_slot__string__String__types__EnumDef((&(((os_p_reg)->enums))), os_l_nm_4);
+        bool _if5;
+        if (os_l_slot_5 < ((((os_p_reg)->enums)).cap)) {
+          _if5 = os_fn_types__enum_is_sync_v_q__h3(os_p_reg, (((((os_p_reg)->enums)).vals) + os_l_slot_5), os_p_visited);
+        } else {
+          _if5 = false;
+        }
+        _lr4 = _if5;
+      }
+      _mr0 = _lr4;
+      break;
+    }
+    case 15: {
+      _mr0 = true;
+      break;
+    }
+    default: abort();
+  }
+  return _mr0;
+}
+
+static os_res_void__E__check__CheckError os_fn_check__extract_list_elems_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__ast__SExpr * os_p_out) {
+  os_ast__SExpr const * _ms0 = os_p_e;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_xs_0 = &_ms0->data.v_5.f0;
+      {
+        size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_l_xs_0);
+        {
+          size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+          while (1) {
+            if (os_l_i_2 < os_l_n_1) {
+              os_fn_vec__push_bang__ast__SExpr__h3(os_p_out, os_fn_ast__clone_sexpr__h3((((os_l_xs_0)->data) + os_l_i_2)));
+              size_t _rc1 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+              os_l_i_2 = _rc1;
+              continue;
+            }
+            break;
+          }
+        }
+      }
+      break;
+    }
+    case 0: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_3, "SyntaxError: expected list");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      abort();
+      break;
+    }
+    case 1: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_4, "SyntaxError: expected list");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      }
+      abort();
+      break;
+    }
+    case 2: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_5, "SyntaxError: expected list");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_6 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_6, "SyntaxError: expected list");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_7 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_7, "SyntaxError: expected list");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static bool os_fn_check__str_eq_q__h3(os_string__String const * os_p_a, os_string__String const * os_p_b) {
   return os_fn_string__eq_str_q(os_p_a, os_fn_string__as_cstr(os_p_b));
 }
@@ -73671,45 +76476,64 @@ static void os_fn_vec__push_bang__ir__HandlerT2Def__h3(os_vec__Vec__ir__HandlerT
   }
 }
 
-static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
-  if (os_fn_vec__len__ast__SExpr(os_p_mxs) < ((size_t)(INT64_C(3)))) {
-    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(os_p_ck, os_p_sp, "SyntaxError: $impl! method must be ($def! (name params...) body...)");
-    if (_c0.is_err) {
-      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_me, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
+  os_ast__SExpr const * _ms0 = os_p_me;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_mxs_0 = &_ms0->data.v_5.f0;
+      os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
+      os_res_void__E__check__CheckError _c1 = os_fn_check__extract_impl_method_list_bang__h3(os_p_ck, os_l_mxs_0, os_l_sp_1, os_p_out_self, os_p_out_body);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+      }
+      break;
     }
-    abort();
-  }
-  {
-    os_vec__Vec__ast__SExpr os_l_hsyms_0 = os_fn_vec__new__ast__SExpr();
-    os_res_void__E__check__CheckError _c1 = os_fn_check__extract_list_elems_bang__h3(os_p_ck, (((os_p_mxs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_hsyms_0)));
-    if (_c1.is_err) {
-      os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
-      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-    }
-    if (os_fn_vec__len__ast__SExpr((&(os_l_hsyms_0))) >= ((size_t)(INT64_C(2)))) {
-      os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__h3(os_p_ck, (((os_l_hsyms_0).data) + ((size_t)(INT64_C(1)))), "self param");
+    case 0: {
+      os_ast__Span os_l_sp_2 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_2, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
       if (_c2.is_err) {
-        os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
       }
-      os_fn_check__set_str_field_bang__h3(os_p_out_self, _c2.ok);
+      abort();
+      break;
     }
-    {
-      size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_p_mxs);
-      {
-        size_t os_l_i_2 = ((size_t)(INT64_C(2)));
-        while (1) {
-          if (os_l_i_2 < os_l_n_1) {
-            os_fn_vec__push_bang__ast__SExpr__h3(os_p_out_body, os_fn_ast__clone_sexpr__h3((((os_p_mxs)->data) + os_l_i_2)));
-            size_t _rc3 = (os_l_i_2 + ((size_t)(INT64_C(1))));
-            os_l_i_2 = _rc3;
-            continue;
-          }
-          break;
-        }
+    case 1: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_3, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
       }
+      abort();
+      break;
     }
-    os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+    case 2: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_4, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_5, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_6 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_6, "SyntaxError: $impl! method must be ($def! (name self ...) body...)");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -74774,22 +77598,24 @@ static os_res_string__String__E__check__CheckError os_fn_check__ensure_gen_fn_in
         {
           size_t os_l_tmid_2 = (((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->mod_id);
           os_vec__Vec__string__String os_l_tparams_3 = os_fn_check__clone_str_vec__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->tparams))));
-          os_vec__Vec__ast__SExpr os_l_pasts_4 = os_fn_ast__clone_sexpr_vec__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_asts))));
-          os_ast__SExpr os_l_rast_5 = os_fn_ast__clone_sexpr__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->ret_ast))));
-          os_vec__Vec__string__String os_l_pnms_6 = os_fn_check__clone_str_vec__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_nms))));
-          os_vec__Vec__ast__SExpr os_l_basts_7 = os_fn_ast__clone_sexpr_vec__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->body_ast))));
-          os_string__String os_l_aeff_8 = os_fn_string__clone__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_eff))));
-          os_types__Ty os_l_aty_9 = os_fn_types__ty_clone__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_ty))));
-          bool os_l_ut2_10 = (((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->uses_t2);
+          os_vec__Vec__check__WhereClause os_l_bounds_4 = os_fn_check__clone_where_vec__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->bounds))));
+          os_vec__Vec__ast__SExpr os_l_pasts_5 = os_fn_ast__clone_sexpr_vec__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_asts))));
+          os_ast__SExpr os_l_rast_6 = os_fn_ast__clone_sexpr__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->ret_ast))));
+          os_vec__Vec__string__String os_l_pnms_7 = os_fn_check__clone_str_vec__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->param_nms))));
+          os_vec__Vec__ast__SExpr os_l_basts_8 = os_fn_ast__clone_sexpr_vec__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->body_ast))));
+          os_string__String os_l_aeff_9 = os_fn_string__clone__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_eff))));
+          os_types__Ty os_l_aty_10 = os_fn_types__ty_clone__h3((&((((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->abort_ty))));
+          bool os_l_ut2_11 = (((((((os_p_ck)->gen_fns)).vals) + os_l_gslot_1))->uses_t2);
           if (os_fn_vec__len__string__String((&(os_l_tparams_3))) != os_fn_vec__len__types__Ty(os_p_targs)) {
             os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str2_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "TypeError: wrong number of type arguments for generic function '", os_fn_string__as_cstr(os_p_canon), "'");
             if (_c5.is_err) {
-              os_drop_types__Ty(&os_l_aty_9);
-              os_drop_string__String(&os_l_aeff_8);
-              os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-              os_drop_vec__Vec__string__String(&os_l_pnms_6);
-              os_drop_ast__SExpr(&os_l_rast_5);
-              os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+              os_drop_types__Ty(&os_l_aty_10);
+              os_drop_string__String(&os_l_aeff_9);
+              os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+              os_drop_vec__Vec__string__String(&os_l_pnms_7);
+              os_drop_ast__SExpr(&os_l_rast_6);
+              os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+              os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
               os_drop_vec__Vec__string__String(&os_l_tparams_3);
               os_drop_string__String(&os_l_inst_nm_0);
               return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c5.err };
@@ -74798,15 +77624,15 @@ static os_res_string__String__E__check__CheckError os_fn_check__ensure_gen_fn_in
           }
           os_string__String _lr6;
           {
-            os_hashmap__HashMap__string__String__types__Ty os_l_nenv_11 = os_fn_hashmap__new__string__String__types__Ty();
-            size_t os_l_nt_12 = os_fn_vec__len__string__String((&(os_l_tparams_3)));
+            os_hashmap__HashMap__string__String__types__Ty os_l_nenv_12 = os_fn_hashmap__new__string__String__types__Ty();
+            size_t os_l_nt_13 = os_fn_vec__len__string__String((&(os_l_tparams_3)));
             {
-              size_t os_l_i_13 = ((size_t)(INT64_C(0)));
+              size_t os_l_i_14 = ((size_t)(INT64_C(0)));
               while (1) {
-                if (os_l_i_13 < os_l_nt_12) {
-                  (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__h3((&(os_l_nenv_11)), os_fn_string__clone__h3((((os_l_tparams_3).data) + os_l_i_13)), os_fn_types__ty_clone__h3((((os_p_targs)->data) + os_l_i_13))));
-                  size_t _rc7 = (os_l_i_13 + ((size_t)(INT64_C(1))));
-                  os_l_i_13 = _rc7;
+                if (os_l_i_14 < os_l_nt_13) {
+                  (void)(os_fn_hashmap__insert_bang__string__String__types__Ty__h3((&(os_l_nenv_12)), os_fn_string__clone__h3((((os_l_tparams_3).data) + os_l_i_14)), os_fn_types__ty_clone__h3((((os_p_targs)->data) + os_l_i_14))));
+                  size_t _rc7 = (os_l_i_14 + ((size_t)(INT64_C(1))));
+                  os_l_i_14 = _rc7;
                   continue;
                 }
                 break;
@@ -74814,113 +77640,147 @@ static os_res_string__String__E__check__CheckError os_fn_check__ensure_gen_fn_in
             }
             os_string__String _lr8;
             {
-              size_t os_l_prev_mod_14 = ((os_p_ck)->cur_mod);
-              os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c9 = os_fn_check__swap_type_env_bang__h3(os_p_ck, os_l_nenv_11);
+              size_t os_l_prev_mod_15 = ((os_p_ck)->cur_mod);
+              os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c9 = os_fn_check__swap_type_env_bang__h3(os_p_ck, os_l_nenv_12);
               if (_c9.is_err) {
-                os_drop_types__Ty(&os_l_aty_9);
-                os_drop_string__String(&os_l_aeff_8);
-                os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                os_drop_ast__SExpr(&os_l_rast_5);
-                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                 os_drop_vec__Vec__string__String(&os_l_tparams_3);
                 os_drop_string__String(&os_l_inst_nm_0);
                 return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c9.err };
               }
-              os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_15 = _c9.ok;
+              os_hashmap__HashMap__string__String__types__Ty os_l_prev_env_16 = _c9.ok;
               ((os_p_ck)->cur_mod) = os_l_tmid_2;
               os_res_void__E__check__CheckError _c10 = os_fn_check__bind_mod_gen_types_in_env_bang__h3(os_p_ck, os_l_tmid_2, os_p_targs, os_p_sp);
               if (_c10.is_err) {
-                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_15);
-                os_drop_types__Ty(&os_l_aty_9);
-                os_drop_string__String(&os_l_aeff_8);
-                os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                os_drop_ast__SExpr(&os_l_rast_5);
-                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                 os_drop_vec__Vec__string__String(&os_l_tparams_3);
                 os_drop_string__String(&os_l_inst_nm_0);
                 return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c10.err };
               }
+              os_res_void__E__check__CheckError _c11 = os_fn_check__apply_gen_marker_impls_bang__h3(os_p_ck);
+              if (_c11.is_err) {
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
+                os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                os_drop_string__String(&os_l_inst_nm_0);
+                return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c11.err };
+              }
+              os_res_void__E__check__CheckError _c12 = os_fn_check__enforce_where_bounds_bang__h3(os_p_ck, (&(os_l_bounds_4)), os_p_sp);
+              if (_c12.is_err) {
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                os_drop_types__Ty(&os_l_aty_10);
+                os_drop_string__String(&os_l_aeff_9);
+                os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                os_drop_ast__SExpr(&os_l_rast_6);
+                os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
+                os_drop_vec__Vec__string__String(&os_l_tparams_3);
+                os_drop_string__String(&os_l_inst_nm_0);
+                return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c12.err };
+              }
               {
-                os_vec__Vec__types__Ty os_l_ptys_16 = os_fn_vec__new__types__Ty();
-                size_t os_l_np_17 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_4)));
+                os_vec__Vec__types__Ty os_l_ptys_17 = os_fn_vec__new__types__Ty();
+                size_t os_l_np_18 = os_fn_vec__len__ast__SExpr((&(os_l_pasts_5)));
                 {
-                  size_t os_l_i_18 = ((size_t)(INT64_C(0)));
+                  size_t os_l_i_19 = ((size_t)(INT64_C(0)));
                   while (1) {
-                    if (os_l_i_18 < os_l_np_17) {
-                      os_res_types__Ty__E__check__CheckError _c11 = os_fn_check__parse_type_bang__h3(os_p_ck, (((os_l_pasts_4).data) + os_l_i_18));
-                      if (_c11.is_err) {
-                        os_drop_vec__Vec__types__Ty(&os_l_ptys_16);
-                        os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_15);
-                        os_drop_types__Ty(&os_l_aty_9);
-                        os_drop_string__String(&os_l_aeff_8);
-                        os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                        os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                        os_drop_ast__SExpr(&os_l_rast_5);
-                        os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                    if (os_l_i_19 < os_l_np_18) {
+                      os_res_types__Ty__E__check__CheckError _c13 = os_fn_check__parse_type_bang__h3(os_p_ck, (((os_l_pasts_5).data) + os_l_i_19));
+                      if (_c13.is_err) {
+                        os_drop_vec__Vec__types__Ty(&os_l_ptys_17);
+                        os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                        os_drop_types__Ty(&os_l_aty_10);
+                        os_drop_string__String(&os_l_aeff_9);
+                        os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                        os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                        os_drop_ast__SExpr(&os_l_rast_6);
+                        os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                        os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                         os_drop_vec__Vec__string__String(&os_l_tparams_3);
                         os_drop_string__String(&os_l_inst_nm_0);
-                        return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c11.err };
+                        return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c13.err };
                       }
-                      os_fn_vec__push_bang__types__Ty__h3((&(os_l_ptys_16)), _c11.ok);
-                      size_t _rc12 = (os_l_i_18 + ((size_t)(INT64_C(1))));
-                      os_l_i_18 = _rc12;
+                      os_fn_vec__push_bang__types__Ty__h3((&(os_l_ptys_17)), _c13.ok);
+                      size_t _rc14 = (os_l_i_19 + ((size_t)(INT64_C(1))));
+                      os_l_i_19 = _rc14;
                       continue;
                     }
                     break;
                   }
                 }
                 {
-                  os_res_types__Ty__E__check__CheckError _c13 = os_fn_check__parse_type_bang__h3(os_p_ck, (&(os_l_rast_5)));
-                  if (_c13.is_err) {
-                    os_drop_vec__Vec__types__Ty(&os_l_ptys_16);
-                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_15);
-                    os_drop_types__Ty(&os_l_aty_9);
-                    os_drop_string__String(&os_l_aeff_8);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_7);
-                    os_drop_vec__Vec__string__String(&os_l_pnms_6);
-                    os_drop_ast__SExpr(&os_l_rast_5);
-                    os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                  os_res_types__Ty__E__check__CheckError _c15 = os_fn_check__parse_type_bang__h3(os_p_ck, (&(os_l_rast_6)));
+                  if (_c15.is_err) {
+                    os_drop_vec__Vec__types__Ty(&os_l_ptys_17);
+                    os_drop_hashmap__HashMap__string__String__types__Ty(&os_l_prev_env_16);
+                    os_drop_types__Ty(&os_l_aty_10);
+                    os_drop_string__String(&os_l_aeff_9);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_basts_8);
+                    os_drop_vec__Vec__string__String(&os_l_pnms_7);
+                    os_drop_ast__SExpr(&os_l_rast_6);
+                    os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                    os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                     os_drop_vec__Vec__string__String(&os_l_tparams_3);
                     os_drop_string__String(&os_l_inst_nm_0);
-                    return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                    return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c15.err };
                   }
-                  os_types__Ty os_l_rty_19 = _c13.ok;
-                  os_string__String os_l_fcn_20 = os_fn_check__make_fn_cname__h3((&(os_l_inst_nm_0)));
-                  if (os_fn_string__len((&(os_l_aeff_8))) > ((size_t)(INT64_C(0)))) {
+                  os_types__Ty os_l_rty_20 = _c15.ok;
+                  os_string__String os_l_fcn_21 = os_fn_check__make_fn_cname__h3((&(os_l_inst_nm_0)));
+                  if (os_fn_string__len((&(os_l_aeff_9))) > ((size_t)(INT64_C(0)))) {
                     {
-                      os_string__String os_l__rcn_21 = os_fn_types__register_result_bang__h3((&(((os_p_ck)->reg))), (&(os_l_rty_19)), (&(os_l_aty_9)));
-                      (void)os_l__rcn_21;
-                      os_drop_string__String(&os_l__rcn_21);
+                      os_string__String os_l__rcn_22 = os_fn_types__register_result_bang__h3((&(((os_p_ck)->reg))), (&(os_l_rty_20)), (&(os_l_aty_10)));
+                      (void)os_l__rcn_22;
+                      os_drop_string__String(&os_l__rcn_22);
                     }
                   }
-                  (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__h3((&(((os_p_ck)->fns))), os_fn_string__clone__h3((&(os_l_inst_nm_0))), ((os_check__FnSig){ os_fn_string__clone__h3((&(os_l_inst_nm_0))), os_fn_string__clone__h3((&(os_l_fcn_20))), os_fn_check__clone_ty_vec__h3((&(os_l_ptys_16))), os_fn_types__ty_clone__h3((&(os_l_rty_19))), false, os_fn_string__clone__h3((&(os_l_aeff_8))), os_fn_types__ty_clone__h3((&(os_l_aty_9))), os_l_ut2_10 })));
-                  os_fn_vec__push_bang__check__PendingGenFn__h3((&(((os_p_ck)->pending_fns))), ((os_check__PendingGenFn){ os_l_tmid_2, os_fn_string__clone__h3((&(os_l_inst_nm_0))), os_l_fcn_20, os_l_tparams_3, os_fn_check__clone_ty_vec__h3(os_p_targs), os_l_pnms_6, os_l_ptys_16, os_l_rty_19, os_l_aeff_8, os_l_aty_9, os_l_ut2_10, os_l_basts_7 }));
+                  (void)(os_fn_hashmap__insert_bang__string__String__check__FnSig__h3((&(((os_p_ck)->fns))), os_fn_string__clone__h3((&(os_l_inst_nm_0))), ((os_check__FnSig){ os_fn_string__clone__h3((&(os_l_inst_nm_0))), os_fn_string__clone__h3((&(os_l_fcn_21))), os_fn_check__clone_ty_vec__h3((&(os_l_ptys_17))), os_fn_types__ty_clone__h3((&(os_l_rty_20))), false, os_fn_string__clone__h3((&(os_l_aeff_9))), os_fn_types__ty_clone__h3((&(os_l_aty_10))), os_l_ut2_11 })));
+                  os_fn_vec__push_bang__check__PendingGenFn__h3((&(((os_p_ck)->pending_fns))), ((os_check__PendingGenFn){ os_l_tmid_2, os_fn_string__clone__h3((&(os_l_inst_nm_0))), os_l_fcn_21, os_l_tparams_3, os_fn_check__clone_ty_vec__h3(os_p_targs), os_l_pnms_7, os_l_ptys_17, os_l_rty_20, os_l_aeff_9, os_l_aty_10, os_l_ut2_11, os_l_basts_8 }));
                 }
               }
-              ((os_p_ck)->cur_mod) = os_l_prev_mod_14;
-              os_string__String _lr14;
+              ((os_p_ck)->cur_mod) = os_l_prev_mod_15;
+              os_string__String _lr16;
               {
-                os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c15 = os_fn_check__swap_type_env_bang__h3(os_p_ck, os_l_prev_env_15);
-                if (_c15.is_err) {
-                  os_drop_ast__SExpr(&os_l_rast_5);
-                  os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+                os_res_hashmap__HashMap__string__String__types__Ty__E__check__CheckError _c17 = os_fn_check__swap_type_env_bang__h3(os_p_ck, os_l_prev_env_16);
+                if (_c17.is_err) {
+                  os_drop_ast__SExpr(&os_l_rast_6);
+                  os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+                  os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
                   os_drop_string__String(&os_l_inst_nm_0);
-                  return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c15.err };
+                  return (os_res_string__String__E__check__CheckError){ .is_err = true, .err = _c17.err };
                 }
-                os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_22 = _c15.ok;
-                (void)os_l__drop_env_22;
-                _lr14 = os_l_inst_nm_0;
-                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_22);
+                os_hashmap__HashMap__string__String__types__Ty os_l__drop_env_23 = _c17.ok;
+                (void)os_l__drop_env_23;
+                _lr16 = os_l_inst_nm_0;
+                os_drop_hashmap__HashMap__string__String__types__Ty(&os_l__drop_env_23);
               }
-              _lr8 = _lr14;
+              _lr8 = _lr16;
             }
             _lr6 = _lr8;
           }
           _lr4 = _lr6;
-          os_drop_ast__SExpr(&os_l_rast_5);
-          os_drop_vec__Vec__ast__SExpr(&os_l_pasts_4);
+          os_drop_ast__SExpr(&os_l_rast_6);
+          os_drop_vec__Vec__ast__SExpr(&os_l_pasts_5);
+          os_drop_vec__Vec__check__WhereClause(&os_l_bounds_4);
         }
         _lr2 = _lr4;
       }
@@ -77229,52 +80089,44 @@ static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_ban
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_xs_1 = &_ms0->data.v_5.f0;
       os_ast__Span os_l_sp_2 = _ms0->data.v_5.f1;
-      if (os_fn_vec__len__ast__SExpr(os_l_xs_1) == ((size_t)(INT64_C(0)))) {
-        os_res_never__E__check__CheckError _c1 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_2, "SyntaxError: empty bounded type param");
-        if (_c1.is_err) {
-          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-        }
-        abort();
+      os_res_void__E__check__CheckError _c1 = os_fn_check__parse_one_forall_param_list_bang__h2(os_p_ck, os_l_xs_1, os_l_sp_2, os_p_out);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
-      os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__h2(os_p_ck, (((os_l_xs_1)->data) + ((size_t)(INT64_C(0)))), "type parameter");
-      if (_c2.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
-      }
-      os_fn_vec__push_bang__string__String__h2(os_p_out, _c2.ok);
       break;
     }
     case 0: {
       os_ast__Span os_l_sp_3 = _ms0->data.v_0.f1;
-      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_3, "SyntaxError: invalid $forall parameter");
-      if (_c3.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_3, "SyntaxError: invalid $forall parameter");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
       }
       abort();
       break;
     }
     case 1: {
       os_ast__Span os_l_sp_4 = _ms0->data.v_1.f1;
-      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_4, "SyntaxError: invalid $forall parameter");
-      if (_c4.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_4, "SyntaxError: invalid $forall parameter");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
       }
       abort();
       break;
     }
     case 2: {
       os_ast__Span os_l_sp_5 = _ms0->data.v_2.f1;
-      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_5, "SyntaxError: invalid $forall parameter");
-      if (_c5.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_5, "SyntaxError: invalid $forall parameter");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
       }
       abort();
       break;
     }
     case 3: {
       os_ast__Span os_l_sp_6 = _ms0->data.v_3.f1;
-      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_6, "SyntaxError: invalid $forall parameter");
-      if (_c6.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_6, "SyntaxError: invalid $forall parameter");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
       }
       abort();
       break;
@@ -77284,7 +80136,7 @@ static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_ban
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   {
     size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
     if (os_l_n_0 > ((size_t)(INT64_C(0)))) {
@@ -77295,45 +80147,59 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__h2
         _if0 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$begin");
       }
       if (_if0) {
-        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_body_bang__h2(os_p_ck, os_p_tparams, os_p_xs, ((size_t)(INT64_C(1))), os_fn_string__clone__h2(os_p_aeff), os_fn_types__ty_clone__h2(os_p_aty), os_p_ut2);
+        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_body_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, ((size_t)(INT64_C(1))), os_fn_string__clone__h2(os_p_aeff), os_fn_types__ty_clone__h2(os_p_aty), os_p_ut2);
         if (_c1.is_err) {
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
         }
       } else {
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_eff_bang__h2(os_p_ck, os_p_tparams, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$where")) {
+          os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_where_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
           if (_c2.is_err) {
             return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
           }
         } else {
-          bool _if3;
-          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
-            _if3 = (os_l_n_0 == ((size_t)(INT64_C(3))));
-          } else {
-            _if3 = false;
-          }
-          if (_if3) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_forall_sig_bang__h2(os_p_ck, os_p_tparams, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
-            if (_c4.is_err) {
-              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe")) {
+            os_res_void__E__check__CheckError _c3 = os_fn_check__pass1_forall_unsafe_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_aeff, os_p_aty, os_p_ut2);
+            if (_c3.is_err) {
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
             }
           } else {
-            bool _if5;
-            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-              _if5 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
-            } else {
-              _if5 = false;
-            }
-            if (_if5) {
-              os_res_void__E__check__CheckError _c6 = os_fn_check__pass1_forall_def_bang__h2(os_p_ck, os_p_tparams, os_p_xs, os_p_sp);
-              if (_c6.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
+              os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_forall_eff_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+              if (_c4.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
               }
             } else {
-              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
-                os_res_void__E__check__CheckError _c7 = os_fn_check__pass1_forall_impl_bang__h2(os_p_ck, os_p_xs, os_p_sp);
-                if (_c7.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
+              bool _if5;
+              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
+                _if5 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+              } else {
+                _if5 = false;
+              }
+              if (_if5) {
+                os_res_void__E__check__CheckError _c6 = os_fn_check__pass1_forall_sig_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+                if (_c6.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+                }
+              } else {
+                bool _if7;
+                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
+                  _if7 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
+                } else {
+                  _if7 = false;
+                }
+                if (_if7) {
+                  os_res_void__E__check__CheckError _c8 = os_fn_check__pass1_forall_def_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp);
+                  if (_c8.is_err) {
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                  }
+                } else {
+                  if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
+                    os_res_void__E__check__CheckError _c9 = os_fn_check__pass1_forall_impl_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp);
+                    if (_c9.is_err) {
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                    }
+                  }
                 }
               }
             }
@@ -77940,6 +80806,202 @@ static os_res_void__E__check__CheckError os_fn_check__parse_sig_def_bang__h2(os_
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static bool os_fn_types__struct_is_send_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->send_impls))), (&(((os_p_sd)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->send_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->send_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_sd)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__h2(os_p_visited, os_fn_string__clone__h2((&(((os_p_sd)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_n_1 = os_fn_vec__len__types__FieldDef((&(((os_p_sd)->fields))));
+          bool _lp4;
+          {
+            size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_i_2 < os_l_n_1) {
+                bool _if6;
+                if (os_fn_types__ty_is_send_v_q__h2(os_p_reg, (&((((((((os_p_sd)->fields)).data) + os_l_i_2))->ty))), os_p_visited)) {
+                  size_t _rc7 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+                  os_l_i_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__enum_is_send_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->send_impls))), (&(((os_p_ed)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->send_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->send_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_ed)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__h2(os_p_visited, os_fn_string__clone__h2((&(((os_p_ed)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_nv_1 = os_fn_vec__len__types__VariantDef((&(((os_p_ed)->variants))));
+          bool _lp4;
+          {
+            size_t os_l_vi_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_vi_2 < os_l_nv_1) {
+                bool _if6;
+                if (os_fn_types__variant_is_send_v_q__h2(os_p_reg, (((((os_p_ed)->variants)).data) + os_l_vi_2), os_p_visited)) {
+                  size_t _rc7 = (os_l_vi_2 + ((size_t)(INT64_C(1))));
+                  os_l_vi_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__struct_is_sync_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->sync_impls))), (&(((os_p_sd)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->sync_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->sync_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_sd)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__h2(os_p_visited, os_fn_string__clone__h2((&(((os_p_sd)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_n_1 = os_fn_vec__len__types__FieldDef((&(((os_p_sd)->fields))));
+          bool _lp4;
+          {
+            size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_i_2 < os_l_n_1) {
+                bool _if6;
+                if (os_fn_types__ty_is_sync_v_q__h2(os_p_reg, (&((((((((os_p_sd)->fields)).data) + os_l_i_2))->ty))), os_p_visited)) {
+                  size_t _rc7 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+                  os_l_i_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__enum_is_sync_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->sync_impls))), (&(((os_p_ed)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->sync_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->sync_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_ed)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__h2(os_p_visited, os_fn_string__clone__h2((&(((os_p_ed)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_nv_1 = os_fn_vec__len__types__VariantDef((&(((os_p_ed)->variants))));
+          bool _lp4;
+          {
+            size_t os_l_vi_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_vi_2 < os_l_nv_1) {
+                bool _if6;
+                if (os_fn_types__variant_is_sync_v_q__h2(os_p_reg, (((((os_p_ed)->variants)).data) + os_l_vi_2), os_p_visited)) {
+                  size_t _rc7 = (os_l_vi_2 + ((size_t)(INT64_C(1))));
+                  os_l_vi_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
 static void os_fn_vec__reserve_bang__ir__HandlerOpIR__h2(os_vec__Vec__ir__HandlerOpIR * os_p_v, size_t os_p_extra) {
   {
     size_t os_l_need_0 = (((os_p_v)->len) + os_p_extra);
@@ -78006,6 +81068,49 @@ static void os_fn_vec__reserve_bang__ir__HandlerT2Def__h2(os_vec__Vec__ir__Handl
       }
     }
   }
+}
+
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
+  if (os_fn_vec__len__ast__SExpr(os_p_mxs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(os_p_ck, os_p_sp, "SyntaxError: $impl! method must be ($def! (name params...) body...)");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  {
+    os_vec__Vec__ast__SExpr os_l_hsyms_0 = os_fn_vec__new__ast__SExpr();
+    os_res_void__E__check__CheckError _c1 = os_fn_check__extract_list_elems_bang__h2(os_p_ck, (((os_p_mxs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_hsyms_0)));
+    if (_c1.is_err) {
+      os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    if (os_fn_vec__len__ast__SExpr((&(os_l_hsyms_0))) >= ((size_t)(INT64_C(2)))) {
+      os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__h2(os_p_ck, (((os_l_hsyms_0).data) + ((size_t)(INT64_C(1)))), "self param");
+      if (_c2.is_err) {
+        os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      os_fn_check__set_str_field_bang__h2(os_p_out_self, _c2.ok);
+    }
+    {
+      size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_p_mxs);
+      {
+        size_t os_l_i_2 = ((size_t)(INT64_C(2)));
+        while (1) {
+          if (os_l_i_2 < os_l_n_1) {
+            os_fn_vec__push_bang__ast__SExpr__h2(os_p_out_body, os_fn_ast__clone_sexpr__h2((((os_p_mxs)->data) + os_l_i_2)));
+            size_t _rc3 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+            os_l_i_2 = _rc3;
+            continue;
+          }
+          break;
+        }
+      }
+    }
+    os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
 static void os_fn_vec__push_bang__ir__GlobalIR__h2(os_vec__Vec__ir__GlobalIR * os_p_v, os_ir__GlobalIR os_p_val) {
@@ -78240,10 +81345,6 @@ static void os_fn_vec__reserve_bang__types__VariantDef__h2(os_vec__Vec__types__V
   }
 }
 
-static bool os_fn_hashmap__contains_q__string__String__check__FnSig(os_hashmap__HashMap__string__String__check__FnSig const * os_p_m, os_string__String const * os_p_key) {
-  return (os_fn_hashmap__find_slot__string__String__check__FnSig(os_p_m, os_p_key) < ((os_p_m)->cap));
-}
-
 static size_t os_fn_hashmap__find_slot__string__String__check__GenFnDef(os_hashmap__HashMap__string__String__check__GenFnDef const * os_p_m, os_string__String const * os_p_key) {
   size_t _lr0;
   {
@@ -78305,6 +81406,63 @@ static size_t os_fn_hashmap__find_slot__string__String__check__GenFnDef(os_hashm
     _lr0 = _if1;
   }
   return _lr0;
+}
+
+static os_res_void__E__check__CheckError os_fn_check__enforce_where_bounds_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__Span os_p_sp) {
+  {
+    size_t os_l_nb_0 = os_fn_vec__len__check__WhereClause(os_p_bounds);
+    {
+      size_t os_l_i_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_1 < os_l_nb_0) {
+          {
+            os_string__String os_l_ts_2 = os_fn_string__new();
+            os_res_bool__E__check__CheckError _c0 = os_fn_check__check_one_where_bang__h2(os_p_ck, (((os_p_bounds)->data) + os_l_i_1), (&(os_l_ts_2)));
+            if (_c0.is_err) {
+              os_drop_string__String(&os_l_ts_2);
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+            }
+            if (!(_c0.ok)) {
+              {
+                os_string__String os_l_tnm_3 = os_fn_string__clone__h2((&((((((os_p_bounds)->data) + os_l_i_1))->trait_name))));
+                os_string__String os_l_msg_4 = os_fn_string__new();
+                bool _if1;
+                if (os_fn_string__eq_str_q((&(os_l_tnm_3)), "Send")) {
+                  _if1 = true;
+                } else {
+                  _if1 = os_fn_string__eq_str_q((&(os_l_tnm_3)), "Sync");
+                }
+                if (_if1) {
+                  os_fn_string__push_str_bang__h2((&(os_l_msg_4)), "ThreadSafetyError: type '");
+                } else {
+                  os_fn_string__push_str_bang__h2((&(os_l_msg_4)), "TraitError: type '");
+                }
+                os_fn_string__push_str_bang__h2((&(os_l_msg_4)), os_fn_string__as_cstr((&(os_l_ts_2))));
+                os_fn_string__push_str_bang__h2((&(os_l_msg_4)), "' does not implement ");
+                os_fn_string__push_str_bang__h2((&(os_l_msg_4)), os_fn_string__as_cstr((&(os_l_tnm_3))));
+                os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, os_fn_string__as_cstr((&(os_l_msg_4))));
+                if (_c2.is_err) {
+                  os_drop_string__String(&os_l_msg_4);
+                  os_drop_string__String(&os_l_tnm_3);
+                  os_drop_string__String(&os_l_ts_2);
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+                }
+                abort();
+                os_drop_string__String(&os_l_msg_4);
+                os_drop_string__String(&os_l_tnm_3);
+              }
+            }
+            os_drop_string__String(&os_l_ts_2);
+          }
+          size_t _rc3 = (os_l_i_1 + ((size_t)(INT64_C(1))));
+          os_l_i_1 = _rc3;
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
 static size_t os_fn_check__find_abort_var_base__h2(os_check__Checker const * os_p_ck, os_string__String const * os_p_eff_nm) {
@@ -80464,52 +83622,44 @@ static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_ban
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_xs_1 = &_ms0->data.v_5.f0;
       os_ast__Span os_l_sp_2 = _ms0->data.v_5.f1;
-      if (os_fn_vec__len__ast__SExpr(os_l_xs_1) == ((size_t)(INT64_C(0)))) {
-        os_res_never__E__check__CheckError _c1 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_2, "SyntaxError: empty bounded type param");
-        if (_c1.is_err) {
-          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-        }
-        abort();
+      os_res_void__E__check__CheckError _c1 = os_fn_check__parse_one_forall_param_list_bang__def(os_p_ck, os_l_xs_1, os_l_sp_2, os_p_out);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
-      os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__def(os_p_ck, (((os_l_xs_1)->data) + ((size_t)(INT64_C(0)))), "type parameter");
-      if (_c2.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
-      }
-      os_fn_vec__push_bang__string__String__def(os_p_out, _c2.ok);
       break;
     }
     case 0: {
       os_ast__Span os_l_sp_3 = _ms0->data.v_0.f1;
-      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_3, "SyntaxError: invalid $forall parameter");
-      if (_c3.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_3, "SyntaxError: invalid $forall parameter");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
       }
       abort();
       break;
     }
     case 1: {
       os_ast__Span os_l_sp_4 = _ms0->data.v_1.f1;
-      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_4, "SyntaxError: invalid $forall parameter");
-      if (_c4.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_4, "SyntaxError: invalid $forall parameter");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
       }
       abort();
       break;
     }
     case 2: {
       os_ast__Span os_l_sp_5 = _ms0->data.v_2.f1;
-      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_5, "SyntaxError: invalid $forall parameter");
-      if (_c5.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_5, "SyntaxError: invalid $forall parameter");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
       }
       abort();
       break;
     }
     case 3: {
       os_ast__Span os_l_sp_6 = _ms0->data.v_3.f1;
-      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_6, "SyntaxError: invalid $forall parameter");
-      if (_c6.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_6, "SyntaxError: invalid $forall parameter");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
       }
       abort();
       break;
@@ -80519,7 +83669,7 @@ static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_ban
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   {
     size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
     if (os_l_n_0 > ((size_t)(INT64_C(0)))) {
@@ -80530,45 +83680,59 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__de
         _if0 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$begin");
       }
       if (_if0) {
-        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_body_bang__def(os_p_ck, os_p_tparams, os_p_xs, ((size_t)(INT64_C(1))), os_fn_string__clone__def(os_p_aeff), os_fn_types__ty_clone__def(os_p_aty), os_p_ut2);
+        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_body_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, ((size_t)(INT64_C(1))), os_fn_string__clone__def(os_p_aeff), os_fn_types__ty_clone__def(os_p_aty), os_p_ut2);
         if (_c1.is_err) {
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
         }
       } else {
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_eff_bang__def(os_p_ck, os_p_tparams, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$where")) {
+          os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_where_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
           if (_c2.is_err) {
             return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
           }
         } else {
-          bool _if3;
-          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
-            _if3 = (os_l_n_0 == ((size_t)(INT64_C(3))));
-          } else {
-            _if3 = false;
-          }
-          if (_if3) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_forall_sig_bang__def(os_p_ck, os_p_tparams, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
-            if (_c4.is_err) {
-              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe")) {
+            os_res_void__E__check__CheckError _c3 = os_fn_check__pass1_forall_unsafe_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_aeff, os_p_aty, os_p_ut2);
+            if (_c3.is_err) {
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
             }
           } else {
-            bool _if5;
-            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-              _if5 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
-            } else {
-              _if5 = false;
-            }
-            if (_if5) {
-              os_res_void__E__check__CheckError _c6 = os_fn_check__pass1_forall_def_bang__def(os_p_ck, os_p_tparams, os_p_xs, os_p_sp);
-              if (_c6.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
+              os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_forall_eff_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+              if (_c4.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
               }
             } else {
-              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
-                os_res_void__E__check__CheckError _c7 = os_fn_check__pass1_forall_impl_bang__def(os_p_ck, os_p_xs, os_p_sp);
-                if (_c7.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
+              bool _if5;
+              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
+                _if5 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+              } else {
+                _if5 = false;
+              }
+              if (_if5) {
+                os_res_void__E__check__CheckError _c6 = os_fn_check__pass1_forall_sig_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+                if (_c6.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+                }
+              } else {
+                bool _if7;
+                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
+                  _if7 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
+                } else {
+                  _if7 = false;
+                }
+                if (_if7) {
+                  os_res_void__E__check__CheckError _c8 = os_fn_check__pass1_forall_def_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp);
+                  if (_c8.is_err) {
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                  }
+                } else {
+                  if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
+                    os_res_void__E__check__CheckError _c9 = os_fn_check__pass1_forall_impl_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp);
+                    if (_c9.is_err) {
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                    }
+                  }
                 }
               }
             }
@@ -81096,6 +84260,202 @@ static os_res_void__E__check__CheckError os_fn_check__parse_sig_def_bang__def(os
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static bool os_fn_types__struct_is_send_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->send_impls))), (&(((os_p_sd)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->send_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->send_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_sd)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__def(os_p_visited, os_fn_string__clone__def((&(((os_p_sd)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_n_1 = os_fn_vec__len__types__FieldDef((&(((os_p_sd)->fields))));
+          bool _lp4;
+          {
+            size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_i_2 < os_l_n_1) {
+                bool _if6;
+                if (os_fn_types__ty_is_send_v_q__def(os_p_reg, (&((((((((os_p_sd)->fields)).data) + os_l_i_2))->ty))), os_p_visited)) {
+                  size_t _rc7 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+                  os_l_i_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__enum_is_send_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->send_impls))), (&(((os_p_ed)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->send_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->send_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_ed)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__def(os_p_visited, os_fn_string__clone__def((&(((os_p_ed)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_nv_1 = os_fn_vec__len__types__VariantDef((&(((os_p_ed)->variants))));
+          bool _lp4;
+          {
+            size_t os_l_vi_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_vi_2 < os_l_nv_1) {
+                bool _if6;
+                if (os_fn_types__variant_is_send_v_q__def(os_p_reg, (((((os_p_ed)->variants)).data) + os_l_vi_2), os_p_visited)) {
+                  size_t _rc7 = (os_l_vi_2 + ((size_t)(INT64_C(1))));
+                  os_l_vi_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__struct_is_sync_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->sync_impls))), (&(((os_p_sd)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->sync_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->sync_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_sd)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__def(os_p_visited, os_fn_string__clone__def((&(((os_p_sd)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_n_1 = os_fn_vec__len__types__FieldDef((&(((os_p_sd)->fields))));
+          bool _lp4;
+          {
+            size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_i_2 < os_l_n_1) {
+                bool _if6;
+                if (os_fn_types__ty_is_sync_v_q__def(os_p_reg, (&((((((((os_p_sd)->fields)).data) + os_l_i_2))->ty))), os_p_visited)) {
+                  size_t _rc7 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+                  os_l_i_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__enum_is_sync_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->sync_impls))), (&(((os_p_ed)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->sync_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->sync_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_ed)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__def(os_p_visited, os_fn_string__clone__def((&(((os_p_ed)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_nv_1 = os_fn_vec__len__types__VariantDef((&(((os_p_ed)->variants))));
+          bool _lp4;
+          {
+            size_t os_l_vi_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_vi_2 < os_l_nv_1) {
+                bool _if6;
+                if (os_fn_types__variant_is_sync_v_q__def(os_p_reg, (((((os_p_ed)->variants)).data) + os_l_vi_2), os_p_visited)) {
+                  size_t _rc7 = (os_l_vi_2 + ((size_t)(INT64_C(1))));
+                  os_l_vi_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
 static void os_fn_vec__reserve_bang__ir__HandlerOpIR__def(os_vec__Vec__ir__HandlerOpIR * os_p_v, size_t os_p_extra) {
   {
     size_t os_l_need_0 = (((os_p_v)->len) + os_p_extra);
@@ -81162,6 +84522,49 @@ static void os_fn_vec__reserve_bang__ir__HandlerT2Def__def(os_vec__Vec__ir__Hand
       }
     }
   }
+}
+
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
+  if (os_fn_vec__len__ast__SExpr(os_p_mxs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(os_p_ck, os_p_sp, "SyntaxError: $impl! method must be ($def! (name params...) body...)");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  {
+    os_vec__Vec__ast__SExpr os_l_hsyms_0 = os_fn_vec__new__ast__SExpr();
+    os_res_void__E__check__CheckError _c1 = os_fn_check__extract_list_elems_bang__def(os_p_ck, (((os_p_mxs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_hsyms_0)));
+    if (_c1.is_err) {
+      os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    if (os_fn_vec__len__ast__SExpr((&(os_l_hsyms_0))) >= ((size_t)(INT64_C(2)))) {
+      os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__def(os_p_ck, (((os_l_hsyms_0).data) + ((size_t)(INT64_C(1)))), "self param");
+      if (_c2.is_err) {
+        os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      os_fn_check__set_str_field_bang__def(os_p_out_self, _c2.ok);
+    }
+    {
+      size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_p_mxs);
+      {
+        size_t os_l_i_2 = ((size_t)(INT64_C(2)));
+        while (1) {
+          if (os_l_i_2 < os_l_n_1) {
+            os_fn_vec__push_bang__ast__SExpr__def(os_p_out_body, os_fn_ast__clone_sexpr__def((((os_p_mxs)->data) + os_l_i_2)));
+            size_t _rc3 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+            os_l_i_2 = _rc3;
+            continue;
+          }
+          break;
+        }
+      }
+    }
+    os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
 static void os_fn_vec__push_bang__ir__GlobalIR__def(os_vec__Vec__ir__GlobalIR * os_p_v, os_ir__GlobalIR os_p_val) {
@@ -81394,6 +84797,63 @@ static void os_fn_vec__reserve_bang__types__VariantDef__def(os_vec__Vec__types__
       }
     }
   }
+}
+
+static os_res_void__E__check__CheckError os_fn_check__enforce_where_bounds_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__Span os_p_sp) {
+  {
+    size_t os_l_nb_0 = os_fn_vec__len__check__WhereClause(os_p_bounds);
+    {
+      size_t os_l_i_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_1 < os_l_nb_0) {
+          {
+            os_string__String os_l_ts_2 = os_fn_string__new();
+            os_res_bool__E__check__CheckError _c0 = os_fn_check__check_one_where_bang__def(os_p_ck, (((os_p_bounds)->data) + os_l_i_1), (&(os_l_ts_2)));
+            if (_c0.is_err) {
+              os_drop_string__String(&os_l_ts_2);
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+            }
+            if (!(_c0.ok)) {
+              {
+                os_string__String os_l_tnm_3 = os_fn_string__clone__def((&((((((os_p_bounds)->data) + os_l_i_1))->trait_name))));
+                os_string__String os_l_msg_4 = os_fn_string__new();
+                bool _if1;
+                if (os_fn_string__eq_str_q((&(os_l_tnm_3)), "Send")) {
+                  _if1 = true;
+                } else {
+                  _if1 = os_fn_string__eq_str_q((&(os_l_tnm_3)), "Sync");
+                }
+                if (_if1) {
+                  os_fn_string__push_str_bang__def((&(os_l_msg_4)), "ThreadSafetyError: type '");
+                } else {
+                  os_fn_string__push_str_bang__def((&(os_l_msg_4)), "TraitError: type '");
+                }
+                os_fn_string__push_str_bang__def((&(os_l_msg_4)), os_fn_string__as_cstr((&(os_l_ts_2))));
+                os_fn_string__push_str_bang__def((&(os_l_msg_4)), "' does not implement ");
+                os_fn_string__push_str_bang__def((&(os_l_msg_4)), os_fn_string__as_cstr((&(os_l_tnm_3))));
+                os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, os_fn_string__as_cstr((&(os_l_msg_4))));
+                if (_c2.is_err) {
+                  os_drop_string__String(&os_l_msg_4);
+                  os_drop_string__String(&os_l_tnm_3);
+                  os_drop_string__String(&os_l_ts_2);
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+                }
+                abort();
+                os_drop_string__String(&os_l_msg_4);
+                os_drop_string__String(&os_l_tnm_3);
+              }
+            }
+            os_drop_string__String(&os_l_ts_2);
+          }
+          size_t _rc3 = (os_l_i_1 + ((size_t)(INT64_C(1))));
+          os_l_i_1 = _rc3;
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
 static size_t os_fn_check__find_abort_var_base__def(os_check__Checker const * os_p_ck, os_string__String const * os_p_eff_nm) {
@@ -83257,52 +86717,44 @@ static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_ban
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_xs_1 = &_ms0->data.v_5.f0;
       os_ast__Span os_l_sp_2 = _ms0->data.v_5.f1;
-      if (os_fn_vec__len__ast__SExpr(os_l_xs_1) == ((size_t)(INT64_C(0)))) {
-        os_res_never__E__check__CheckError _c1 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_2, "SyntaxError: empty bounded type param");
-        if (_c1.is_err) {
-          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-        }
-        abort();
+      os_res_void__E__check__CheckError _c1 = os_fn_check__parse_one_forall_param_list_bang__h3(os_p_ck, os_l_xs_1, os_l_sp_2, os_p_out);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
-      os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__h3(os_p_ck, (((os_l_xs_1)->data) + ((size_t)(INT64_C(0)))), "type parameter");
-      if (_c2.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
-      }
-      os_fn_vec__push_bang__string__String__h3(os_p_out, _c2.ok);
       break;
     }
     case 0: {
       os_ast__Span os_l_sp_3 = _ms0->data.v_0.f1;
-      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_3, "SyntaxError: invalid $forall parameter");
-      if (_c3.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_3, "SyntaxError: invalid $forall parameter");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
       }
       abort();
       break;
     }
     case 1: {
       os_ast__Span os_l_sp_4 = _ms0->data.v_1.f1;
-      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_4, "SyntaxError: invalid $forall parameter");
-      if (_c4.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_4, "SyntaxError: invalid $forall parameter");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
       }
       abort();
       break;
     }
     case 2: {
       os_ast__Span os_l_sp_5 = _ms0->data.v_2.f1;
-      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_5, "SyntaxError: invalid $forall parameter");
-      if (_c5.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_5, "SyntaxError: invalid $forall parameter");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
       }
       abort();
       break;
     }
     case 3: {
       os_ast__Span os_l_sp_6 = _ms0->data.v_3.f1;
-      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_6, "SyntaxError: invalid $forall parameter");
-      if (_c6.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_6, "SyntaxError: invalid $forall parameter");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
       }
       abort();
       break;
@@ -83312,7 +86764,7 @@ static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_ban
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   {
     size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
     if (os_l_n_0 > ((size_t)(INT64_C(0)))) {
@@ -83323,45 +86775,59 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_list_bang__h3
         _if0 = os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$begin");
       }
       if (_if0) {
-        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_body_bang__h3(os_p_ck, os_p_tparams, os_p_xs, ((size_t)(INT64_C(1))), os_fn_string__clone__h3(os_p_aeff), os_fn_types__ty_clone__h3(os_p_aty), os_p_ut2);
+        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_body_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, ((size_t)(INT64_C(1))), os_fn_string__clone__h3(os_p_aeff), os_fn_types__ty_clone__h3(os_p_aty), os_p_ut2);
         if (_c1.is_err) {
           return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
         }
       } else {
-        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
-          os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_eff_bang__h3(os_p_ck, os_p_tparams, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+        if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$where")) {
+          os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_where_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
           if (_c2.is_err) {
             return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
           }
         } else {
-          bool _if3;
-          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
-            _if3 = (os_l_n_0 == ((size_t)(INT64_C(3))));
-          } else {
-            _if3 = false;
-          }
-          if (_if3) {
-            os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_forall_sig_bang__h3(os_p_ck, os_p_tparams, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
-            if (_c4.is_err) {
-              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+          if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$unsafe")) {
+            os_res_void__E__check__CheckError _c3 = os_fn_check__pass1_forall_unsafe_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_aeff, os_p_aty, os_p_ut2);
+            if (_c3.is_err) {
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
             }
           } else {
-            bool _if5;
-            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
-              _if5 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
-            } else {
-              _if5 = false;
-            }
-            if (_if5) {
-              os_res_void__E__check__CheckError _c6 = os_fn_check__pass1_forall_def_bang__h3(os_p_ck, os_p_tparams, os_p_xs, os_p_sp);
-              if (_c6.is_err) {
-                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$eff")) {
+              os_res_void__E__check__CheckError _c4 = os_fn_check__pass1_forall_eff_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+              if (_c4.is_err) {
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
               }
             } else {
-              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
-                os_res_void__E__check__CheckError _c7 = os_fn_check__pass1_forall_impl_bang__h3(os_p_ck, os_p_xs, os_p_sp);
-                if (_c7.is_err) {
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c7.err };
+              bool _if5;
+              if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$:")) {
+                _if5 = (os_l_n_0 == ((size_t)(INT64_C(3))));
+              } else {
+                _if5 = false;
+              }
+              if (_if5) {
+                os_res_void__E__check__CheckError _c6 = os_fn_check__pass1_forall_sig_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp, os_p_aeff, os_p_aty, os_p_ut2);
+                if (_c6.is_err) {
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+                }
+              } else {
+                bool _if7;
+                if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$def!")) {
+                  _if7 = (os_l_n_0 >= ((size_t)(INT64_C(3))));
+                } else {
+                  _if7 = false;
+                }
+                if (_if7) {
+                  os_res_void__E__check__CheckError _c8 = os_fn_check__pass1_forall_def_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp);
+                  if (_c8.is_err) {
+                    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                  }
+                } else {
+                  if (os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "$impl!")) {
+                    os_res_void__E__check__CheckError _c9 = os_fn_check__pass1_forall_impl_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, os_p_sp);
+                    if (_c9.is_err) {
+                      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c9.err };
+                    }
+                  }
                 }
               }
             }
@@ -83889,6 +87355,202 @@ static os_res_void__E__check__CheckError os_fn_check__parse_sig_def_bang__h3(os_
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static bool os_fn_types__struct_is_send_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->send_impls))), (&(((os_p_sd)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->send_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->send_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_sd)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__h3(os_p_visited, os_fn_string__clone__h3((&(((os_p_sd)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_n_1 = os_fn_vec__len__types__FieldDef((&(((os_p_sd)->fields))));
+          bool _lp4;
+          {
+            size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_i_2 < os_l_n_1) {
+                bool _if6;
+                if (os_fn_types__ty_is_send_v_q__h3(os_p_reg, (&((((((((os_p_sd)->fields)).data) + os_l_i_2))->ty))), os_p_visited)) {
+                  size_t _rc7 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+                  os_l_i_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__enum_is_send_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->send_impls))), (&(((os_p_ed)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->send_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->send_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_ed)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__h3(os_p_visited, os_fn_string__clone__h3((&(((os_p_ed)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_nv_1 = os_fn_vec__len__types__VariantDef((&(((os_p_ed)->variants))));
+          bool _lp4;
+          {
+            size_t os_l_vi_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_vi_2 < os_l_nv_1) {
+                bool _if6;
+                if (os_fn_types__variant_is_send_v_q__h3(os_p_reg, (((((os_p_ed)->variants)).data) + os_l_vi_2), os_p_visited)) {
+                  size_t _rc7 = (os_l_vi_2 + ((size_t)(INT64_C(1))));
+                  os_l_vi_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__struct_is_sync_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__StructDef const * os_p_sd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->sync_impls))), (&(((os_p_sd)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->sync_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->sync_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_sd)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__h3(os_p_visited, os_fn_string__clone__h3((&(((os_p_sd)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_n_1 = os_fn_vec__len__types__FieldDef((&(((os_p_sd)->fields))));
+          bool _lp4;
+          {
+            size_t os_l_i_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_i_2 < os_l_n_1) {
+                bool _if6;
+                if (os_fn_types__ty_is_sync_v_q__h3(os_p_reg, (&((((((((os_p_sd)->fields)).data) + os_l_i_2))->ty))), os_p_visited)) {
+                  size_t _rc7 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+                  os_l_i_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__enum_is_sync_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__EnumDef const * os_p_ed, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_slot_0 = os_fn_hashmap__find_slot__string__String__bool((&(((os_p_reg)->sync_impls))), (&(((os_p_ed)->name))));
+    bool _if1;
+    if (os_l_slot_0 < ((((os_p_reg)->sync_impls)).cap)) {
+      _if1 = (*((((((os_p_reg)->sync_impls)).vals) + os_l_slot_0)));
+    } else {
+      bool _if2;
+      if (os_fn_hashmap__contains_q__string__String__bool(((os_hashmap__HashMap__string__String__bool const *)(os_p_visited)), (&(((os_p_ed)->name))))) {
+        _if2 = true;
+      } else {
+        (void)(os_fn_hashmap__insert_bang__string__String__bool__h3(os_p_visited, os_fn_string__clone__h3((&(((os_p_ed)->name)))), true));
+        bool _lr3;
+        {
+          size_t os_l_nv_1 = os_fn_vec__len__types__VariantDef((&(((os_p_ed)->variants))));
+          bool _lp4;
+          {
+            size_t os_l_vi_2 = ((size_t)(INT64_C(0)));
+            while (1) {
+              bool _if5;
+              if (os_l_vi_2 < os_l_nv_1) {
+                bool _if6;
+                if (os_fn_types__variant_is_sync_v_q__h3(os_p_reg, (((((os_p_ed)->variants)).data) + os_l_vi_2), os_p_visited)) {
+                  size_t _rc7 = (os_l_vi_2 + ((size_t)(INT64_C(1))));
+                  os_l_vi_2 = _rc7;
+                  continue;
+                } else {
+                  _if6 = false;
+                }
+                _if5 = _if6;
+              } else {
+                _if5 = true;
+              }
+              _lp4 = _if5;
+              break;
+            }
+          }
+          _lr3 = _lp4;
+        }
+        _if2 = _lr3;
+      }
+      _if1 = _if2;
+    }
+    _lr0 = _if1;
+  }
+  return _lr0;
+}
+
 static void os_fn_vec__reserve_bang__ir__HandlerOpIR__h3(os_vec__Vec__ir__HandlerOpIR * os_p_v, size_t os_p_extra) {
   {
     size_t os_l_need_0 = (((os_p_v)->len) + os_p_extra);
@@ -83955,6 +87617,49 @@ static void os_fn_vec__reserve_bang__ir__HandlerT2Def__h3(os_vec__Vec__ir__Handl
       }
     }
   }
+}
+
+static os_res_void__E__check__CheckError os_fn_check__extract_impl_method_list_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_mxs, os_ast__Span os_p_sp, os_string__String * os_p_out_self, os_vec__Vec__ast__SExpr * os_p_out_body) {
+  if (os_fn_vec__len__ast__SExpr(os_p_mxs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(os_p_ck, os_p_sp, "SyntaxError: $impl! method must be ($def! (name params...) body...)");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  {
+    os_vec__Vec__ast__SExpr os_l_hsyms_0 = os_fn_vec__new__ast__SExpr();
+    os_res_void__E__check__CheckError _c1 = os_fn_check__extract_list_elems_bang__h3(os_p_ck, (((os_p_mxs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_hsyms_0)));
+    if (_c1.is_err) {
+      os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    if (os_fn_vec__len__ast__SExpr((&(os_l_hsyms_0))) >= ((size_t)(INT64_C(2)))) {
+      os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__h3(os_p_ck, (((os_l_hsyms_0).data) + ((size_t)(INT64_C(1)))), "self param");
+      if (_c2.is_err) {
+        os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      os_fn_check__set_str_field_bang__h3(os_p_out_self, _c2.ok);
+    }
+    {
+      size_t os_l_n_1 = os_fn_vec__len__ast__SExpr(os_p_mxs);
+      {
+        size_t os_l_i_2 = ((size_t)(INT64_C(2)));
+        while (1) {
+          if (os_l_i_2 < os_l_n_1) {
+            os_fn_vec__push_bang__ast__SExpr__h3(os_p_out_body, os_fn_ast__clone_sexpr__h3((((os_p_mxs)->data) + os_l_i_2)));
+            size_t _rc3 = (os_l_i_2 + ((size_t)(INT64_C(1))));
+            os_l_i_2 = _rc3;
+            continue;
+          }
+          break;
+        }
+      }
+    }
+    os_drop_vec__Vec__ast__SExpr(&os_l_hsyms_0);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
 static void os_fn_vec__push_bang__ir__GlobalIR__h3(os_vec__Vec__ir__GlobalIR * os_p_v, os_ir__GlobalIR os_p_val) {
@@ -84187,6 +87892,63 @@ static void os_fn_vec__reserve_bang__types__VariantDef__h3(os_vec__Vec__types__V
       }
     }
   }
+}
+
+static os_res_void__E__check__CheckError os_fn_check__enforce_where_bounds_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__Span os_p_sp) {
+  {
+    size_t os_l_nb_0 = os_fn_vec__len__check__WhereClause(os_p_bounds);
+    {
+      size_t os_l_i_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_1 < os_l_nb_0) {
+          {
+            os_string__String os_l_ts_2 = os_fn_string__new();
+            os_res_bool__E__check__CheckError _c0 = os_fn_check__check_one_where_bang__h3(os_p_ck, (((os_p_bounds)->data) + os_l_i_1), (&(os_l_ts_2)));
+            if (_c0.is_err) {
+              os_drop_string__String(&os_l_ts_2);
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+            }
+            if (!(_c0.ok)) {
+              {
+                os_string__String os_l_tnm_3 = os_fn_string__clone__h3((&((((((os_p_bounds)->data) + os_l_i_1))->trait_name))));
+                os_string__String os_l_msg_4 = os_fn_string__new();
+                bool _if1;
+                if (os_fn_string__eq_str_q((&(os_l_tnm_3)), "Send")) {
+                  _if1 = true;
+                } else {
+                  _if1 = os_fn_string__eq_str_q((&(os_l_tnm_3)), "Sync");
+                }
+                if (_if1) {
+                  os_fn_string__push_str_bang__h3((&(os_l_msg_4)), "ThreadSafetyError: type '");
+                } else {
+                  os_fn_string__push_str_bang__h3((&(os_l_msg_4)), "TraitError: type '");
+                }
+                os_fn_string__push_str_bang__h3((&(os_l_msg_4)), os_fn_string__as_cstr((&(os_l_ts_2))));
+                os_fn_string__push_str_bang__h3((&(os_l_msg_4)), "' does not implement ");
+                os_fn_string__push_str_bang__h3((&(os_l_msg_4)), os_fn_string__as_cstr((&(os_l_tnm_3))));
+                os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, os_fn_string__as_cstr((&(os_l_msg_4))));
+                if (_c2.is_err) {
+                  os_drop_string__String(&os_l_msg_4);
+                  os_drop_string__String(&os_l_tnm_3);
+                  os_drop_string__String(&os_l_ts_2);
+                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+                }
+                abort();
+                os_drop_string__String(&os_l_msg_4);
+                os_drop_string__String(&os_l_tnm_3);
+              }
+            }
+            os_drop_string__String(&os_l_ts_2);
+          }
+          size_t _rc3 = (os_l_i_1 + ((size_t)(INT64_C(1))));
+          os_l_i_1 = _rc3;
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
 static size_t os_fn_check__find_abort_var_base__h3(os_check__Checker const * os_p_ck, os_string__String const * os_p_eff_nm) {
@@ -85959,7 +89721,68 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_list_conc_bang
   return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = false, .ok = _if0 };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_list_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_vec__Vec__string__String * os_p_out) {
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) != ((size_t)(INT64_C(2)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(os_p_ck, os_p_sp, "SyntaxError: $forall parameter must be T or (T Type); use $where ((Trait T)) for trait bounds");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  if (!(os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "Type"))) {
+    os_res_never__E__check__CheckError _c1 = os_fn_check__fail_str_bang__h2(os_p_ck, os_p_sp, "SyntaxError: $forall parameter must be T or (T Type); use $where ((Trait T)) for trait bounds");
+    if (_c1.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    abort();
+  }
+  os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "type parameter");
+  if (_c2.is_err) {
+    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+  }
+  os_fn_vec__push_bang__string__String__h2(os_p_out, _c2.ok);
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_where_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $where expects constraint list and body");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  {
+    os_vec__Vec__check__WhereClause os_l_nb_0 = os_fn_check__clone_where_vec__h2(os_p_bounds);
+    os_res_void__E__check__CheckError _c1 = os_fn_check__parse_where_list_bang__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_nb_0)));
+    if (_c1.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_nb_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__h2(os_p_ck, os_p_tparams, (&(os_l_nb_0)), os_p_xs, ((size_t)(INT64_C(2))), os_fn_string__clone__h2(os_p_aeff), os_fn_types__ty_clone__h2(os_p_aty), os_p_ut2);
+    if (_c2.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_nb_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+    }
+    os_drop_vec__Vec__check__WhereClause(&os_l_nb_0);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_unsafe_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+  {
+    bool os_l_prev_0 = ((os_p_ck)->in_unsafe);
+    ((os_p_ck)->in_unsafe) = true;
+    os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_body_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, ((size_t)(INT64_C(1))), os_fn_string__clone__h2(os_p_aeff), os_fn_types__ty_clone__h2(os_p_aty), os_p_ut2);
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    ((os_p_ck)->in_unsafe) = os_l_prev_0;
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
     os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $eff expects effect list and body");
     if (_c0.is_err) {
@@ -85977,7 +89800,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h2(
       os_drop_string__String(&os_l_nae_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
     }
-    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__h2(os_p_ck, os_p_tparams, os_p_xs, ((size_t)(INT64_C(2))), os_l_nae_0, os_l_nat_1, os_l_nut2_2);
+    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, ((size_t)(INT64_C(2))), os_l_nae_0, os_l_nat_1, os_l_nut2_2);
     if (_c2.is_err) {
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
@@ -85985,7 +89808,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h2(
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   {
     os_res_string__String__E__check__CheckError _c0 = os_fn_check__expect_sym__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "generic declaration");
     if (_c0.is_err) {
@@ -85996,7 +89819,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h2(
       {
         os_string__String os_l_canon_1 = os_fn_check__qualify_in_cur_mod__h2(((os_check__Checker const *)(os_p_ck)), (&(os_l_nm_0)));
         os_fn_check__register_local_def_bang__h2(os_p_ck, (&(os_l_nm_0)), (&(os_l_canon_1)));
-        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_bang__h2(os_p_ck, os_p_tparams, (&(os_l_canon_1)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), os_p_aeff, os_p_aty, os_p_ut2);
+        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, (&(os_l_canon_1)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), os_p_aeff, os_p_aty, os_p_ut2);
         if (_c1.is_err) {
           os_drop_string__String(&os_l_canon_1);
           os_drop_string__String(&os_l_nm_0);
@@ -86010,58 +89833,111 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h2(
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_def_lhs_bang__h2(os_p_ck, os_p_tparams, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), os_p_xs, os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+  os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_def_lhs_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), os_p_xs, os_p_sp);
   if (_c0.is_err) {
     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  if (os_fn_vec__len__ast__SExpr(os_p_xs) >= ((size_t)(INT64_C(4)))) {
-    {
-      os_res_string__String__E__check__CheckError _c0 = os_fn_check__expect_sym__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "trait name");
-      if (_c0.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
-      }
-      os_string__String os_l_trait_nm_0 = _c0.ok;
-      os_res_string__String__E__check__CheckError _c1 = os_fn_check__expect_sym__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), "target type");
-      if (_c1.is_err) {
-        os_drop_string__String(&os_l_trait_nm_0);
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-      }
-      os_string__String os_l_target_nm_1 = _c1.ok;
-      if (os_fn_string__eq_str_q((&(os_l_trait_nm_0)), "Drop")) {
-        {
-          os_string__String os_l_canon_2 = os_fn_check__qualify_in_cur_mod__h2(((os_check__Checker const *)(os_p_ck)), (&(os_l_target_nm_1)));
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+  {
+    size_t os_l_nx_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
+    if (os_l_nx_0 >= ((size_t)(INT64_C(3)))) {
+      {
+        os_res_string__String__E__check__CheckError _c0 = os_fn_check__expect_sym__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "trait name");
+        if (_c0.is_err) {
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+        }
+        os_string__String os_l_trait_nm_1 = _c0.ok;
+        os_res_string__String__E__check__CheckError _c1 = os_fn_check__expect_sym__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), "target type");
+        if (_c1.is_err) {
+          os_drop_string__String(&os_l_trait_nm_1);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+        }
+        os_string__String os_l_target_nm_2 = _c1.ok;
+        os_res_bool__E__check__CheckError _c2 = os_fn_check__is_marker_trait_q__h2((&(os_l_trait_nm_1)));
+        if (_c2.is_err) {
+          os_drop_string__String(&os_l_target_nm_2);
+          os_drop_string__String(&os_l_trait_nm_1);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+        }
+        if (_c2.ok) {
           {
-            size_t os_l_gslot_3 = os_fn_hashmap__find_slot__string__String__check__GenStructDef((&(((os_p_ck)->gen_structs))), (&(os_l_canon_2)));
-            if (os_l_gslot_3 < ((((os_p_ck)->gen_structs)).cap)) {
+            bool _if3;
+            if (os_fn_string__eq_str_q((&(os_l_trait_nm_1)), "!Send")) {
+              _if3 = true;
+            } else {
+              _if3 = os_fn_string__eq_str_q((&(os_l_trait_nm_1)), "!Sync");
+            }
+            bool os_l_is_neg_3 = _if3;
+            os_string__String os_l_canon_4 = os_fn_check__qualify_in_cur_mod__h2(((os_check__Checker const *)(os_p_ck)), (&(os_l_target_nm_2)));
+            bool _if4;
+            if (!(os_l_is_neg_3)) {
+              _if4 = (!(((os_p_ck)->in_unsafe)));
+            } else {
+              _if4 = false;
+            }
+            if (_if4) {
+              os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str2_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SafetyError: implementing '", os_fn_string__as_cstr((&(os_l_trait_nm_1))), "' requires $unsafe");
+              if (_c5.is_err) {
+                os_drop_string__String(&os_l_canon_4);
+                os_drop_string__String(&os_l_target_nm_2);
+                os_drop_string__String(&os_l_trait_nm_1);
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+              }
+              abort();
+            }
+            os_res_void__E__check__CheckError _c6 = os_fn_check__reg_gen_marker_impl_bang__h2(os_p_ck, (&(os_l_canon_4)), ((os_check__GenMarkerImpl){ ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h2(os_p_tparams), os_fn_check__clone_where_vec__h2(os_p_bounds), os_l_trait_nm_1, os_l_is_neg_3 }));
+            if (_c6.is_err) {
+              os_drop_string__String(&os_l_canon_4);
+              os_drop_string__String(&os_l_target_nm_2);
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            }
+            os_drop_string__String(&os_l_canon_4);
+          }
+        } else {
+          {
+            bool _if7;
+            if (os_l_nx_0 >= ((size_t)(INT64_C(4)))) {
+              _if7 = os_fn_string__eq_str_q((&(os_l_trait_nm_1)), "Drop");
+            } else {
+              _if7 = false;
+            }
+            if (_if7) {
               {
-                os_string__String os_l_self_nm_4 = os_fn_string__from_str__h2("self");
-                os_vec__Vec__ast__SExpr os_l_dbody_5 = os_fn_vec__new__ast__SExpr();
-                os_res_void__E__check__CheckError _c2 = os_fn_check__extract_impl_method_bang__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_4)), (&(os_l_dbody_5)));
-                if (_c2.is_err) {
-                  os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-                  os_drop_string__String(&os_l_self_nm_4);
-                  os_drop_string__String(&os_l_canon_2);
-                  os_drop_string__String(&os_l_target_nm_1);
-                  os_drop_string__String(&os_l_trait_nm_0);
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+                os_string__String os_l_canon_5 = os_fn_check__qualify_in_cur_mod__h2(((os_check__Checker const *)(os_p_ck)), (&(os_l_target_nm_2)));
+                {
+                  size_t os_l_gslot_6 = os_fn_hashmap__find_slot__string__String__check__GenStructDef((&(((os_p_ck)->gen_structs))), (&(os_l_canon_5)));
+                  if (os_l_gslot_6 < ((((os_p_ck)->gen_structs)).cap)) {
+                    {
+                      os_string__String os_l_self_nm_7 = os_fn_string__from_str__h2("self");
+                      os_vec__Vec__ast__SExpr os_l_dbody_8 = os_fn_vec__new__ast__SExpr();
+                      os_res_void__E__check__CheckError _c8 = os_fn_check__extract_impl_method_bang__h2(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_7)), (&(os_l_dbody_8)));
+                      if (_c8.is_err) {
+                        os_drop_vec__Vec__ast__SExpr(&os_l_dbody_8);
+                        os_drop_string__String(&os_l_self_nm_7);
+                        os_drop_string__String(&os_l_canon_5);
+                        os_drop_string__String(&os_l_target_nm_2);
+                        os_drop_string__String(&os_l_trait_nm_1);
+                        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                      }
+                      (((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->has_drop) = true;
+                      os_fn_check__set_str_field_bang__h2((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->drop_self))), os_l_self_nm_7);
+                      os_drop_vec__Vec__ast__SExpr(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->drop_body))))));
+                      (*(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->drop_body))))))) = os_l_dbody_8;
+                    }
+                  }
                 }
-                (((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->has_drop) = true;
-                os_fn_check__set_str_field_bang__h2((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->drop_self))), os_l_self_nm_4);
-                os_drop_vec__Vec__ast__SExpr(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->drop_body))))));
-                (*(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->drop_body))))))) = os_l_dbody_5;
+                os_drop_string__String(&os_l_canon_5);
               }
             }
+            os_drop_string__String(&os_l_trait_nm_1);
           }
-          os_drop_string__String(&os_l_canon_2);
         }
+        os_drop_string__String(&os_l_target_nm_2);
       }
-      os_drop_string__String(&os_l_target_nm_1);
-      os_drop_string__String(&os_l_trait_nm_0);
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
@@ -86453,6 +90329,68 @@ static os_res_void__E__check__CheckError os_fn_check__parse_one_sig_op_bang__h2(
     default: abort();
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static bool os_fn_types__variant_is_send_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_nf_0 = os_fn_vec__len__types__Ty((&(((os_p_vd)->fields))));
+    bool _lp1;
+    {
+      size_t os_l_fi_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        bool _if2;
+        if (os_l_fi_1 < os_l_nf_0) {
+          bool _if3;
+          if (os_fn_types__ty_is_send_v_q__h2(os_p_reg, (((((os_p_vd)->fields)).data) + os_l_fi_1), os_p_visited)) {
+            size_t _rc4 = (os_l_fi_1 + ((size_t)(INT64_C(1))));
+            os_l_fi_1 = _rc4;
+            continue;
+          } else {
+            _if3 = false;
+          }
+          _if2 = _if3;
+        } else {
+          _if2 = true;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__variant_is_sync_v_q__h2(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_nf_0 = os_fn_vec__len__types__Ty((&(((os_p_vd)->fields))));
+    bool _lp1;
+    {
+      size_t os_l_fi_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        bool _if2;
+        if (os_l_fi_1 < os_l_nf_0) {
+          bool _if3;
+          if (os_fn_types__ty_is_sync_v_q__h2(os_p_reg, (((((os_p_vd)->fields)).data) + os_l_fi_1), os_p_visited)) {
+            size_t _rc4 = (os_l_fi_1 + ((size_t)(INT64_C(1))));
+            os_l_fi_1 = _rc4;
+            continue;
+          } else {
+            _if3 = false;
+          }
+          _if2 = _if3;
+        } else {
+          _if2 = true;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+  }
+  return _lr0;
 }
 
 static void os_fn_vec__reserve_bang__ir__GlobalIR__h2(os_vec__Vec__ir__GlobalIR * os_p_v, size_t os_p_extra) {
@@ -88004,10 +91942,59 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_spawn_b
               }
               abort();
             }
-            os_ir__ExprIR _lr12;
+            os_res_void__E__check__CheckError _c12 = os_fn_check__apply_gen_marker_impls_bang__h2(os_p_ck);
+            if (_c12.is_err) {
+              os_drop_types__Ty(&os_l_aty_7);
+              os_drop_string__String(&os_l_aeff_6);
+              os_drop_types__Ty(&os_l_rty_5);
+              os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
+              os_drop_string__String(&os_l_fcn_3);
+              os_drop_string__String(&os_l_res_1);
+              os_drop_string__String(&os_l_raw_fn_0);
+              return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c12.err };
+            }
+            if (!(os_fn_types__ty_is_send_q__h2((&(((os_p_ck)->reg))), (&(os_l_aty_7))))) {
+              {
+                os_string__String os_l_ts_8 = os_fn_types__ty_to_string__h2((&(os_l_aty_7)));
+                os_res_never__E__check__CheckError _c13 = os_fn_check__fail_str2_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "ThreadSafetyError: thread argument type '", os_fn_string__as_cstr((&(os_l_ts_8))), "' does not implement Send");
+                if (_c13.is_err) {
+                  os_drop_string__String(&os_l_ts_8);
+                  os_drop_types__Ty(&os_l_aty_7);
+                  os_drop_string__String(&os_l_aeff_6);
+                  os_drop_types__Ty(&os_l_rty_5);
+                  os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
+                  os_drop_string__String(&os_l_fcn_3);
+                  os_drop_string__String(&os_l_res_1);
+                  os_drop_string__String(&os_l_raw_fn_0);
+                  return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                }
+                abort();
+                os_drop_string__String(&os_l_ts_8);
+              }
+            }
+            if (!(os_fn_types__ty_is_send_q__h2((&(((os_p_ck)->reg))), (&(os_l_rty_5))))) {
+              {
+                os_string__String os_l_ts_9 = os_fn_types__ty_to_string__h2((&(os_l_rty_5)));
+                os_res_never__E__check__CheckError _c14 = os_fn_check__fail_str2_bang__h2(((os_check__Checker const *)(os_p_ck)), os_p_sp, "ThreadSafetyError: thread return type '", os_fn_string__as_cstr((&(os_l_ts_9))), "' does not implement Send");
+                if (_c14.is_err) {
+                  os_drop_string__String(&os_l_ts_9);
+                  os_drop_types__Ty(&os_l_aty_7);
+                  os_drop_string__String(&os_l_aeff_6);
+                  os_drop_types__Ty(&os_l_rty_5);
+                  os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
+                  os_drop_string__String(&os_l_fcn_3);
+                  os_drop_string__String(&os_l_res_1);
+                  os_drop_string__String(&os_l_raw_fn_0);
+                  return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c14.err };
+                }
+                abort();
+                os_drop_string__String(&os_l_ts_9);
+              }
+            }
+            os_ir__ExprIR _lr15;
             {
-              os_res_ir__ExprIR__E__check__CheckError _c13 = os_fn_check__check_expr_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), (&(os_l_aty_7)));
-              if (_c13.is_err) {
+              os_res_ir__ExprIR__E__check__CheckError _c16 = os_fn_check__check_expr_bang__h2(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), (&(os_l_aty_7)));
+              if (_c16.is_err) {
                 os_drop_types__Ty(&os_l_aty_7);
                 os_drop_string__String(&os_l_aeff_6);
                 os_drop_types__Ty(&os_l_rty_5);
@@ -88015,23 +92002,23 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_spawn_b
                 os_drop_string__String(&os_l_fcn_3);
                 os_drop_string__String(&os_l_res_1);
                 os_drop_string__String(&os_l_raw_fn_0);
-                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c16.err };
               }
-              os_ir__ExprIR os_l_arg_ir_8 = _c13.ok;
-              os_types__Ty os_l_jht_9 = os_fn_types__t_join_handle__h2(os_l_rty_5);
-              os_fn_types__register_jh_bang__h2((&(((os_p_ck)->reg))), (&(os_l_jht_9)));
-              os_fn_types__register_drop_bang__h2((&(((os_p_ck)->reg))), (&(os_l_jht_9)));
-              os_res_ir__ExprIR__E__check__CheckError _c14 = os_fn_check__maybe_coerce__h2(((os_check__Checker const *)(os_p_ck)), os_fn_ir__mk_thread_spawn__h2(os_l_fcn_3, os_l_arg_ir_8, os_l_aty_7, os_l_jht_9), os_p_has_exp, os_p_expected, os_p_sp);
-              if (_c14.is_err) {
+              os_ir__ExprIR os_l_arg_ir_10 = _c16.ok;
+              os_types__Ty os_l_jht_11 = os_fn_types__t_join_handle__h2(os_l_rty_5);
+              os_fn_types__register_jh_bang__h2((&(((os_p_ck)->reg))), (&(os_l_jht_11)));
+              os_fn_types__register_drop_bang__h2((&(((os_p_ck)->reg))), (&(os_l_jht_11)));
+              os_res_ir__ExprIR__E__check__CheckError _c17 = os_fn_check__maybe_coerce__h2(((os_check__Checker const *)(os_p_ck)), os_fn_ir__mk_thread_spawn__h2(os_l_fcn_3, os_l_arg_ir_10, os_l_aty_7, os_l_jht_11), os_p_has_exp, os_p_expected, os_p_sp);
+              if (_c17.is_err) {
                 os_drop_string__String(&os_l_aeff_6);
                 os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
                 os_drop_string__String(&os_l_res_1);
                 os_drop_string__String(&os_l_raw_fn_0);
-                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c14.err };
+                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c17.err };
               }
-              _lr12 = _c14.ok;
+              _lr15 = _c17.ok;
             }
-            _lr9 = _lr12;
+            _lr9 = _lr15;
           }
           _lr6 = _lr9;
           os_drop_string__String(&os_l_aeff_6);
@@ -88462,7 +92449,68 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_call_or_ctor_b
   return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = false, .ok = _lr0 };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_list_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_vec__Vec__string__String * os_p_out) {
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) != ((size_t)(INT64_C(2)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(os_p_ck, os_p_sp, "SyntaxError: $forall parameter must be T or (T Type); use $where ((Trait T)) for trait bounds");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  if (!(os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "Type"))) {
+    os_res_never__E__check__CheckError _c1 = os_fn_check__fail_str_bang__def(os_p_ck, os_p_sp, "SyntaxError: $forall parameter must be T or (T Type); use $where ((Trait T)) for trait bounds");
+    if (_c1.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    abort();
+  }
+  os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "type parameter");
+  if (_c2.is_err) {
+    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+  }
+  os_fn_vec__push_bang__string__String__def(os_p_out, _c2.ok);
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_where_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $where expects constraint list and body");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  {
+    os_vec__Vec__check__WhereClause os_l_nb_0 = os_fn_check__clone_where_vec__def(os_p_bounds);
+    os_res_void__E__check__CheckError _c1 = os_fn_check__parse_where_list_bang__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_nb_0)));
+    if (_c1.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_nb_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__def(os_p_ck, os_p_tparams, (&(os_l_nb_0)), os_p_xs, ((size_t)(INT64_C(2))), os_fn_string__clone__def(os_p_aeff), os_fn_types__ty_clone__def(os_p_aty), os_p_ut2);
+    if (_c2.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_nb_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+    }
+    os_drop_vec__Vec__check__WhereClause(&os_l_nb_0);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_unsafe_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+  {
+    bool os_l_prev_0 = ((os_p_ck)->in_unsafe);
+    ((os_p_ck)->in_unsafe) = true;
+    os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_body_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, ((size_t)(INT64_C(1))), os_fn_string__clone__def(os_p_aeff), os_fn_types__ty_clone__def(os_p_aty), os_p_ut2);
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    ((os_p_ck)->in_unsafe) = os_l_prev_0;
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
     os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $eff expects effect list and body");
     if (_c0.is_err) {
@@ -88480,7 +92528,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__def
       os_drop_string__String(&os_l_nae_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
     }
-    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__def(os_p_ck, os_p_tparams, os_p_xs, ((size_t)(INT64_C(2))), os_l_nae_0, os_l_nat_1, os_l_nut2_2);
+    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, ((size_t)(INT64_C(2))), os_l_nae_0, os_l_nat_1, os_l_nut2_2);
     if (_c2.is_err) {
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
@@ -88488,7 +92536,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__def
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   {
     os_res_string__String__E__check__CheckError _c0 = os_fn_check__expect_sym__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "generic declaration");
     if (_c0.is_err) {
@@ -88499,7 +92547,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__def
       {
         os_string__String os_l_canon_1 = os_fn_check__qualify_in_cur_mod__def(((os_check__Checker const *)(os_p_ck)), (&(os_l_nm_0)));
         os_fn_check__register_local_def_bang__def(os_p_ck, (&(os_l_nm_0)), (&(os_l_canon_1)));
-        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_bang__def(os_p_ck, os_p_tparams, (&(os_l_canon_1)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), os_p_aeff, os_p_aty, os_p_ut2);
+        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_bang__def(os_p_ck, os_p_tparams, os_p_bounds, (&(os_l_canon_1)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), os_p_aeff, os_p_aty, os_p_ut2);
         if (_c1.is_err) {
           os_drop_string__String(&os_l_canon_1);
           os_drop_string__String(&os_l_nm_0);
@@ -88513,58 +92561,111 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__def
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_def_lhs_bang__def(os_p_ck, os_p_tparams, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), os_p_xs, os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+  os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_def_lhs_bang__def(os_p_ck, os_p_tparams, os_p_bounds, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), os_p_xs, os_p_sp);
   if (_c0.is_err) {
     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  if (os_fn_vec__len__ast__SExpr(os_p_xs) >= ((size_t)(INT64_C(4)))) {
-    {
-      os_res_string__String__E__check__CheckError _c0 = os_fn_check__expect_sym__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "trait name");
-      if (_c0.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
-      }
-      os_string__String os_l_trait_nm_0 = _c0.ok;
-      os_res_string__String__E__check__CheckError _c1 = os_fn_check__expect_sym__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), "target type");
-      if (_c1.is_err) {
-        os_drop_string__String(&os_l_trait_nm_0);
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-      }
-      os_string__String os_l_target_nm_1 = _c1.ok;
-      if (os_fn_string__eq_str_q((&(os_l_trait_nm_0)), "Drop")) {
-        {
-          os_string__String os_l_canon_2 = os_fn_check__qualify_in_cur_mod__def(((os_check__Checker const *)(os_p_ck)), (&(os_l_target_nm_1)));
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+  {
+    size_t os_l_nx_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
+    if (os_l_nx_0 >= ((size_t)(INT64_C(3)))) {
+      {
+        os_res_string__String__E__check__CheckError _c0 = os_fn_check__expect_sym__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "trait name");
+        if (_c0.is_err) {
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+        }
+        os_string__String os_l_trait_nm_1 = _c0.ok;
+        os_res_string__String__E__check__CheckError _c1 = os_fn_check__expect_sym__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), "target type");
+        if (_c1.is_err) {
+          os_drop_string__String(&os_l_trait_nm_1);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+        }
+        os_string__String os_l_target_nm_2 = _c1.ok;
+        os_res_bool__E__check__CheckError _c2 = os_fn_check__is_marker_trait_q__def((&(os_l_trait_nm_1)));
+        if (_c2.is_err) {
+          os_drop_string__String(&os_l_target_nm_2);
+          os_drop_string__String(&os_l_trait_nm_1);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+        }
+        if (_c2.ok) {
           {
-            size_t os_l_gslot_3 = os_fn_hashmap__find_slot__string__String__check__GenStructDef((&(((os_p_ck)->gen_structs))), (&(os_l_canon_2)));
-            if (os_l_gslot_3 < ((((os_p_ck)->gen_structs)).cap)) {
+            bool _if3;
+            if (os_fn_string__eq_str_q((&(os_l_trait_nm_1)), "!Send")) {
+              _if3 = true;
+            } else {
+              _if3 = os_fn_string__eq_str_q((&(os_l_trait_nm_1)), "!Sync");
+            }
+            bool os_l_is_neg_3 = _if3;
+            os_string__String os_l_canon_4 = os_fn_check__qualify_in_cur_mod__def(((os_check__Checker const *)(os_p_ck)), (&(os_l_target_nm_2)));
+            bool _if4;
+            if (!(os_l_is_neg_3)) {
+              _if4 = (!(((os_p_ck)->in_unsafe)));
+            } else {
+              _if4 = false;
+            }
+            if (_if4) {
+              os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str2_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SafetyError: implementing '", os_fn_string__as_cstr((&(os_l_trait_nm_1))), "' requires $unsafe");
+              if (_c5.is_err) {
+                os_drop_string__String(&os_l_canon_4);
+                os_drop_string__String(&os_l_target_nm_2);
+                os_drop_string__String(&os_l_trait_nm_1);
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+              }
+              abort();
+            }
+            os_res_void__E__check__CheckError _c6 = os_fn_check__reg_gen_marker_impl_bang__def(os_p_ck, (&(os_l_canon_4)), ((os_check__GenMarkerImpl){ ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__def(os_p_tparams), os_fn_check__clone_where_vec__def(os_p_bounds), os_l_trait_nm_1, os_l_is_neg_3 }));
+            if (_c6.is_err) {
+              os_drop_string__String(&os_l_canon_4);
+              os_drop_string__String(&os_l_target_nm_2);
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            }
+            os_drop_string__String(&os_l_canon_4);
+          }
+        } else {
+          {
+            bool _if7;
+            if (os_l_nx_0 >= ((size_t)(INT64_C(4)))) {
+              _if7 = os_fn_string__eq_str_q((&(os_l_trait_nm_1)), "Drop");
+            } else {
+              _if7 = false;
+            }
+            if (_if7) {
               {
-                os_string__String os_l_self_nm_4 = os_fn_string__from_str__def("self");
-                os_vec__Vec__ast__SExpr os_l_dbody_5 = os_fn_vec__new__ast__SExpr();
-                os_res_void__E__check__CheckError _c2 = os_fn_check__extract_impl_method_bang__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_4)), (&(os_l_dbody_5)));
-                if (_c2.is_err) {
-                  os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-                  os_drop_string__String(&os_l_self_nm_4);
-                  os_drop_string__String(&os_l_canon_2);
-                  os_drop_string__String(&os_l_target_nm_1);
-                  os_drop_string__String(&os_l_trait_nm_0);
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+                os_string__String os_l_canon_5 = os_fn_check__qualify_in_cur_mod__def(((os_check__Checker const *)(os_p_ck)), (&(os_l_target_nm_2)));
+                {
+                  size_t os_l_gslot_6 = os_fn_hashmap__find_slot__string__String__check__GenStructDef((&(((os_p_ck)->gen_structs))), (&(os_l_canon_5)));
+                  if (os_l_gslot_6 < ((((os_p_ck)->gen_structs)).cap)) {
+                    {
+                      os_string__String os_l_self_nm_7 = os_fn_string__from_str__def("self");
+                      os_vec__Vec__ast__SExpr os_l_dbody_8 = os_fn_vec__new__ast__SExpr();
+                      os_res_void__E__check__CheckError _c8 = os_fn_check__extract_impl_method_bang__def(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_7)), (&(os_l_dbody_8)));
+                      if (_c8.is_err) {
+                        os_drop_vec__Vec__ast__SExpr(&os_l_dbody_8);
+                        os_drop_string__String(&os_l_self_nm_7);
+                        os_drop_string__String(&os_l_canon_5);
+                        os_drop_string__String(&os_l_target_nm_2);
+                        os_drop_string__String(&os_l_trait_nm_1);
+                        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                      }
+                      (((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->has_drop) = true;
+                      os_fn_check__set_str_field_bang__def((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->drop_self))), os_l_self_nm_7);
+                      os_drop_vec__Vec__ast__SExpr(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->drop_body))))));
+                      (*(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->drop_body))))))) = os_l_dbody_8;
+                    }
+                  }
                 }
-                (((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->has_drop) = true;
-                os_fn_check__set_str_field_bang__def((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->drop_self))), os_l_self_nm_4);
-                os_drop_vec__Vec__ast__SExpr(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->drop_body))))));
-                (*(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->drop_body))))))) = os_l_dbody_5;
+                os_drop_string__String(&os_l_canon_5);
               }
             }
+            os_drop_string__String(&os_l_trait_nm_1);
           }
-          os_drop_string__String(&os_l_canon_2);
         }
+        os_drop_string__String(&os_l_target_nm_2);
       }
-      os_drop_string__String(&os_l_target_nm_1);
-      os_drop_string__String(&os_l_trait_nm_0);
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
@@ -88936,6 +93037,68 @@ static os_res_void__E__check__CheckError os_fn_check__parse_one_sig_op_bang__def
     default: abort();
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static bool os_fn_types__variant_is_send_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_nf_0 = os_fn_vec__len__types__Ty((&(((os_p_vd)->fields))));
+    bool _lp1;
+    {
+      size_t os_l_fi_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        bool _if2;
+        if (os_l_fi_1 < os_l_nf_0) {
+          bool _if3;
+          if (os_fn_types__ty_is_send_v_q__def(os_p_reg, (((((os_p_vd)->fields)).data) + os_l_fi_1), os_p_visited)) {
+            size_t _rc4 = (os_l_fi_1 + ((size_t)(INT64_C(1))));
+            os_l_fi_1 = _rc4;
+            continue;
+          } else {
+            _if3 = false;
+          }
+          _if2 = _if3;
+        } else {
+          _if2 = true;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__variant_is_sync_v_q__def(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_nf_0 = os_fn_vec__len__types__Ty((&(((os_p_vd)->fields))));
+    bool _lp1;
+    {
+      size_t os_l_fi_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        bool _if2;
+        if (os_l_fi_1 < os_l_nf_0) {
+          bool _if3;
+          if (os_fn_types__ty_is_sync_v_q__def(os_p_reg, (((((os_p_vd)->fields)).data) + os_l_fi_1), os_p_visited)) {
+            size_t _rc4 = (os_l_fi_1 + ((size_t)(INT64_C(1))));
+            os_l_fi_1 = _rc4;
+            continue;
+          } else {
+            _if3 = false;
+          }
+          _if2 = _if3;
+        } else {
+          _if2 = true;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+  }
+  return _lr0;
 }
 
 static void os_fn_vec__reserve_bang__ir__GlobalIR__def(os_vec__Vec__ir__GlobalIR * os_p_v, size_t os_p_extra) {
@@ -90157,10 +94320,59 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_spawn_b
               }
               abort();
             }
-            os_ir__ExprIR _lr12;
+            os_res_void__E__check__CheckError _c12 = os_fn_check__apply_gen_marker_impls_bang__def(os_p_ck);
+            if (_c12.is_err) {
+              os_drop_types__Ty(&os_l_aty_7);
+              os_drop_string__String(&os_l_aeff_6);
+              os_drop_types__Ty(&os_l_rty_5);
+              os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
+              os_drop_string__String(&os_l_fcn_3);
+              os_drop_string__String(&os_l_res_1);
+              os_drop_string__String(&os_l_raw_fn_0);
+              return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c12.err };
+            }
+            if (!(os_fn_types__ty_is_send_q__def((&(((os_p_ck)->reg))), (&(os_l_aty_7))))) {
+              {
+                os_string__String os_l_ts_8 = os_fn_types__ty_to_string__def((&(os_l_aty_7)));
+                os_res_never__E__check__CheckError _c13 = os_fn_check__fail_str2_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "ThreadSafetyError: thread argument type '", os_fn_string__as_cstr((&(os_l_ts_8))), "' does not implement Send");
+                if (_c13.is_err) {
+                  os_drop_string__String(&os_l_ts_8);
+                  os_drop_types__Ty(&os_l_aty_7);
+                  os_drop_string__String(&os_l_aeff_6);
+                  os_drop_types__Ty(&os_l_rty_5);
+                  os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
+                  os_drop_string__String(&os_l_fcn_3);
+                  os_drop_string__String(&os_l_res_1);
+                  os_drop_string__String(&os_l_raw_fn_0);
+                  return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                }
+                abort();
+                os_drop_string__String(&os_l_ts_8);
+              }
+            }
+            if (!(os_fn_types__ty_is_send_q__def((&(((os_p_ck)->reg))), (&(os_l_rty_5))))) {
+              {
+                os_string__String os_l_ts_9 = os_fn_types__ty_to_string__def((&(os_l_rty_5)));
+                os_res_never__E__check__CheckError _c14 = os_fn_check__fail_str2_bang__def(((os_check__Checker const *)(os_p_ck)), os_p_sp, "ThreadSafetyError: thread return type '", os_fn_string__as_cstr((&(os_l_ts_9))), "' does not implement Send");
+                if (_c14.is_err) {
+                  os_drop_string__String(&os_l_ts_9);
+                  os_drop_types__Ty(&os_l_aty_7);
+                  os_drop_string__String(&os_l_aeff_6);
+                  os_drop_types__Ty(&os_l_rty_5);
+                  os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
+                  os_drop_string__String(&os_l_fcn_3);
+                  os_drop_string__String(&os_l_res_1);
+                  os_drop_string__String(&os_l_raw_fn_0);
+                  return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c14.err };
+                }
+                abort();
+                os_drop_string__String(&os_l_ts_9);
+              }
+            }
+            os_ir__ExprIR _lr15;
             {
-              os_res_ir__ExprIR__E__check__CheckError _c13 = os_fn_check__check_expr_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), (&(os_l_aty_7)));
-              if (_c13.is_err) {
+              os_res_ir__ExprIR__E__check__CheckError _c16 = os_fn_check__check_expr_bang__def(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), (&(os_l_aty_7)));
+              if (_c16.is_err) {
                 os_drop_types__Ty(&os_l_aty_7);
                 os_drop_string__String(&os_l_aeff_6);
                 os_drop_types__Ty(&os_l_rty_5);
@@ -90168,23 +94380,23 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_spawn_b
                 os_drop_string__String(&os_l_fcn_3);
                 os_drop_string__String(&os_l_res_1);
                 os_drop_string__String(&os_l_raw_fn_0);
-                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c16.err };
               }
-              os_ir__ExprIR os_l_arg_ir_8 = _c13.ok;
-              os_types__Ty os_l_jht_9 = os_fn_types__t_join_handle__def(os_l_rty_5);
-              os_fn_types__register_jh_bang__def((&(((os_p_ck)->reg))), (&(os_l_jht_9)));
-              os_fn_types__register_drop_bang__def((&(((os_p_ck)->reg))), (&(os_l_jht_9)));
-              os_res_ir__ExprIR__E__check__CheckError _c14 = os_fn_check__maybe_coerce__def(((os_check__Checker const *)(os_p_ck)), os_fn_ir__mk_thread_spawn__def(os_l_fcn_3, os_l_arg_ir_8, os_l_aty_7, os_l_jht_9), os_p_has_exp, os_p_expected, os_p_sp);
-              if (_c14.is_err) {
+              os_ir__ExprIR os_l_arg_ir_10 = _c16.ok;
+              os_types__Ty os_l_jht_11 = os_fn_types__t_join_handle__def(os_l_rty_5);
+              os_fn_types__register_jh_bang__def((&(((os_p_ck)->reg))), (&(os_l_jht_11)));
+              os_fn_types__register_drop_bang__def((&(((os_p_ck)->reg))), (&(os_l_jht_11)));
+              os_res_ir__ExprIR__E__check__CheckError _c17 = os_fn_check__maybe_coerce__def(((os_check__Checker const *)(os_p_ck)), os_fn_ir__mk_thread_spawn__def(os_l_fcn_3, os_l_arg_ir_10, os_l_aty_7, os_l_jht_11), os_p_has_exp, os_p_expected, os_p_sp);
+              if (_c17.is_err) {
                 os_drop_string__String(&os_l_aeff_6);
                 os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
                 os_drop_string__String(&os_l_res_1);
                 os_drop_string__String(&os_l_raw_fn_0);
-                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c14.err };
+                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c17.err };
               }
-              _lr12 = _c14.ok;
+              _lr15 = _c17.ok;
             }
-            _lr9 = _lr12;
+            _lr9 = _lr15;
           }
           _lr6 = _lr9;
           os_drop_string__String(&os_l_aeff_6);
@@ -90615,7 +94827,68 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_call_or_ctor_b
   return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = false, .ok = _lr0 };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__parse_one_forall_param_list_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_vec__Vec__string__String * os_p_out) {
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) != ((size_t)(INT64_C(2)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(os_p_ck, os_p_sp, "SyntaxError: $forall parameter must be T or (T Type); use $where ((Trait T)) for trait bounds");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  if (!(os_fn_ast__is_sym_q((((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "Type"))) {
+    os_res_never__E__check__CheckError _c1 = os_fn_check__fail_str_bang__h3(os_p_ck, os_p_sp, "SyntaxError: $forall parameter must be T or (T Type); use $where ((Trait T)) for trait bounds");
+    if (_c1.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    abort();
+  }
+  os_res_string__String__E__check__CheckError _c2 = os_fn_check__expect_sym__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(0)))), "type parameter");
+  if (_c2.is_err) {
+    return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+  }
+  os_fn_vec__push_bang__string__String__h3(os_p_out, _c2.ok);
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_where_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+  if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $where expects constraint list and body");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  {
+    os_vec__Vec__check__WhereClause os_l_nb_0 = os_fn_check__clone_where_vec__h3(os_p_bounds);
+    os_res_void__E__check__CheckError _c1 = os_fn_check__parse_where_list_bang__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), (&(os_l_nb_0)));
+    if (_c1.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_nb_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__h3(os_p_ck, os_p_tparams, (&(os_l_nb_0)), os_p_xs, ((size_t)(INT64_C(2))), os_fn_string__clone__h3(os_p_aeff), os_fn_types__ty_clone__h3(os_p_aty), os_p_ut2);
+    if (_c2.is_err) {
+      os_drop_vec__Vec__check__WhereClause(&os_l_nb_0);
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+    }
+    os_drop_vec__Vec__check__WhereClause(&os_l_nb_0);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_unsafe_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+  {
+    bool os_l_prev_0 = ((os_p_ck)->in_unsafe);
+    ((os_p_ck)->in_unsafe) = true;
+    os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_body_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, ((size_t)(INT64_C(1))), os_fn_string__clone__h3(os_p_aeff), os_fn_types__ty_clone__h3(os_p_aty), os_p_ut2);
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    ((os_p_ck)->in_unsafe) = os_l_prev_0;
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   if (os_fn_vec__len__ast__SExpr(os_p_xs) < ((size_t)(INT64_C(3)))) {
     os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SyntaxError: $eff expects effect list and body");
     if (_c0.is_err) {
@@ -90633,7 +94906,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h3(
       os_drop_string__String(&os_l_nae_0);
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
     }
-    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__h3(os_p_ck, os_p_tparams, os_p_xs, ((size_t)(INT64_C(2))), os_l_nae_0, os_l_nat_1, os_l_nut2_2);
+    os_res_void__E__check__CheckError _c2 = os_fn_check__pass1_forall_body_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_xs, ((size_t)(INT64_C(2))), os_l_nae_0, os_l_nat_1, os_l_nut2_2);
     if (_c2.is_err) {
       return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
     }
@@ -90641,7 +94914,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_eff_bang__h3(
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   {
     os_res_string__String__E__check__CheckError _c0 = os_fn_check__expect_sym__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "generic declaration");
     if (_c0.is_err) {
@@ -90652,7 +94925,7 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h3(
       {
         os_string__String os_l_canon_1 = os_fn_check__qualify_in_cur_mod__h3(((os_check__Checker const *)(os_p_ck)), (&(os_l_nm_0)));
         os_fn_check__register_local_def_bang__h3(os_p_ck, (&(os_l_nm_0)), (&(os_l_canon_1)));
-        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_bang__h3(os_p_ck, os_p_tparams, (&(os_l_canon_1)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), os_p_aeff, os_p_aty, os_p_ut2);
+        os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, (&(os_l_canon_1)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), os_p_aeff, os_p_aty, os_p_ut2);
         if (_c1.is_err) {
           os_drop_string__String(&os_l_canon_1);
           os_drop_string__String(&os_l_nm_0);
@@ -90666,58 +94939,111 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_sig_bang__h3(
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_def_lhs_bang__h3(os_p_ck, os_p_tparams, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), os_p_xs, os_p_sp);
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+  os_res_void__E__check__CheckError _c0 = os_fn_check__pass1_forall_def_lhs_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), os_p_xs, os_p_sp);
   if (_c0.is_err) {
     return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
-  if (os_fn_vec__len__ast__SExpr(os_p_xs) >= ((size_t)(INT64_C(4)))) {
-    {
-      os_res_string__String__E__check__CheckError _c0 = os_fn_check__expect_sym__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "trait name");
-      if (_c0.is_err) {
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
-      }
-      os_string__String os_l_trait_nm_0 = _c0.ok;
-      os_res_string__String__E__check__CheckError _c1 = os_fn_check__expect_sym__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), "target type");
-      if (_c1.is_err) {
-        os_drop_string__String(&os_l_trait_nm_0);
-        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
-      }
-      os_string__String os_l_target_nm_1 = _c1.ok;
-      if (os_fn_string__eq_str_q((&(os_l_trait_nm_0)), "Drop")) {
-        {
-          os_string__String os_l_canon_2 = os_fn_check__qualify_in_cur_mod__h3(((os_check__Checker const *)(os_p_ck)), (&(os_l_target_nm_1)));
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_impl_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+  {
+    size_t os_l_nx_0 = os_fn_vec__len__ast__SExpr(os_p_xs);
+    if (os_l_nx_0 >= ((size_t)(INT64_C(3)))) {
+      {
+        os_res_string__String__E__check__CheckError _c0 = os_fn_check__expect_sym__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(1)))), "trait name");
+        if (_c0.is_err) {
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+        }
+        os_string__String os_l_trait_nm_1 = _c0.ok;
+        os_res_string__String__E__check__CheckError _c1 = os_fn_check__expect_sym__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), "target type");
+        if (_c1.is_err) {
+          os_drop_string__String(&os_l_trait_nm_1);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+        }
+        os_string__String os_l_target_nm_2 = _c1.ok;
+        os_res_bool__E__check__CheckError _c2 = os_fn_check__is_marker_trait_q__h3((&(os_l_trait_nm_1)));
+        if (_c2.is_err) {
+          os_drop_string__String(&os_l_target_nm_2);
+          os_drop_string__String(&os_l_trait_nm_1);
+          return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+        }
+        if (_c2.ok) {
           {
-            size_t os_l_gslot_3 = os_fn_hashmap__find_slot__string__String__check__GenStructDef((&(((os_p_ck)->gen_structs))), (&(os_l_canon_2)));
-            if (os_l_gslot_3 < ((((os_p_ck)->gen_structs)).cap)) {
+            bool _if3;
+            if (os_fn_string__eq_str_q((&(os_l_trait_nm_1)), "!Send")) {
+              _if3 = true;
+            } else {
+              _if3 = os_fn_string__eq_str_q((&(os_l_trait_nm_1)), "!Sync");
+            }
+            bool os_l_is_neg_3 = _if3;
+            os_string__String os_l_canon_4 = os_fn_check__qualify_in_cur_mod__h3(((os_check__Checker const *)(os_p_ck)), (&(os_l_target_nm_2)));
+            bool _if4;
+            if (!(os_l_is_neg_3)) {
+              _if4 = (!(((os_p_ck)->in_unsafe)));
+            } else {
+              _if4 = false;
+            }
+            if (_if4) {
+              os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str2_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "SafetyError: implementing '", os_fn_string__as_cstr((&(os_l_trait_nm_1))), "' requires $unsafe");
+              if (_c5.is_err) {
+                os_drop_string__String(&os_l_canon_4);
+                os_drop_string__String(&os_l_target_nm_2);
+                os_drop_string__String(&os_l_trait_nm_1);
+                return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+              }
+              abort();
+            }
+            os_res_void__E__check__CheckError _c6 = os_fn_check__reg_gen_marker_impl_bang__h3(os_p_ck, (&(os_l_canon_4)), ((os_check__GenMarkerImpl){ ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h3(os_p_tparams), os_fn_check__clone_where_vec__h3(os_p_bounds), os_l_trait_nm_1, os_l_is_neg_3 }));
+            if (_c6.is_err) {
+              os_drop_string__String(&os_l_canon_4);
+              os_drop_string__String(&os_l_target_nm_2);
+              return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+            }
+            os_drop_string__String(&os_l_canon_4);
+          }
+        } else {
+          {
+            bool _if7;
+            if (os_l_nx_0 >= ((size_t)(INT64_C(4)))) {
+              _if7 = os_fn_string__eq_str_q((&(os_l_trait_nm_1)), "Drop");
+            } else {
+              _if7 = false;
+            }
+            if (_if7) {
               {
-                os_string__String os_l_self_nm_4 = os_fn_string__from_str__h3("self");
-                os_vec__Vec__ast__SExpr os_l_dbody_5 = os_fn_vec__new__ast__SExpr();
-                os_res_void__E__check__CheckError _c2 = os_fn_check__extract_impl_method_bang__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_4)), (&(os_l_dbody_5)));
-                if (_c2.is_err) {
-                  os_drop_vec__Vec__ast__SExpr(&os_l_dbody_5);
-                  os_drop_string__String(&os_l_self_nm_4);
-                  os_drop_string__String(&os_l_canon_2);
-                  os_drop_string__String(&os_l_target_nm_1);
-                  os_drop_string__String(&os_l_trait_nm_0);
-                  return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+                os_string__String os_l_canon_5 = os_fn_check__qualify_in_cur_mod__h3(((os_check__Checker const *)(os_p_ck)), (&(os_l_target_nm_2)));
+                {
+                  size_t os_l_gslot_6 = os_fn_hashmap__find_slot__string__String__check__GenStructDef((&(((os_p_ck)->gen_structs))), (&(os_l_canon_5)));
+                  if (os_l_gslot_6 < ((((os_p_ck)->gen_structs)).cap)) {
+                    {
+                      os_string__String os_l_self_nm_7 = os_fn_string__from_str__h3("self");
+                      os_vec__Vec__ast__SExpr os_l_dbody_8 = os_fn_vec__new__ast__SExpr();
+                      os_res_void__E__check__CheckError _c8 = os_fn_check__extract_impl_method_bang__h3(((os_check__Checker const *)(os_p_ck)), (((os_p_xs)->data) + ((size_t)(INT64_C(3)))), (&(os_l_self_nm_7)), (&(os_l_dbody_8)));
+                      if (_c8.is_err) {
+                        os_drop_vec__Vec__ast__SExpr(&os_l_dbody_8);
+                        os_drop_string__String(&os_l_self_nm_7);
+                        os_drop_string__String(&os_l_canon_5);
+                        os_drop_string__String(&os_l_target_nm_2);
+                        os_drop_string__String(&os_l_trait_nm_1);
+                        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c8.err };
+                      }
+                      (((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->has_drop) = true;
+                      os_fn_check__set_str_field_bang__h3((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->drop_self))), os_l_self_nm_7);
+                      os_drop_vec__Vec__ast__SExpr(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->drop_body))))));
+                      (*(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_6))->drop_body))))))) = os_l_dbody_8;
+                    }
+                  }
                 }
-                (((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->has_drop) = true;
-                os_fn_check__set_str_field_bang__h3((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->drop_self))), os_l_self_nm_4);
-                os_drop_vec__Vec__ast__SExpr(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->drop_body))))));
-                (*(((os_vec__Vec__ast__SExpr *)((&((((((((os_p_ck)->gen_structs)).vals) + os_l_gslot_3))->drop_body))))))) = os_l_dbody_5;
+                os_drop_string__String(&os_l_canon_5);
               }
             }
+            os_drop_string__String(&os_l_trait_nm_1);
           }
-          os_drop_string__String(&os_l_canon_2);
         }
+        os_drop_string__String(&os_l_target_nm_2);
       }
-      os_drop_string__String(&os_l_target_nm_1);
-      os_drop_string__String(&os_l_trait_nm_0);
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
@@ -91089,6 +95415,68 @@ static os_res_void__E__check__CheckError os_fn_check__parse_one_sig_op_bang__h3(
     default: abort();
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static bool os_fn_types__variant_is_send_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_nf_0 = os_fn_vec__len__types__Ty((&(((os_p_vd)->fields))));
+    bool _lp1;
+    {
+      size_t os_l_fi_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        bool _if2;
+        if (os_l_fi_1 < os_l_nf_0) {
+          bool _if3;
+          if (os_fn_types__ty_is_send_v_q__h3(os_p_reg, (((((os_p_vd)->fields)).data) + os_l_fi_1), os_p_visited)) {
+            size_t _rc4 = (os_l_fi_1 + ((size_t)(INT64_C(1))));
+            os_l_fi_1 = _rc4;
+            continue;
+          } else {
+            _if3 = false;
+          }
+          _if2 = _if3;
+        } else {
+          _if2 = true;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+  }
+  return _lr0;
+}
+
+static bool os_fn_types__variant_is_sync_v_q__h3(os_types__TypeRegistry const * os_p_reg, os_types__VariantDef const * os_p_vd, os_hashmap__HashMap__string__String__bool * os_p_visited) {
+  bool _lr0;
+  {
+    size_t os_l_nf_0 = os_fn_vec__len__types__Ty((&(((os_p_vd)->fields))));
+    bool _lp1;
+    {
+      size_t os_l_fi_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        bool _if2;
+        if (os_l_fi_1 < os_l_nf_0) {
+          bool _if3;
+          if (os_fn_types__ty_is_sync_v_q__h3(os_p_reg, (((((os_p_vd)->fields)).data) + os_l_fi_1), os_p_visited)) {
+            size_t _rc4 = (os_l_fi_1 + ((size_t)(INT64_C(1))));
+            os_l_fi_1 = _rc4;
+            continue;
+          } else {
+            _if3 = false;
+          }
+          _if2 = _if3;
+        } else {
+          _if2 = true;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+  }
+  return _lr0;
 }
 
 static void os_fn_vec__reserve_bang__ir__GlobalIR__h3(os_vec__Vec__ir__GlobalIR * os_p_v, size_t os_p_extra) {
@@ -92310,10 +96698,59 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_spawn_b
               }
               abort();
             }
-            os_ir__ExprIR _lr12;
+            os_res_void__E__check__CheckError _c12 = os_fn_check__apply_gen_marker_impls_bang__h3(os_p_ck);
+            if (_c12.is_err) {
+              os_drop_types__Ty(&os_l_aty_7);
+              os_drop_string__String(&os_l_aeff_6);
+              os_drop_types__Ty(&os_l_rty_5);
+              os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
+              os_drop_string__String(&os_l_fcn_3);
+              os_drop_string__String(&os_l_res_1);
+              os_drop_string__String(&os_l_raw_fn_0);
+              return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c12.err };
+            }
+            if (!(os_fn_types__ty_is_send_q__h3((&(((os_p_ck)->reg))), (&(os_l_aty_7))))) {
+              {
+                os_string__String os_l_ts_8 = os_fn_types__ty_to_string__h3((&(os_l_aty_7)));
+                os_res_never__E__check__CheckError _c13 = os_fn_check__fail_str2_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "ThreadSafetyError: thread argument type '", os_fn_string__as_cstr((&(os_l_ts_8))), "' does not implement Send");
+                if (_c13.is_err) {
+                  os_drop_string__String(&os_l_ts_8);
+                  os_drop_types__Ty(&os_l_aty_7);
+                  os_drop_string__String(&os_l_aeff_6);
+                  os_drop_types__Ty(&os_l_rty_5);
+                  os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
+                  os_drop_string__String(&os_l_fcn_3);
+                  os_drop_string__String(&os_l_res_1);
+                  os_drop_string__String(&os_l_raw_fn_0);
+                  return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                }
+                abort();
+                os_drop_string__String(&os_l_ts_8);
+              }
+            }
+            if (!(os_fn_types__ty_is_send_q__h3((&(((os_p_ck)->reg))), (&(os_l_rty_5))))) {
+              {
+                os_string__String os_l_ts_9 = os_fn_types__ty_to_string__h3((&(os_l_rty_5)));
+                os_res_never__E__check__CheckError _c14 = os_fn_check__fail_str2_bang__h3(((os_check__Checker const *)(os_p_ck)), os_p_sp, "ThreadSafetyError: thread return type '", os_fn_string__as_cstr((&(os_l_ts_9))), "' does not implement Send");
+                if (_c14.is_err) {
+                  os_drop_string__String(&os_l_ts_9);
+                  os_drop_types__Ty(&os_l_aty_7);
+                  os_drop_string__String(&os_l_aeff_6);
+                  os_drop_types__Ty(&os_l_rty_5);
+                  os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
+                  os_drop_string__String(&os_l_fcn_3);
+                  os_drop_string__String(&os_l_res_1);
+                  os_drop_string__String(&os_l_raw_fn_0);
+                  return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c14.err };
+                }
+                abort();
+                os_drop_string__String(&os_l_ts_9);
+              }
+            }
+            os_ir__ExprIR _lr15;
             {
-              os_res_ir__ExprIR__E__check__CheckError _c13 = os_fn_check__check_expr_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), (&(os_l_aty_7)));
-              if (_c13.is_err) {
+              os_res_ir__ExprIR__E__check__CheckError _c16 = os_fn_check__check_expr_bang__h3(os_p_ck, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))), (&(os_l_aty_7)));
+              if (_c16.is_err) {
                 os_drop_types__Ty(&os_l_aty_7);
                 os_drop_string__String(&os_l_aeff_6);
                 os_drop_types__Ty(&os_l_rty_5);
@@ -92321,23 +96758,23 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_thread_spawn_b
                 os_drop_string__String(&os_l_fcn_3);
                 os_drop_string__String(&os_l_res_1);
                 os_drop_string__String(&os_l_raw_fn_0);
-                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c13.err };
+                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c16.err };
               }
-              os_ir__ExprIR os_l_arg_ir_8 = _c13.ok;
-              os_types__Ty os_l_jht_9 = os_fn_types__t_join_handle__h3(os_l_rty_5);
-              os_fn_types__register_jh_bang__h3((&(((os_p_ck)->reg))), (&(os_l_jht_9)));
-              os_fn_types__register_drop_bang__h3((&(((os_p_ck)->reg))), (&(os_l_jht_9)));
-              os_res_ir__ExprIR__E__check__CheckError _c14 = os_fn_check__maybe_coerce__h3(((os_check__Checker const *)(os_p_ck)), os_fn_ir__mk_thread_spawn__h3(os_l_fcn_3, os_l_arg_ir_8, os_l_aty_7, os_l_jht_9), os_p_has_exp, os_p_expected, os_p_sp);
-              if (_c14.is_err) {
+              os_ir__ExprIR os_l_arg_ir_10 = _c16.ok;
+              os_types__Ty os_l_jht_11 = os_fn_types__t_join_handle__h3(os_l_rty_5);
+              os_fn_types__register_jh_bang__h3((&(((os_p_ck)->reg))), (&(os_l_jht_11)));
+              os_fn_types__register_drop_bang__h3((&(((os_p_ck)->reg))), (&(os_l_jht_11)));
+              os_res_ir__ExprIR__E__check__CheckError _c17 = os_fn_check__maybe_coerce__h3(((os_check__Checker const *)(os_p_ck)), os_fn_ir__mk_thread_spawn__h3(os_l_fcn_3, os_l_arg_ir_10, os_l_aty_7, os_l_jht_11), os_p_has_exp, os_p_expected, os_p_sp);
+              if (_c17.is_err) {
                 os_drop_string__String(&os_l_aeff_6);
                 os_drop_vec__Vec__types__Ty(&os_l_ptys_4);
                 os_drop_string__String(&os_l_res_1);
                 os_drop_string__String(&os_l_raw_fn_0);
-                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c14.err };
+                return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = true, .err = _c17.err };
               }
-              _lr12 = _c14.ok;
+              _lr15 = _c17.ok;
             }
-            _lr9 = _lr12;
+            _lr9 = _lr15;
           }
           _lr6 = _lr9;
           os_drop_string__String(&os_l_aeff_6);
@@ -92768,13 +97205,74 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_call_or_ctor_b
   return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = false, .ok = _lr0 };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__parse_where_list_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_we, os_vec__Vec__check__WhereClause * os_p_out) {
+  os_ast__SExpr const * _ms0 = os_p_we;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_wxs_0 = &_ms0->data.v_5.f0;
+      os_res_void__E__check__CheckError _c1 = os_fn_check__parse_where_vec_bang__h2(os_p_ck, os_l_wxs_0, os_p_out);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+      }
+      break;
+    }
+    case 0: {
+      os_ast__Span os_l_sp_1 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_1, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      abort();
+      break;
+    }
+    case 1: {
+      os_ast__Span os_l_sp_2 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_2, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      }
+      abort();
+      break;
+    }
+    case 2: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_3, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_4, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_5, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   os_ast__SExpr const * _ms0 = os_p_ty_e;
   switch (_ms0->tag) {
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_txs_0 = &_ms0->data.v_5.f0;
       os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_list_bang__h2(os_p_ck, os_p_tparams, os_p_canon, os_l_txs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_list_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_canon, os_l_txs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -92830,12 +97328,12 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
   os_ast__SExpr const * _ms0 = os_p_lhs;
   switch (_ms0->tag) {
     case 4: {
       os_string__String const * os_l_nm_0 = &_ms0->data.v_4.f0;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_bang__h2(os_p_ck, os_p_tparams, os_l_nm_0, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_l_nm_0, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -92863,6 +97361,22 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang_
       break;
     }
     default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__reg_gen_marker_impl_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_target_canon, os_check__GenMarkerImpl os_p_gm) {
+  {
+    size_t os_l_mslot_0 = os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), os_p_target_canon);
+    if (os_l_mslot_0 < ((((os_p_ck)->gen_marker_impls)).cap)) {
+      os_fn_vec__push_bang__check__GenMarkerImpl__h2((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0), os_p_gm);
+    } else {
+      {
+        os_vec__Vec__check__GenMarkerImpl os_l_v_1 = os_fn_vec__new__check__GenMarkerImpl();
+        os_fn_vec__push_bang__check__GenMarkerImpl__h2((&(os_l_v_1)), os_p_gm);
+        (void)(os_fn_hashmap__insert_bang__string__String__vec__Vec__check__GenMarkerImpl__h2((&(((os_p_ck)->gen_marker_impls))), os_fn_string__clone__h2(os_p_target_canon), os_l_v_1));
+      }
+    }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -94940,13 +99454,74 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_print_bang__h2
   return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = false, .ok = _lr1 };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__parse_where_list_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_we, os_vec__Vec__check__WhereClause * os_p_out) {
+  os_ast__SExpr const * _ms0 = os_p_we;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_wxs_0 = &_ms0->data.v_5.f0;
+      os_res_void__E__check__CheckError _c1 = os_fn_check__parse_where_vec_bang__def(os_p_ck, os_l_wxs_0, os_p_out);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+      }
+      break;
+    }
+    case 0: {
+      os_ast__Span os_l_sp_1 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_1, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      abort();
+      break;
+    }
+    case 1: {
+      os_ast__Span os_l_sp_2 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_2, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      }
+      abort();
+      break;
+    }
+    case 2: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_3, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_4, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_5, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   os_ast__SExpr const * _ms0 = os_p_ty_e;
   switch (_ms0->tag) {
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_txs_0 = &_ms0->data.v_5.f0;
       os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_list_bang__def(os_p_ck, os_p_tparams, os_p_canon, os_l_txs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_list_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_canon, os_l_txs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -95002,12 +99577,12 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
   os_ast__SExpr const * _ms0 = os_p_lhs;
   switch (_ms0->tag) {
     case 4: {
       os_string__String const * os_l_nm_0 = &_ms0->data.v_4.f0;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_bang__def(os_p_ck, os_p_tparams, os_l_nm_0, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_l_nm_0, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -95035,6 +99610,22 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang_
       break;
     }
     default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__reg_gen_marker_impl_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_target_canon, os_check__GenMarkerImpl os_p_gm) {
+  {
+    size_t os_l_mslot_0 = os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), os_p_target_canon);
+    if (os_l_mslot_0 < ((((os_p_ck)->gen_marker_impls)).cap)) {
+      os_fn_vec__push_bang__check__GenMarkerImpl__def((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0), os_p_gm);
+    } else {
+      {
+        os_vec__Vec__check__GenMarkerImpl os_l_v_1 = os_fn_vec__new__check__GenMarkerImpl();
+        os_fn_vec__push_bang__check__GenMarkerImpl__def((&(os_l_v_1)), os_p_gm);
+        (void)(os_fn_hashmap__insert_bang__string__String__vec__Vec__check__GenMarkerImpl__def((&(((os_p_ck)->gen_marker_impls))), os_fn_string__clone__def(os_p_target_canon), os_l_v_1));
+      }
+    }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -96763,13 +101354,74 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_print_bang__de
   return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = false, .ok = _lr1 };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__parse_where_list_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_we, os_vec__Vec__check__WhereClause * os_p_out) {
+  os_ast__SExpr const * _ms0 = os_p_we;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_wxs_0 = &_ms0->data.v_5.f0;
+      os_res_void__E__check__CheckError _c1 = os_fn_check__parse_where_vec_bang__h3(os_p_ck, os_l_wxs_0, os_p_out);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+      }
+      break;
+    }
+    case 0: {
+      os_ast__Span os_l_sp_1 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_1, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      abort();
+      break;
+    }
+    case 1: {
+      os_ast__Span os_l_sp_2 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_2, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      }
+      abort();
+      break;
+    }
+    case 2: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_3, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_4, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_5, "SyntaxError: $where expects list of (Trait Type) clauses");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_ast__SExpr const * os_p_ty_e, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   os_ast__SExpr const * _ms0 = os_p_ty_e;
   switch (_ms0->tag) {
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_txs_0 = &_ms0->data.v_5.f0;
       os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_list_bang__h3(os_p_ck, os_p_tparams, os_p_canon, os_l_txs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_fn_sig_list_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_canon, os_l_txs_0, os_l_sp_1, os_p_aeff, os_p_aty, os_p_ut2);
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -96825,12 +101477,12 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_bang__
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_ast__SExpr const * os_p_lhs, os_vec__Vec__ast__SExpr const * os_p_xs, os_ast__Span os_p_sp) {
   os_ast__SExpr const * _ms0 = os_p_lhs;
   switch (_ms0->tag) {
     case 4: {
       os_string__String const * os_l_nm_0 = &_ms0->data.v_4.f0;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_bang__h3(os_p_ck, os_p_tparams, os_l_nm_0, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_l_nm_0, (((os_p_xs)->data) + ((size_t)(INT64_C(2)))));
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -96858,6 +101510,22 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_lhs_bang_
       break;
     }
     default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__reg_gen_marker_impl_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_target_canon, os_check__GenMarkerImpl os_p_gm) {
+  {
+    size_t os_l_mslot_0 = os_fn_hashmap__find_slot__string__String__vec__Vec__check__GenMarkerImpl((&(((os_p_ck)->gen_marker_impls))), os_p_target_canon);
+    if (os_l_mslot_0 < ((((os_p_ck)->gen_marker_impls)).cap)) {
+      os_fn_vec__push_bang__check__GenMarkerImpl__h3((((((os_p_ck)->gen_marker_impls)).vals) + os_l_mslot_0), os_p_gm);
+    } else {
+      {
+        os_vec__Vec__check__GenMarkerImpl os_l_v_1 = os_fn_vec__new__check__GenMarkerImpl();
+        os_fn_vec__push_bang__check__GenMarkerImpl__h3((&(os_l_v_1)), os_p_gm);
+        (void)(os_fn_hashmap__insert_bang__string__String__vec__Vec__check__GenMarkerImpl__h3((&(((os_p_ck)->gen_marker_impls))), os_fn_string__clone__h3(os_p_target_canon), os_l_v_1));
+      }
+    }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -98586,7 +103254,29 @@ static os_res_ir__ExprIR__E__check__CheckError os_fn_check__check_print_bang__h3
   return (os_res_ir__ExprIR__E__check__CheckError){ .is_err = false, .ok = _lr1 };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__parse_where_vec_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_wxs, os_vec__Vec__check__WhereClause * os_p_out) {
+  {
+    size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_wxs);
+    {
+      size_t os_l_i_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_1 < os_l_n_0) {
+          os_res_void__E__check__CheckError _c0 = os_fn_check__parse_one_where_bang__h2(os_p_ck, (((os_p_wxs)->data) + os_l_i_1), os_p_out);
+          if (_c0.is_err) {
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+          }
+          size_t _rc1 = (os_l_i_1 + ((size_t)(INT64_C(1))));
+          os_l_i_1 = _rc1;
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   bool _if0;
   if (os_fn_vec__len__ast__SExpr(os_p_txs) != ((size_t)(INT64_C(3)))) {
     _if0 = true;
@@ -98609,18 +103299,18 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_b
     }
     {
       os_ast__SExpr os_l_rast_1 = os_fn_ast__clone_sexpr__h2((((os_p_txs)->data) + ((size_t)(INT64_C(2)))));
-      (void)(os_fn_hashmap__insert_bang__string__String__check__GenFnDef__h2((&(((os_p_ck)->gen_fns))), os_fn_string__clone__h2(os_p_canon), ((os_check__GenFnDef){ os_fn_string__clone__h2(os_p_canon), ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h2(os_p_tparams), os_l_pasts_0, os_l_rast_1, os_fn_vec__new__string__String(), os_fn_vec__new__ast__SExpr(), os_fn_string__clone__h2(os_p_aeff), os_fn_types__ty_clone__h2(os_p_aty), os_p_ut2, false })));
+      (void)(os_fn_hashmap__insert_bang__string__String__check__GenFnDef__h2((&(((os_p_ck)->gen_fns))), os_fn_string__clone__h2(os_p_canon), ((os_check__GenFnDef){ os_fn_string__clone__h2(os_p_canon), ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h2(os_p_tparams), os_fn_check__clone_where_vec__h2(os_p_bounds), os_l_pasts_0, os_l_rast_1, os_fn_vec__new__string__String(), os_fn_vec__new__ast__SExpr(), os_fn_string__clone__h2(os_p_aeff), os_fn_types__ty_clone__h2(os_p_aty), os_p_ut2, false })));
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs) {
   os_ast__SExpr const * _ms0 = os_p_rhs;
   switch (_ms0->tag) {
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_rxs_0 = &_ms0->data.v_5.f0;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_list_bang__h2(os_p_ck, os_p_tparams, os_p_nm, os_l_rxs_0);
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_list_bang__h2(os_p_ck, os_p_tparams, os_p_bounds, os_p_nm, os_l_rxs_0);
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -98710,6 +103400,69 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_fn_bang__
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static void os_fn_vec__push_bang__check__GenMarkerImpl__h2(os_vec__Vec__check__GenMarkerImpl * os_p_v, os_check__GenMarkerImpl os_p_val) {
+  if (((os_p_v)->len) == ((os_p_v)->cap)) {
+    os_fn_vec__reserve_bang__check__GenMarkerImpl__h2(os_p_v, ((size_t)(INT64_C(1))));
+  }
+  {
+    size_t os_l_idx_0 = ((os_p_v)->len);
+    (*((((os_p_v)->data) + os_l_idx_0))) = os_p_val;
+    ((os_p_v)->len) = (os_l_idx_0 + ((size_t)(INT64_C(1))));
+  }
+}
+
+static os_vec__Vec__check__GenMarkerImpl os_fn_vec__new__check__GenMarkerImpl(void) {
+  return ((os_vec__Vec__check__GenMarkerImpl){ ((os_check__GenMarkerImpl *)NULL), ((size_t)(INT64_C(0))), ((size_t)(INT64_C(0))) });
+}
+
+static bool os_fn_hashmap__insert_bang__string__String__vec__Vec__check__GenMarkerImpl__h2(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, os_string__String os_p_key, os_vec__Vec__check__GenMarkerImpl os_p_val) {
+  bool _if0;
+  if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
+    _if0 = true;
+  } else {
+    _if0 = (((((os_p_m)->used) + ((size_t)(INT64_C(1)))) * ((size_t)(INT64_C(10)))) > (((os_p_m)->cap) * ((size_t)(INT64_C(7)))));
+  }
+  if (_if0) {
+    {
+      size_t _if1;
+      if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
+        _if1 = ((size_t)(INT64_C(8)));
+      } else {
+        _if1 = (((os_p_m)->cap) * ((size_t)(INT64_C(2))));
+      }
+      size_t os_l_nc_0 = _if1;
+      os_fn_hashmap__rehash_bang__string__String__vec__Vec__check__GenMarkerImpl__h2(os_p_m, os_l_nc_0);
+    }
+  }
+  bool _lr2;
+  {
+    size_t os_l_slot_1 = os_fn_hashmap__find_insert_slot__string__String__vec__Vec__check__GenMarkerImpl__h2(((os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const *)(os_p_m)), (&(os_p_key)));
+    uint8_t os_l_prev_st_2 = (*((((os_p_m)->states) + os_l_slot_1)));
+    bool _if3;
+    if (os_l_prev_st_2 == ((uint8_t)(INT64_C(1)))) {
+      bool _lr4;
+      {
+        os_drop_vec__Vec__check__GenMarkerImpl((((os_p_m)->vals) + os_l_slot_1));
+        (*((((os_p_m)->vals) + os_l_slot_1))) = os_p_val;
+        _lr4 = false;
+        os_drop_string__String(&os_p_key);
+      }
+      _if3 = _lr4;
+    } else {
+      (*((((os_p_m)->states) + os_l_slot_1))) = ((uint8_t)(INT64_C(1)));
+      (*((((os_p_m)->keys) + os_l_slot_1))) = os_p_key;
+      (*((((os_p_m)->vals) + os_l_slot_1))) = os_p_val;
+      ((os_p_m)->len) = (((os_p_m)->len) + ((size_t)(INT64_C(1))));
+      if (os_l_prev_st_2 == ((uint8_t)(INT64_C(0)))) {
+        ((os_p_m)->used) = (((os_p_m)->used) + ((size_t)(INT64_C(1))));
+      }
+      _if3 = true;
+    }
+    _lr2 = _if3;
+  }
+  return _lr2;
 }
 
 static os_res_void__E__check__CheckError os_fn_check__reg_extern_fn_bang__h2(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_string__String os_p_fnm, os_vec__Vec__types__Ty const * os_p_ps, os_types__Ty const * os_p_ret) {
@@ -98941,7 +103694,29 @@ static os_ir__ExprIR os_fn_ir__mk_print__h2(int32_t os_p_k, os_ir__ExprIR os_p_e
   return _en1;
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__parse_where_vec_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_wxs, os_vec__Vec__check__WhereClause * os_p_out) {
+  {
+    size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_wxs);
+    {
+      size_t os_l_i_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_1 < os_l_n_0) {
+          os_res_void__E__check__CheckError _c0 = os_fn_check__parse_one_where_bang__def(os_p_ck, (((os_p_wxs)->data) + os_l_i_1), os_p_out);
+          if (_c0.is_err) {
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+          }
+          size_t _rc1 = (os_l_i_1 + ((size_t)(INT64_C(1))));
+          os_l_i_1 = _rc1;
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   bool _if0;
   if (os_fn_vec__len__ast__SExpr(os_p_txs) != ((size_t)(INT64_C(3)))) {
     _if0 = true;
@@ -98964,18 +103739,18 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_b
     }
     {
       os_ast__SExpr os_l_rast_1 = os_fn_ast__clone_sexpr__def((((os_p_txs)->data) + ((size_t)(INT64_C(2)))));
-      (void)(os_fn_hashmap__insert_bang__string__String__check__GenFnDef__def((&(((os_p_ck)->gen_fns))), os_fn_string__clone__def(os_p_canon), ((os_check__GenFnDef){ os_fn_string__clone__def(os_p_canon), ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__def(os_p_tparams), os_l_pasts_0, os_l_rast_1, os_fn_vec__new__string__String(), os_fn_vec__new__ast__SExpr(), os_fn_string__clone__def(os_p_aeff), os_fn_types__ty_clone__def(os_p_aty), os_p_ut2, false })));
+      (void)(os_fn_hashmap__insert_bang__string__String__check__GenFnDef__def((&(((os_p_ck)->gen_fns))), os_fn_string__clone__def(os_p_canon), ((os_check__GenFnDef){ os_fn_string__clone__def(os_p_canon), ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__def(os_p_tparams), os_fn_check__clone_where_vec__def(os_p_bounds), os_l_pasts_0, os_l_rast_1, os_fn_vec__new__string__String(), os_fn_vec__new__ast__SExpr(), os_fn_string__clone__def(os_p_aeff), os_fn_types__ty_clone__def(os_p_aty), os_p_ut2, false })));
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs) {
   os_ast__SExpr const * _ms0 = os_p_rhs;
   switch (_ms0->tag) {
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_rxs_0 = &_ms0->data.v_5.f0;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_list_bang__def(os_p_ck, os_p_tparams, os_p_nm, os_l_rxs_0);
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_list_bang__def(os_p_ck, os_p_tparams, os_p_bounds, os_p_nm, os_l_rxs_0);
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -99065,6 +103840,65 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_fn_bang__
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static void os_fn_vec__push_bang__check__GenMarkerImpl__def(os_vec__Vec__check__GenMarkerImpl * os_p_v, os_check__GenMarkerImpl os_p_val) {
+  if (((os_p_v)->len) == ((os_p_v)->cap)) {
+    os_fn_vec__reserve_bang__check__GenMarkerImpl__def(os_p_v, ((size_t)(INT64_C(1))));
+  }
+  {
+    size_t os_l_idx_0 = ((os_p_v)->len);
+    (*((((os_p_v)->data) + os_l_idx_0))) = os_p_val;
+    ((os_p_v)->len) = (os_l_idx_0 + ((size_t)(INT64_C(1))));
+  }
+}
+
+static bool os_fn_hashmap__insert_bang__string__String__vec__Vec__check__GenMarkerImpl__def(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, os_string__String os_p_key, os_vec__Vec__check__GenMarkerImpl os_p_val) {
+  bool _if0;
+  if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
+    _if0 = true;
+  } else {
+    _if0 = (((((os_p_m)->used) + ((size_t)(INT64_C(1)))) * ((size_t)(INT64_C(10)))) > (((os_p_m)->cap) * ((size_t)(INT64_C(7)))));
+  }
+  if (_if0) {
+    {
+      size_t _if1;
+      if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
+        _if1 = ((size_t)(INT64_C(8)));
+      } else {
+        _if1 = (((os_p_m)->cap) * ((size_t)(INT64_C(2))));
+      }
+      size_t os_l_nc_0 = _if1;
+      os_fn_hashmap__rehash_bang__string__String__vec__Vec__check__GenMarkerImpl__def(os_p_m, os_l_nc_0);
+    }
+  }
+  bool _lr2;
+  {
+    size_t os_l_slot_1 = os_fn_hashmap__find_insert_slot__string__String__vec__Vec__check__GenMarkerImpl__def(((os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const *)(os_p_m)), (&(os_p_key)));
+    uint8_t os_l_prev_st_2 = (*((((os_p_m)->states) + os_l_slot_1)));
+    bool _if3;
+    if (os_l_prev_st_2 == ((uint8_t)(INT64_C(1)))) {
+      bool _lr4;
+      {
+        os_drop_vec__Vec__check__GenMarkerImpl((((os_p_m)->vals) + os_l_slot_1));
+        (*((((os_p_m)->vals) + os_l_slot_1))) = os_p_val;
+        _lr4 = false;
+        os_drop_string__String(&os_p_key);
+      }
+      _if3 = _lr4;
+    } else {
+      (*((((os_p_m)->states) + os_l_slot_1))) = ((uint8_t)(INT64_C(1)));
+      (*((((os_p_m)->keys) + os_l_slot_1))) = os_p_key;
+      (*((((os_p_m)->vals) + os_l_slot_1))) = os_p_val;
+      ((os_p_m)->len) = (((os_p_m)->len) + ((size_t)(INT64_C(1))));
+      if (os_l_prev_st_2 == ((uint8_t)(INT64_C(0)))) {
+        ((os_p_m)->used) = (((os_p_m)->used) + ((size_t)(INT64_C(1))));
+      }
+      _if3 = true;
+    }
+    _lr2 = _if3;
+  }
+  return _lr2;
 }
 
 static os_res_void__E__check__CheckError os_fn_check__reg_extern_fn_bang__def(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_string__String os_p_fnm, os_vec__Vec__types__Ty const * os_p_ps, os_types__Ty const * os_p_ret) {
@@ -99277,7 +104111,29 @@ static os_ir__ExprIR os_fn_ir__mk_print__def(int32_t os_p_k, os_ir__ExprIR os_p_
   return _en1;
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
+static os_res_void__E__check__CheckError os_fn_check__parse_where_vec_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_wxs, os_vec__Vec__check__WhereClause * os_p_out) {
+  {
+    size_t os_l_n_0 = os_fn_vec__len__ast__SExpr(os_p_wxs);
+    {
+      size_t os_l_i_1 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_1 < os_l_n_0) {
+          os_res_void__E__check__CheckError _c0 = os_fn_check__parse_one_where_bang__h3(os_p_ck, (((os_p_wxs)->data) + os_l_i_1), os_p_out);
+          if (_c0.is_err) {
+            return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+          }
+          size_t _rc1 = (os_l_i_1 + ((size_t)(INT64_C(1))));
+          os_l_i_1 = _rc1;
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_canon, os_vec__Vec__ast__SExpr const * os_p_txs, os_ast__Span os_p_sp, os_string__String const * os_p_aeff, os_types__Ty const * os_p_aty, bool os_p_ut2) {
   bool _if0;
   if (os_fn_vec__len__ast__SExpr(os_p_txs) != ((size_t)(INT64_C(3)))) {
     _if0 = true;
@@ -99300,18 +104156,18 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_fn_sig_list_b
     }
     {
       os_ast__SExpr os_l_rast_1 = os_fn_ast__clone_sexpr__h3((((os_p_txs)->data) + ((size_t)(INT64_C(2)))));
-      (void)(os_fn_hashmap__insert_bang__string__String__check__GenFnDef__h3((&(((os_p_ck)->gen_fns))), os_fn_string__clone__h3(os_p_canon), ((os_check__GenFnDef){ os_fn_string__clone__h3(os_p_canon), ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h3(os_p_tparams), os_l_pasts_0, os_l_rast_1, os_fn_vec__new__string__String(), os_fn_vec__new__ast__SExpr(), os_fn_string__clone__h3(os_p_aeff), os_fn_types__ty_clone__h3(os_p_aty), os_p_ut2, false })));
+      (void)(os_fn_hashmap__insert_bang__string__String__check__GenFnDef__h3((&(((os_p_ck)->gen_fns))), os_fn_string__clone__h3(os_p_canon), ((os_check__GenFnDef){ os_fn_string__clone__h3(os_p_canon), ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h3(os_p_tparams), os_fn_check__clone_where_vec__h3(os_p_bounds), os_l_pasts_0, os_l_rast_1, os_fn_vec__new__string__String(), os_fn_vec__new__ast__SExpr(), os_fn_string__clone__h3(os_p_aeff), os_fn_types__ty_clone__h3(os_p_aty), os_p_ut2, false })));
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_ast__SExpr const * os_p_rhs) {
   os_ast__SExpr const * _ms0 = os_p_rhs;
   switch (_ms0->tag) {
     case 5: {
       os_vec__Vec__ast__SExpr const * os_l_rxs_0 = &_ms0->data.v_5.f0;
-      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_list_bang__h3(os_p_ck, os_p_tparams, os_p_nm, os_l_rxs_0);
+      os_res_void__E__check__CheckError _c1 = os_fn_check__pass1_forall_def_type_list_bang__h3(os_p_ck, os_p_tparams, os_p_bounds, os_p_nm, os_l_rxs_0);
       if (_c1.is_err) {
         return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
       }
@@ -99401,6 +104257,65 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_fn_bang__
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static void os_fn_vec__push_bang__check__GenMarkerImpl__h3(os_vec__Vec__check__GenMarkerImpl * os_p_v, os_check__GenMarkerImpl os_p_val) {
+  if (((os_p_v)->len) == ((os_p_v)->cap)) {
+    os_fn_vec__reserve_bang__check__GenMarkerImpl__h3(os_p_v, ((size_t)(INT64_C(1))));
+  }
+  {
+    size_t os_l_idx_0 = ((os_p_v)->len);
+    (*((((os_p_v)->data) + os_l_idx_0))) = os_p_val;
+    ((os_p_v)->len) = (os_l_idx_0 + ((size_t)(INT64_C(1))));
+  }
+}
+
+static bool os_fn_hashmap__insert_bang__string__String__vec__Vec__check__GenMarkerImpl__h3(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, os_string__String os_p_key, os_vec__Vec__check__GenMarkerImpl os_p_val) {
+  bool _if0;
+  if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
+    _if0 = true;
+  } else {
+    _if0 = (((((os_p_m)->used) + ((size_t)(INT64_C(1)))) * ((size_t)(INT64_C(10)))) > (((os_p_m)->cap) * ((size_t)(INT64_C(7)))));
+  }
+  if (_if0) {
+    {
+      size_t _if1;
+      if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
+        _if1 = ((size_t)(INT64_C(8)));
+      } else {
+        _if1 = (((os_p_m)->cap) * ((size_t)(INT64_C(2))));
+      }
+      size_t os_l_nc_0 = _if1;
+      os_fn_hashmap__rehash_bang__string__String__vec__Vec__check__GenMarkerImpl__h3(os_p_m, os_l_nc_0);
+    }
+  }
+  bool _lr2;
+  {
+    size_t os_l_slot_1 = os_fn_hashmap__find_insert_slot__string__String__vec__Vec__check__GenMarkerImpl__h3(((os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const *)(os_p_m)), (&(os_p_key)));
+    uint8_t os_l_prev_st_2 = (*((((os_p_m)->states) + os_l_slot_1)));
+    bool _if3;
+    if (os_l_prev_st_2 == ((uint8_t)(INT64_C(1)))) {
+      bool _lr4;
+      {
+        os_drop_vec__Vec__check__GenMarkerImpl((((os_p_m)->vals) + os_l_slot_1));
+        (*((((os_p_m)->vals) + os_l_slot_1))) = os_p_val;
+        _lr4 = false;
+        os_drop_string__String(&os_p_key);
+      }
+      _if3 = _lr4;
+    } else {
+      (*((((os_p_m)->states) + os_l_slot_1))) = ((uint8_t)(INT64_C(1)));
+      (*((((os_p_m)->keys) + os_l_slot_1))) = os_p_key;
+      (*((((os_p_m)->vals) + os_l_slot_1))) = os_p_val;
+      ((os_p_m)->len) = (((os_p_m)->len) + ((size_t)(INT64_C(1))));
+      if (os_l_prev_st_2 == ((uint8_t)(INT64_C(0)))) {
+        ((os_p_m)->used) = (((os_p_m)->used) + ((size_t)(INT64_C(1))));
+      }
+      _if3 = true;
+    }
+    _lr2 = _if3;
+  }
+  return _lr2;
 }
 
 static os_res_void__E__check__CheckError os_fn_check__reg_extern_fn_bang__h3(os_check__Checker * os_p_ck, os_string__String const * os_p_mod_canon, os_string__String os_p_fnm, os_vec__Vec__types__Ty const * os_p_ps, os_types__Ty const * os_p_ret) {
@@ -99613,6 +104528,68 @@ static os_ir__ExprIR os_fn_ir__mk_print__h3(int32_t os_p_k, os_ir__ExprIR os_p_e
   return _en1;
 }
 
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_bang__h2(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__check__WhereClause * os_p_out) {
+  os_ast__SExpr const * _ms0 = os_p_e;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_cxs_0 = &_ms0->data.v_5.f0;
+      os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
+      os_res_void__E__check__CheckError _c1 = os_fn_check__parse_one_where_list_bang__h2(os_p_ck, os_l_cxs_0, os_l_sp_1, os_p_out);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+      }
+      break;
+    }
+    case 0: {
+      os_ast__Span os_l_sp_2 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_2, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      abort();
+      break;
+    }
+    case 1: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_3, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      }
+      abort();
+      break;
+    }
+    case 2: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_4, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_5, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_6 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h2(os_p_ck, os_l_sp_6, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static bool os_fn_hashmap__insert_bang__string__String__check__GenFnDef__h2(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_m, os_string__String os_p_key, os_check__GenFnDef os_p_val) {
   bool _if0;
   if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
@@ -99661,16 +104638,16 @@ static bool os_fn_hashmap__insert_bang__string__String__check__GenFnDef__h2(os_h
   return _lr2;
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__h2(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs) {
   if (os_fn_vec__len__ast__SExpr(os_p_rxs) > ((size_t)(INT64_C(0)))) {
     {
       os_string__String os_l_canon_0 = os_fn_check__qualify_in_cur_mod__h2(((os_check__Checker const *)(os_p_ck)), os_p_nm);
       os_fn_check__register_local_def_bang__h2(os_p_ck, os_p_nm, (&(os_l_canon_0)));
       if (os_fn_ast__is_sym_q((((os_p_rxs)->data) + ((size_t)(INT64_C(0)))), "$struct")) {
-        (void)(os_fn_hashmap__insert_bang__string__String__check__GenStructDef__h2((&(((os_p_ck)->gen_structs))), os_fn_string__clone__h2((&(os_l_canon_0))), ((os_check__GenStructDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h2(os_p_tparams), os_fn_ast__clone_sexpr_vec__h2(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
+        (void)(os_fn_hashmap__insert_bang__string__String__check__GenStructDef__h2((&(((os_p_ck)->gen_structs))), os_fn_string__clone__h2((&(os_l_canon_0))), ((os_check__GenStructDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h2(os_p_tparams), os_fn_check__clone_where_vec__h2(os_p_bounds), os_fn_ast__clone_sexpr_vec__h2(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
       } else {
         if (os_fn_ast__is_sym_q((((os_p_rxs)->data) + ((size_t)(INT64_C(0)))), "$enum")) {
-          (void)(os_fn_hashmap__insert_bang__string__String__check__GenEnumDef__h2((&(((os_p_ck)->gen_enums))), os_fn_string__clone__h2((&(os_l_canon_0))), ((os_check__GenEnumDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h2(os_p_tparams), os_fn_ast__clone_sexpr_vec__h2(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
+          (void)(os_fn_hashmap__insert_bang__string__String__check__GenEnumDef__h2((&(((os_p_ck)->gen_enums))), os_fn_string__clone__h2((&(os_l_canon_0))), ((os_check__GenEnumDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h2(os_p_tparams), os_fn_check__clone_where_vec__h2(os_p_bounds), os_fn_ast__clone_sexpr_vec__h2(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
         } else {
           {
             os_drop_string__String(&os_l_canon_0);
@@ -99680,6 +104657,193 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static void os_fn_vec__reserve_bang__check__GenMarkerImpl__h2(os_vec__Vec__check__GenMarkerImpl * os_p_v, size_t os_p_extra) {
+  {
+    size_t os_l_need_0 = (((os_p_v)->len) + os_p_extra);
+    if (os_l_need_0 > ((os_p_v)->cap)) {
+      {
+        size_t _if0;
+        if (((os_p_v)->cap) == ((size_t)(INT64_C(0)))) {
+          _if0 = ((size_t)(INT64_C(4)));
+        } else {
+          _if0 = (((os_p_v)->cap) * ((size_t)(INT64_C(2))));
+        }
+        size_t os_l_doubled_1 = _if0;
+        size_t _if1;
+        if (os_l_doubled_1 < os_l_need_0) {
+          _if1 = os_l_need_0;
+        } else {
+          _if1 = os_l_doubled_1;
+        }
+        size_t os_l_new_cap_2 = _if1;
+        size_t os_l_bytes_3 = (os_l_new_cap_2 * sizeof(os_check__GenMarkerImpl));
+        void * _if2;
+        if ((((os_p_v)->data)) == NULL) {
+          _if2 = os_h_alloc__Alloc_h2_alloc(os_l_bytes_3);
+        } else {
+          _if2 = os_h_alloc__Alloc_h2_realloc(((void *)(((os_p_v)->data))), os_l_bytes_3);
+        }
+        void * os_l_raw_4 = _if2;
+        ((os_p_v)->data) = ((os_check__GenMarkerImpl *)(os_l_raw_4));
+        ((os_p_v)->cap) = os_l_new_cap_2;
+      }
+    }
+  }
+}
+
+static void os_fn_hashmap__rehash_bang__string__String__vec__Vec__check__GenMarkerImpl__h2(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, size_t os_p_new_cap) {
+  {
+    uint8_t * os_l_old_states_0 = ((os_p_m)->states);
+    os_string__String * os_l_old_keys_1 = ((os_p_m)->keys);
+    os_vec__Vec__check__GenMarkerImpl * os_l_old_vals_2 = ((os_p_m)->vals);
+    size_t os_l_old_cap_3 = ((os_p_m)->cap);
+    uint8_t * os_l_ns_4 = ((uint8_t *)(os_h_alloc__Alloc_h2_alloc(os_p_new_cap)));
+    os_string__String * os_l_nk_5 = ((os_string__String *)(os_h_alloc__Alloc_h2_alloc((os_p_new_cap * sizeof(os_string__String)))));
+    os_vec__Vec__check__GenMarkerImpl * os_l_nv_6 = ((os_vec__Vec__check__GenMarkerImpl *)(os_h_alloc__Alloc_h2_alloc((os_p_new_cap * sizeof(os_vec__Vec__check__GenMarkerImpl)))));
+    size_t os_l_mask_7 = (os_p_new_cap - ((size_t)(INT64_C(1))));
+    {
+      size_t os_l_i_8 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_8 < os_p_new_cap) {
+          (*((os_l_ns_4 + os_l_i_8))) = ((uint8_t)(INT64_C(0)));
+          size_t _rc0 = (os_l_i_8 + ((size_t)(INT64_C(1))));
+          os_l_i_8 = _rc0;
+          continue;
+        }
+        break;
+      }
+    }
+    {
+      size_t os_l_live_9 = ((size_t)(INT64_C(0)));
+      {
+        size_t os_l_i_10 = ((size_t)(INT64_C(0)));
+        while (1) {
+          if (os_l_i_10 < os_l_old_cap_3) {
+            {
+              uint8_t os_l_st_11 = (*((os_l_old_states_0 + os_l_i_10)));
+              if (os_l_st_11 == ((uint8_t)(INT64_C(1)))) {
+                {
+                  uint64_t os_l_h_12 = os_impl_cmp__Hash_c58_c58string__String_c58_c58hash((os_l_old_keys_1 + os_l_i_10));
+                  size_t _lp1;
+                  {
+                    size_t os_l_idx_13 = (((size_t)(os_l_h_12)) & os_l_mask_7);
+                    while (1) {
+                      size_t _if2;
+                      if ((*((os_l_ns_4 + os_l_idx_13))) == ((uint8_t)(INT64_C(0)))) {
+                        _if2 = os_l_idx_13;
+                      } else {
+                        size_t _rc3 = ((os_l_idx_13 + ((size_t)(INT64_C(1)))) & os_l_mask_7);
+                        os_l_idx_13 = _rc3;
+                        continue;
+                      }
+                      _lp1 = _if2;
+                      break;
+                    }
+                  }
+                  size_t os_l_dst_14 = _lp1;
+                  (*((os_l_ns_4 + os_l_dst_14))) = ((uint8_t)(INT64_C(1)));
+                  (*((os_l_nk_5 + os_l_dst_14))) = (*((os_l_old_keys_1 + os_l_i_10)));
+                  (*((os_l_nv_6 + os_l_dst_14))) = (*((os_l_old_vals_2 + os_l_i_10)));
+                  os_l_live_9 = (os_l_live_9 + ((size_t)(INT64_C(1))));
+                }
+              }
+            }
+            size_t _rc4 = (os_l_i_10 + ((size_t)(INT64_C(1))));
+            os_l_i_10 = _rc4;
+            continue;
+          }
+          break;
+        }
+      }
+      if (!(((os_l_old_states_0) == NULL))) {
+        os_h_alloc__Alloc_h2_free(((void *)(os_l_old_states_0)));
+        os_h_alloc__Alloc_h2_free(((void *)(os_l_old_keys_1)));
+        os_h_alloc__Alloc_h2_free(((void *)(os_l_old_vals_2)));
+      }
+      ((os_p_m)->states) = os_l_ns_4;
+      ((os_p_m)->keys) = os_l_nk_5;
+      ((os_p_m)->vals) = os_l_nv_6;
+      ((os_p_m)->cap) = os_p_new_cap;
+      ((os_p_m)->len) = os_l_live_9;
+      ((os_p_m)->used) = os_l_live_9;
+    }
+  }
+}
+
+static size_t os_fn_hashmap__find_insert_slot__string__String__vec__Vec__check__GenMarkerImpl__h2(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const * os_p_m, os_string__String const * os_p_key) {
+  size_t _lr0;
+  {
+    size_t os_l_c_0 = ((os_p_m)->cap);
+    size_t os_l_mask_1 = (os_l_c_0 - ((size_t)(INT64_C(1))));
+    size_t os_l_start_2 = (((size_t)(os_impl_cmp__Hash_c58_c58string__String_c58_c58hash(os_p_key))) & os_l_mask_1);
+    size_t _lp1;
+    {
+      size_t os_l_idx_3 = os_l_start_2;
+      size_t os_l_first_tomb_4 = os_l_c_0;
+      size_t os_l_steps_5 = ((size_t)(INT64_C(0)));
+      while (1) {
+        size_t _if2;
+        if (os_l_steps_5 >= os_l_c_0) {
+          _if2 = os_l_first_tomb_4;
+        } else {
+          size_t _lr3;
+          {
+            uint8_t os_l_st_6 = (*((((os_p_m)->states) + os_l_idx_3)));
+            size_t _if4;
+            if (os_l_st_6 == ((uint8_t)(INT64_C(0)))) {
+              size_t _if5;
+              if (os_l_first_tomb_4 < os_l_c_0) {
+                _if5 = os_l_first_tomb_4;
+              } else {
+                _if5 = os_l_idx_3;
+              }
+              _if4 = _if5;
+            } else {
+              size_t _if6;
+              if (os_l_st_6 == ((uint8_t)(INT64_C(2)))) {
+                size_t _rc7 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                size_t _if8;
+                if (os_l_first_tomb_4 < os_l_c_0) {
+                  _if8 = os_l_first_tomb_4;
+                } else {
+                  _if8 = os_l_idx_3;
+                }
+                size_t _rc9 = _if8;
+                size_t _rc10 = (os_l_steps_5 + ((size_t)(INT64_C(1))));
+                os_l_idx_3 = _rc7;
+                os_l_first_tomb_4 = _rc9;
+                os_l_steps_5 = _rc10;
+                continue;
+              } else {
+                size_t _if11;
+                if (os_impl_cmp__Eq_c58_c58string__String_c58_c58eq((((os_p_m)->keys) + os_l_idx_3), os_p_key)) {
+                  _if11 = os_l_idx_3;
+                } else {
+                  size_t _rc12 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                  size_t _rc13 = os_l_first_tomb_4;
+                  size_t _rc14 = (os_l_steps_5 + ((size_t)(INT64_C(1))));
+                  os_l_idx_3 = _rc12;
+                  os_l_first_tomb_4 = _rc13;
+                  os_l_steps_5 = _rc14;
+                  continue;
+                }
+                _if6 = _if11;
+              }
+              _if4 = _if6;
+            }
+            _lr3 = _if4;
+          }
+          _if2 = _lr3;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+  }
+  return _lr0;
 }
 
 static void os_fn_vec__push_bang__ir__ExternFnIR__h2(os_vec__Vec__ir__ExternFnIR * os_p_v, os_ir__ExternFnIR os_p_val) {
@@ -100042,6 +105206,68 @@ static os_res_void__E__check__CheckError os_fn_check__unify_list_ast_bang__h2(os
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_bang__def(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__check__WhereClause * os_p_out) {
+  os_ast__SExpr const * _ms0 = os_p_e;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_cxs_0 = &_ms0->data.v_5.f0;
+      os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
+      os_res_void__E__check__CheckError _c1 = os_fn_check__parse_one_where_list_bang__def(os_p_ck, os_l_cxs_0, os_l_sp_1, os_p_out);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+      }
+      break;
+    }
+    case 0: {
+      os_ast__Span os_l_sp_2 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_2, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      abort();
+      break;
+    }
+    case 1: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_3, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      }
+      abort();
+      break;
+    }
+    case 2: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_4, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_5, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_6 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__def(os_p_ck, os_l_sp_6, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static bool os_fn_hashmap__insert_bang__string__String__check__GenFnDef__def(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_m, os_string__String os_p_key, os_check__GenFnDef os_p_val) {
   bool _if0;
   if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
@@ -100090,16 +105316,16 @@ static bool os_fn_hashmap__insert_bang__string__String__check__GenFnDef__def(os_
   return _lr2;
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__def(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs) {
   if (os_fn_vec__len__ast__SExpr(os_p_rxs) > ((size_t)(INT64_C(0)))) {
     {
       os_string__String os_l_canon_0 = os_fn_check__qualify_in_cur_mod__def(((os_check__Checker const *)(os_p_ck)), os_p_nm);
       os_fn_check__register_local_def_bang__def(os_p_ck, os_p_nm, (&(os_l_canon_0)));
       if (os_fn_ast__is_sym_q((((os_p_rxs)->data) + ((size_t)(INT64_C(0)))), "$struct")) {
-        (void)(os_fn_hashmap__insert_bang__string__String__check__GenStructDef__def((&(((os_p_ck)->gen_structs))), os_fn_string__clone__def((&(os_l_canon_0))), ((os_check__GenStructDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__def(os_p_tparams), os_fn_ast__clone_sexpr_vec__def(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
+        (void)(os_fn_hashmap__insert_bang__string__String__check__GenStructDef__def((&(((os_p_ck)->gen_structs))), os_fn_string__clone__def((&(os_l_canon_0))), ((os_check__GenStructDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__def(os_p_tparams), os_fn_check__clone_where_vec__def(os_p_bounds), os_fn_ast__clone_sexpr_vec__def(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
       } else {
         if (os_fn_ast__is_sym_q((((os_p_rxs)->data) + ((size_t)(INT64_C(0)))), "$enum")) {
-          (void)(os_fn_hashmap__insert_bang__string__String__check__GenEnumDef__def((&(((os_p_ck)->gen_enums))), os_fn_string__clone__def((&(os_l_canon_0))), ((os_check__GenEnumDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__def(os_p_tparams), os_fn_ast__clone_sexpr_vec__def(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
+          (void)(os_fn_hashmap__insert_bang__string__String__check__GenEnumDef__def((&(((os_p_ck)->gen_enums))), os_fn_string__clone__def((&(os_l_canon_0))), ((os_check__GenEnumDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__def(os_p_tparams), os_fn_check__clone_where_vec__def(os_p_bounds), os_fn_ast__clone_sexpr_vec__def(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
         } else {
           {
             os_drop_string__String(&os_l_canon_0);
@@ -100109,6 +105335,193 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static void os_fn_vec__reserve_bang__check__GenMarkerImpl__def(os_vec__Vec__check__GenMarkerImpl * os_p_v, size_t os_p_extra) {
+  {
+    size_t os_l_need_0 = (((os_p_v)->len) + os_p_extra);
+    if (os_l_need_0 > ((os_p_v)->cap)) {
+      {
+        size_t _if0;
+        if (((os_p_v)->cap) == ((size_t)(INT64_C(0)))) {
+          _if0 = ((size_t)(INT64_C(4)));
+        } else {
+          _if0 = (((os_p_v)->cap) * ((size_t)(INT64_C(2))));
+        }
+        size_t os_l_doubled_1 = _if0;
+        size_t _if1;
+        if (os_l_doubled_1 < os_l_need_0) {
+          _if1 = os_l_need_0;
+        } else {
+          _if1 = os_l_doubled_1;
+        }
+        size_t os_l_new_cap_2 = _if1;
+        size_t os_l_bytes_3 = (os_l_new_cap_2 * sizeof(os_check__GenMarkerImpl));
+        void * _if2;
+        if ((((os_p_v)->data)) == NULL) {
+          _if2 = os_h_alloc__Alloc_def_alloc(os_l_bytes_3);
+        } else {
+          _if2 = os_h_alloc__Alloc_def_realloc(((void *)(((os_p_v)->data))), os_l_bytes_3);
+        }
+        void * os_l_raw_4 = _if2;
+        ((os_p_v)->data) = ((os_check__GenMarkerImpl *)(os_l_raw_4));
+        ((os_p_v)->cap) = os_l_new_cap_2;
+      }
+    }
+  }
+}
+
+static void os_fn_hashmap__rehash_bang__string__String__vec__Vec__check__GenMarkerImpl__def(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, size_t os_p_new_cap) {
+  {
+    uint8_t * os_l_old_states_0 = ((os_p_m)->states);
+    os_string__String * os_l_old_keys_1 = ((os_p_m)->keys);
+    os_vec__Vec__check__GenMarkerImpl * os_l_old_vals_2 = ((os_p_m)->vals);
+    size_t os_l_old_cap_3 = ((os_p_m)->cap);
+    uint8_t * os_l_ns_4 = ((uint8_t *)(os_h_alloc__Alloc_def_alloc(os_p_new_cap)));
+    os_string__String * os_l_nk_5 = ((os_string__String *)(os_h_alloc__Alloc_def_alloc((os_p_new_cap * sizeof(os_string__String)))));
+    os_vec__Vec__check__GenMarkerImpl * os_l_nv_6 = ((os_vec__Vec__check__GenMarkerImpl *)(os_h_alloc__Alloc_def_alloc((os_p_new_cap * sizeof(os_vec__Vec__check__GenMarkerImpl)))));
+    size_t os_l_mask_7 = (os_p_new_cap - ((size_t)(INT64_C(1))));
+    {
+      size_t os_l_i_8 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_8 < os_p_new_cap) {
+          (*((os_l_ns_4 + os_l_i_8))) = ((uint8_t)(INT64_C(0)));
+          size_t _rc0 = (os_l_i_8 + ((size_t)(INT64_C(1))));
+          os_l_i_8 = _rc0;
+          continue;
+        }
+        break;
+      }
+    }
+    {
+      size_t os_l_live_9 = ((size_t)(INT64_C(0)));
+      {
+        size_t os_l_i_10 = ((size_t)(INT64_C(0)));
+        while (1) {
+          if (os_l_i_10 < os_l_old_cap_3) {
+            {
+              uint8_t os_l_st_11 = (*((os_l_old_states_0 + os_l_i_10)));
+              if (os_l_st_11 == ((uint8_t)(INT64_C(1)))) {
+                {
+                  uint64_t os_l_h_12 = os_impl_cmp__Hash_c58_c58string__String_c58_c58hash((os_l_old_keys_1 + os_l_i_10));
+                  size_t _lp1;
+                  {
+                    size_t os_l_idx_13 = (((size_t)(os_l_h_12)) & os_l_mask_7);
+                    while (1) {
+                      size_t _if2;
+                      if ((*((os_l_ns_4 + os_l_idx_13))) == ((uint8_t)(INT64_C(0)))) {
+                        _if2 = os_l_idx_13;
+                      } else {
+                        size_t _rc3 = ((os_l_idx_13 + ((size_t)(INT64_C(1)))) & os_l_mask_7);
+                        os_l_idx_13 = _rc3;
+                        continue;
+                      }
+                      _lp1 = _if2;
+                      break;
+                    }
+                  }
+                  size_t os_l_dst_14 = _lp1;
+                  (*((os_l_ns_4 + os_l_dst_14))) = ((uint8_t)(INT64_C(1)));
+                  (*((os_l_nk_5 + os_l_dst_14))) = (*((os_l_old_keys_1 + os_l_i_10)));
+                  (*((os_l_nv_6 + os_l_dst_14))) = (*((os_l_old_vals_2 + os_l_i_10)));
+                  os_l_live_9 = (os_l_live_9 + ((size_t)(INT64_C(1))));
+                }
+              }
+            }
+            size_t _rc4 = (os_l_i_10 + ((size_t)(INT64_C(1))));
+            os_l_i_10 = _rc4;
+            continue;
+          }
+          break;
+        }
+      }
+      if (!(((os_l_old_states_0) == NULL))) {
+        os_h_alloc__Alloc_def_free(((void *)(os_l_old_states_0)));
+        os_h_alloc__Alloc_def_free(((void *)(os_l_old_keys_1)));
+        os_h_alloc__Alloc_def_free(((void *)(os_l_old_vals_2)));
+      }
+      ((os_p_m)->states) = os_l_ns_4;
+      ((os_p_m)->keys) = os_l_nk_5;
+      ((os_p_m)->vals) = os_l_nv_6;
+      ((os_p_m)->cap) = os_p_new_cap;
+      ((os_p_m)->len) = os_l_live_9;
+      ((os_p_m)->used) = os_l_live_9;
+    }
+  }
+}
+
+static size_t os_fn_hashmap__find_insert_slot__string__String__vec__Vec__check__GenMarkerImpl__def(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const * os_p_m, os_string__String const * os_p_key) {
+  size_t _lr0;
+  {
+    size_t os_l_c_0 = ((os_p_m)->cap);
+    size_t os_l_mask_1 = (os_l_c_0 - ((size_t)(INT64_C(1))));
+    size_t os_l_start_2 = (((size_t)(os_impl_cmp__Hash_c58_c58string__String_c58_c58hash(os_p_key))) & os_l_mask_1);
+    size_t _lp1;
+    {
+      size_t os_l_idx_3 = os_l_start_2;
+      size_t os_l_first_tomb_4 = os_l_c_0;
+      size_t os_l_steps_5 = ((size_t)(INT64_C(0)));
+      while (1) {
+        size_t _if2;
+        if (os_l_steps_5 >= os_l_c_0) {
+          _if2 = os_l_first_tomb_4;
+        } else {
+          size_t _lr3;
+          {
+            uint8_t os_l_st_6 = (*((((os_p_m)->states) + os_l_idx_3)));
+            size_t _if4;
+            if (os_l_st_6 == ((uint8_t)(INT64_C(0)))) {
+              size_t _if5;
+              if (os_l_first_tomb_4 < os_l_c_0) {
+                _if5 = os_l_first_tomb_4;
+              } else {
+                _if5 = os_l_idx_3;
+              }
+              _if4 = _if5;
+            } else {
+              size_t _if6;
+              if (os_l_st_6 == ((uint8_t)(INT64_C(2)))) {
+                size_t _rc7 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                size_t _if8;
+                if (os_l_first_tomb_4 < os_l_c_0) {
+                  _if8 = os_l_first_tomb_4;
+                } else {
+                  _if8 = os_l_idx_3;
+                }
+                size_t _rc9 = _if8;
+                size_t _rc10 = (os_l_steps_5 + ((size_t)(INT64_C(1))));
+                os_l_idx_3 = _rc7;
+                os_l_first_tomb_4 = _rc9;
+                os_l_steps_5 = _rc10;
+                continue;
+              } else {
+                size_t _if11;
+                if (os_impl_cmp__Eq_c58_c58string__String_c58_c58eq((((os_p_m)->keys) + os_l_idx_3), os_p_key)) {
+                  _if11 = os_l_idx_3;
+                } else {
+                  size_t _rc12 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                  size_t _rc13 = os_l_first_tomb_4;
+                  size_t _rc14 = (os_l_steps_5 + ((size_t)(INT64_C(1))));
+                  os_l_idx_3 = _rc12;
+                  os_l_first_tomb_4 = _rc13;
+                  os_l_steps_5 = _rc14;
+                  continue;
+                }
+                _if6 = _if11;
+              }
+              _if4 = _if6;
+            }
+            _lr3 = _if4;
+          }
+          _if2 = _lr3;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+  }
+  return _lr0;
 }
 
 static void os_fn_vec__push_bang__ir__ExternFnIR__def(os_vec__Vec__ir__ExternFnIR * os_p_v, os_ir__ExternFnIR os_p_val) {
@@ -100471,6 +105884,68 @@ static os_res_void__E__check__CheckError os_fn_check__unify_list_ast_bang__def(o
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_bang__h3(os_check__Checker const * os_p_ck, os_ast__SExpr const * os_p_e, os_vec__Vec__check__WhereClause * os_p_out) {
+  os_ast__SExpr const * _ms0 = os_p_e;
+  switch (_ms0->tag) {
+    case 5: {
+      os_vec__Vec__ast__SExpr const * os_l_cxs_0 = &_ms0->data.v_5.f0;
+      os_ast__Span os_l_sp_1 = _ms0->data.v_5.f1;
+      os_res_void__E__check__CheckError _c1 = os_fn_check__parse_one_where_list_bang__h3(os_p_ck, os_l_cxs_0, os_l_sp_1, os_p_out);
+      if (_c1.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+      }
+      break;
+    }
+    case 0: {
+      os_ast__Span os_l_sp_2 = _ms0->data.v_0.f1;
+      os_res_never__E__check__CheckError _c2 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_2, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c2.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c2.err };
+      }
+      abort();
+      break;
+    }
+    case 1: {
+      os_ast__Span os_l_sp_3 = _ms0->data.v_1.f1;
+      os_res_never__E__check__CheckError _c3 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_3, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c3.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c3.err };
+      }
+      abort();
+      break;
+    }
+    case 2: {
+      os_ast__Span os_l_sp_4 = _ms0->data.v_2.f1;
+      os_res_never__E__check__CheckError _c4 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_4, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c4.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c4.err };
+      }
+      abort();
+      break;
+    }
+    case 3: {
+      os_ast__Span os_l_sp_5 = _ms0->data.v_3.f1;
+      os_res_never__E__check__CheckError _c5 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_5, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c5.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c5.err };
+      }
+      abort();
+      break;
+    }
+    case 4: {
+      os_ast__Span os_l_sp_6 = _ms0->data.v_4.f1;
+      os_res_never__E__check__CheckError _c6 = os_fn_check__fail_str_bang__h3(os_p_ck, os_l_sp_6, "SyntaxError: $where clause must be (Trait Type)");
+      if (_c6.is_err) {
+        return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c6.err };
+      }
+      abort();
+      break;
+    }
+    default: abort();
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static bool os_fn_hashmap__insert_bang__string__String__check__GenFnDef__h3(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_m, os_string__String os_p_key, os_check__GenFnDef os_p_val) {
   bool _if0;
   if (((os_p_m)->cap) == ((size_t)(INT64_C(0)))) {
@@ -100519,16 +105994,16 @@ static bool os_fn_hashmap__insert_bang__string__String__check__GenFnDef__h3(os_h
   return _lr2;
 }
 
-static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs) {
+static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list_bang__h3(os_check__Checker * os_p_ck, os_vec__Vec__string__String const * os_p_tparams, os_vec__Vec__check__WhereClause const * os_p_bounds, os_string__String const * os_p_nm, os_vec__Vec__ast__SExpr const * os_p_rxs) {
   if (os_fn_vec__len__ast__SExpr(os_p_rxs) > ((size_t)(INT64_C(0)))) {
     {
       os_string__String os_l_canon_0 = os_fn_check__qualify_in_cur_mod__h3(((os_check__Checker const *)(os_p_ck)), os_p_nm);
       os_fn_check__register_local_def_bang__h3(os_p_ck, os_p_nm, (&(os_l_canon_0)));
       if (os_fn_ast__is_sym_q((((os_p_rxs)->data) + ((size_t)(INT64_C(0)))), "$struct")) {
-        (void)(os_fn_hashmap__insert_bang__string__String__check__GenStructDef__h3((&(((os_p_ck)->gen_structs))), os_fn_string__clone__h3((&(os_l_canon_0))), ((os_check__GenStructDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h3(os_p_tparams), os_fn_ast__clone_sexpr_vec__h3(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
+        (void)(os_fn_hashmap__insert_bang__string__String__check__GenStructDef__h3((&(((os_p_ck)->gen_structs))), os_fn_string__clone__h3((&(os_l_canon_0))), ((os_check__GenStructDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h3(os_p_tparams), os_fn_check__clone_where_vec__h3(os_p_bounds), os_fn_ast__clone_sexpr_vec__h3(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
       } else {
         if (os_fn_ast__is_sym_q((((os_p_rxs)->data) + ((size_t)(INT64_C(0)))), "$enum")) {
-          (void)(os_fn_hashmap__insert_bang__string__String__check__GenEnumDef__h3((&(((os_p_ck)->gen_enums))), os_fn_string__clone__h3((&(os_l_canon_0))), ((os_check__GenEnumDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h3(os_p_tparams), os_fn_ast__clone_sexpr_vec__h3(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
+          (void)(os_fn_hashmap__insert_bang__string__String__check__GenEnumDef__h3((&(((os_p_ck)->gen_enums))), os_fn_string__clone__h3((&(os_l_canon_0))), ((os_check__GenEnumDef){ os_l_canon_0, ((os_p_ck)->cur_mod), os_fn_check__clone_str_vec__h3(os_p_tparams), os_fn_check__clone_where_vec__h3(os_p_bounds), os_fn_ast__clone_sexpr_vec__h3(os_p_rxs), false, os_fn_string__new(), os_fn_vec__new__ast__SExpr() })));
         } else {
           {
             os_drop_string__String(&os_l_canon_0);
@@ -100538,6 +106013,193 @@ static os_res_void__E__check__CheckError os_fn_check__pass1_forall_def_type_list
     }
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static void os_fn_vec__reserve_bang__check__GenMarkerImpl__h3(os_vec__Vec__check__GenMarkerImpl * os_p_v, size_t os_p_extra) {
+  {
+    size_t os_l_need_0 = (((os_p_v)->len) + os_p_extra);
+    if (os_l_need_0 > ((os_p_v)->cap)) {
+      {
+        size_t _if0;
+        if (((os_p_v)->cap) == ((size_t)(INT64_C(0)))) {
+          _if0 = ((size_t)(INT64_C(4)));
+        } else {
+          _if0 = (((os_p_v)->cap) * ((size_t)(INT64_C(2))));
+        }
+        size_t os_l_doubled_1 = _if0;
+        size_t _if1;
+        if (os_l_doubled_1 < os_l_need_0) {
+          _if1 = os_l_need_0;
+        } else {
+          _if1 = os_l_doubled_1;
+        }
+        size_t os_l_new_cap_2 = _if1;
+        size_t os_l_bytes_3 = (os_l_new_cap_2 * sizeof(os_check__GenMarkerImpl));
+        void * _if2;
+        if ((((os_p_v)->data)) == NULL) {
+          _if2 = os_h_alloc__Alloc_h3_alloc(os_l_bytes_3);
+        } else {
+          _if2 = os_h_alloc__Alloc_h3_realloc(((void *)(((os_p_v)->data))), os_l_bytes_3);
+        }
+        void * os_l_raw_4 = _if2;
+        ((os_p_v)->data) = ((os_check__GenMarkerImpl *)(os_l_raw_4));
+        ((os_p_v)->cap) = os_l_new_cap_2;
+      }
+    }
+  }
+}
+
+static void os_fn_hashmap__rehash_bang__string__String__vec__Vec__check__GenMarkerImpl__h3(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl * os_p_m, size_t os_p_new_cap) {
+  {
+    uint8_t * os_l_old_states_0 = ((os_p_m)->states);
+    os_string__String * os_l_old_keys_1 = ((os_p_m)->keys);
+    os_vec__Vec__check__GenMarkerImpl * os_l_old_vals_2 = ((os_p_m)->vals);
+    size_t os_l_old_cap_3 = ((os_p_m)->cap);
+    uint8_t * os_l_ns_4 = ((uint8_t *)(os_h_alloc__Alloc_h3_alloc(os_p_new_cap)));
+    os_string__String * os_l_nk_5 = ((os_string__String *)(os_h_alloc__Alloc_h3_alloc((os_p_new_cap * sizeof(os_string__String)))));
+    os_vec__Vec__check__GenMarkerImpl * os_l_nv_6 = ((os_vec__Vec__check__GenMarkerImpl *)(os_h_alloc__Alloc_h3_alloc((os_p_new_cap * sizeof(os_vec__Vec__check__GenMarkerImpl)))));
+    size_t os_l_mask_7 = (os_p_new_cap - ((size_t)(INT64_C(1))));
+    {
+      size_t os_l_i_8 = ((size_t)(INT64_C(0)));
+      while (1) {
+        if (os_l_i_8 < os_p_new_cap) {
+          (*((os_l_ns_4 + os_l_i_8))) = ((uint8_t)(INT64_C(0)));
+          size_t _rc0 = (os_l_i_8 + ((size_t)(INT64_C(1))));
+          os_l_i_8 = _rc0;
+          continue;
+        }
+        break;
+      }
+    }
+    {
+      size_t os_l_live_9 = ((size_t)(INT64_C(0)));
+      {
+        size_t os_l_i_10 = ((size_t)(INT64_C(0)));
+        while (1) {
+          if (os_l_i_10 < os_l_old_cap_3) {
+            {
+              uint8_t os_l_st_11 = (*((os_l_old_states_0 + os_l_i_10)));
+              if (os_l_st_11 == ((uint8_t)(INT64_C(1)))) {
+                {
+                  uint64_t os_l_h_12 = os_impl_cmp__Hash_c58_c58string__String_c58_c58hash((os_l_old_keys_1 + os_l_i_10));
+                  size_t _lp1;
+                  {
+                    size_t os_l_idx_13 = (((size_t)(os_l_h_12)) & os_l_mask_7);
+                    while (1) {
+                      size_t _if2;
+                      if ((*((os_l_ns_4 + os_l_idx_13))) == ((uint8_t)(INT64_C(0)))) {
+                        _if2 = os_l_idx_13;
+                      } else {
+                        size_t _rc3 = ((os_l_idx_13 + ((size_t)(INT64_C(1)))) & os_l_mask_7);
+                        os_l_idx_13 = _rc3;
+                        continue;
+                      }
+                      _lp1 = _if2;
+                      break;
+                    }
+                  }
+                  size_t os_l_dst_14 = _lp1;
+                  (*((os_l_ns_4 + os_l_dst_14))) = ((uint8_t)(INT64_C(1)));
+                  (*((os_l_nk_5 + os_l_dst_14))) = (*((os_l_old_keys_1 + os_l_i_10)));
+                  (*((os_l_nv_6 + os_l_dst_14))) = (*((os_l_old_vals_2 + os_l_i_10)));
+                  os_l_live_9 = (os_l_live_9 + ((size_t)(INT64_C(1))));
+                }
+              }
+            }
+            size_t _rc4 = (os_l_i_10 + ((size_t)(INT64_C(1))));
+            os_l_i_10 = _rc4;
+            continue;
+          }
+          break;
+        }
+      }
+      if (!(((os_l_old_states_0) == NULL))) {
+        os_h_alloc__Alloc_h3_free(((void *)(os_l_old_states_0)));
+        os_h_alloc__Alloc_h3_free(((void *)(os_l_old_keys_1)));
+        os_h_alloc__Alloc_h3_free(((void *)(os_l_old_vals_2)));
+      }
+      ((os_p_m)->states) = os_l_ns_4;
+      ((os_p_m)->keys) = os_l_nk_5;
+      ((os_p_m)->vals) = os_l_nv_6;
+      ((os_p_m)->cap) = os_p_new_cap;
+      ((os_p_m)->len) = os_l_live_9;
+      ((os_p_m)->used) = os_l_live_9;
+    }
+  }
+}
+
+static size_t os_fn_hashmap__find_insert_slot__string__String__vec__Vec__check__GenMarkerImpl__h3(os_hashmap__HashMap__string__String__vec__Vec__check__GenMarkerImpl const * os_p_m, os_string__String const * os_p_key) {
+  size_t _lr0;
+  {
+    size_t os_l_c_0 = ((os_p_m)->cap);
+    size_t os_l_mask_1 = (os_l_c_0 - ((size_t)(INT64_C(1))));
+    size_t os_l_start_2 = (((size_t)(os_impl_cmp__Hash_c58_c58string__String_c58_c58hash(os_p_key))) & os_l_mask_1);
+    size_t _lp1;
+    {
+      size_t os_l_idx_3 = os_l_start_2;
+      size_t os_l_first_tomb_4 = os_l_c_0;
+      size_t os_l_steps_5 = ((size_t)(INT64_C(0)));
+      while (1) {
+        size_t _if2;
+        if (os_l_steps_5 >= os_l_c_0) {
+          _if2 = os_l_first_tomb_4;
+        } else {
+          size_t _lr3;
+          {
+            uint8_t os_l_st_6 = (*((((os_p_m)->states) + os_l_idx_3)));
+            size_t _if4;
+            if (os_l_st_6 == ((uint8_t)(INT64_C(0)))) {
+              size_t _if5;
+              if (os_l_first_tomb_4 < os_l_c_0) {
+                _if5 = os_l_first_tomb_4;
+              } else {
+                _if5 = os_l_idx_3;
+              }
+              _if4 = _if5;
+            } else {
+              size_t _if6;
+              if (os_l_st_6 == ((uint8_t)(INT64_C(2)))) {
+                size_t _rc7 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                size_t _if8;
+                if (os_l_first_tomb_4 < os_l_c_0) {
+                  _if8 = os_l_first_tomb_4;
+                } else {
+                  _if8 = os_l_idx_3;
+                }
+                size_t _rc9 = _if8;
+                size_t _rc10 = (os_l_steps_5 + ((size_t)(INT64_C(1))));
+                os_l_idx_3 = _rc7;
+                os_l_first_tomb_4 = _rc9;
+                os_l_steps_5 = _rc10;
+                continue;
+              } else {
+                size_t _if11;
+                if (os_impl_cmp__Eq_c58_c58string__String_c58_c58eq((((os_p_m)->keys) + os_l_idx_3), os_p_key)) {
+                  _if11 = os_l_idx_3;
+                } else {
+                  size_t _rc12 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
+                  size_t _rc13 = os_l_first_tomb_4;
+                  size_t _rc14 = (os_l_steps_5 + ((size_t)(INT64_C(1))));
+                  os_l_idx_3 = _rc12;
+                  os_l_first_tomb_4 = _rc13;
+                  os_l_steps_5 = _rc14;
+                  continue;
+                }
+                _if6 = _if11;
+              }
+              _if4 = _if6;
+            }
+            _lr3 = _if4;
+          }
+          _if2 = _lr3;
+        }
+        _lp1 = _if2;
+        break;
+      }
+    }
+    _lr0 = _lp1;
+  }
+  return _lr0;
 }
 
 static void os_fn_vec__push_bang__ir__ExternFnIR__h3(os_vec__Vec__ir__ExternFnIR * os_p_v, os_ir__ExternFnIR os_p_val) {
@@ -100900,6 +106562,26 @@ static os_res_void__E__check__CheckError os_fn_check__unify_list_ast_bang__h3(os
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
 
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_list_bang__h2(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_cxs, os_ast__Span os_p_sp, os_vec__Vec__check__WhereClause * os_p_out) {
+  if (os_fn_vec__len__ast__SExpr(os_p_cxs) != ((size_t)(INT64_C(2)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h2(os_p_ck, os_p_sp, "SyntaxError: $where clause must be (Trait Type)");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  {
+    os_res_string__String__E__check__CheckError _c1 = os_fn_check__expect_sym__h2(os_p_ck, (((os_p_cxs)->data) + ((size_t)(INT64_C(0)))), "trait name in $where");
+    if (_c1.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    os_string__String os_l_tnm_0 = _c1.ok;
+    os_ast__SExpr os_l_tgt_1 = os_fn_ast__clone_sexpr__h2((((os_p_cxs)->data) + ((size_t)(INT64_C(1)))));
+    os_fn_vec__push_bang__check__WhereClause__h2(os_p_out, ((os_check__WhereClause){ os_l_tnm_0, os_l_tgt_1 }));
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
 static void os_fn_hashmap__rehash_bang__string__String__check__GenFnDef__h2(os_hashmap__HashMap__string__String__check__GenFnDef * os_p_m, size_t os_p_new_cap) {
   {
     uint8_t * os_l_old_states_0 = ((os_p_m)->states);
@@ -101229,69 +106911,6 @@ static bool os_fn_hashmap__contains_q__string__String__types__Ty(os_hashmap__Has
   return (os_fn_hashmap__find_slot__string__String__types__Ty(os_p_m, os_p_key) < ((os_p_m)->cap));
 }
 
-static size_t os_fn_hashmap__find_slot__string__String__vec__Vec__types__Ty(os_hashmap__HashMap__string__String__vec__Vec__types__Ty const * os_p_m, os_string__String const * os_p_key) {
-  size_t _lr0;
-  {
-    size_t os_l_c_0 = ((os_p_m)->cap);
-    size_t _if1;
-    if (os_l_c_0 == ((size_t)(INT64_C(0)))) {
-      _if1 = os_l_c_0;
-    } else {
-      size_t _lr2;
-      {
-        size_t os_l_mask_1 = (os_l_c_0 - ((size_t)(INT64_C(1))));
-        size_t os_l_start_2 = (((size_t)(os_impl_cmp__Hash_c58_c58string__String_c58_c58hash(os_p_key))) & os_l_mask_1);
-        size_t _lp3;
-        {
-          size_t os_l_idx_3 = os_l_start_2;
-          size_t os_l_steps_4 = ((size_t)(INT64_C(0)));
-          while (1) {
-            size_t _if4;
-            if (os_l_steps_4 >= os_l_c_0) {
-              _if4 = os_l_c_0;
-            } else {
-              size_t _lr5;
-              {
-                uint8_t os_l_st_5 = (*((((os_p_m)->states) + os_l_idx_3)));
-                size_t _if6;
-                if (os_l_st_5 == ((uint8_t)(INT64_C(0)))) {
-                  _if6 = os_l_c_0;
-                } else {
-                  bool _if8;
-                  if (os_l_st_5 == ((uint8_t)(INT64_C(1)))) {
-                    _if8 = os_impl_cmp__Eq_c58_c58string__String_c58_c58eq((((os_p_m)->keys) + os_l_idx_3), os_p_key);
-                  } else {
-                    _if8 = false;
-                  }
-                  size_t _if7;
-                  if (_if8) {
-                    _if7 = os_l_idx_3;
-                  } else {
-                    size_t _rc9 = ((os_l_idx_3 + ((size_t)(INT64_C(1)))) & os_l_mask_1);
-                    size_t _rc10 = (os_l_steps_4 + ((size_t)(INT64_C(1))));
-                    os_l_idx_3 = _rc9;
-                    os_l_steps_4 = _rc10;
-                    continue;
-                  }
-                  _if6 = _if7;
-                }
-                _lr5 = _if6;
-              }
-              _if4 = _lr5;
-            }
-            _lp3 = _if4;
-            break;
-          }
-        }
-        _lr2 = _lp3;
-      }
-      _if1 = _lr2;
-    }
-    _lr0 = _if1;
-  }
-  return _lr0;
-}
-
 static os_res_void__E__check__CheckError os_fn_check__unify_inst_ast_bang__h2(os_check__Checker const * os_p_ck, size_t os_p_tmid, os_vec__Vec__ast__SExpr const * os_p_xs, os_types__Ty const * os_p_concrete, os_vec__Vec__string__String const * os_p_tparams, os_hashmap__HashMap__string__String__types__Ty * os_p_out) {
   {
     os_string__String os_l_cn_0 = os_fn_types__ty_name__h2(os_p_concrete);
@@ -101325,6 +106944,26 @@ static os_res_void__E__check__CheckError os_fn_check__unify_inst_ast_bang__h2(os
       }
     }
     os_drop_string__String(&os_l_cn_0);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_list_bang__def(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_cxs, os_ast__Span os_p_sp, os_vec__Vec__check__WhereClause * os_p_out) {
+  if (os_fn_vec__len__ast__SExpr(os_p_cxs) != ((size_t)(INT64_C(2)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__def(os_p_ck, os_p_sp, "SyntaxError: $where clause must be (Trait Type)");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  {
+    os_res_string__String__E__check__CheckError _c1 = os_fn_check__expect_sym__def(os_p_ck, (((os_p_cxs)->data) + ((size_t)(INT64_C(0)))), "trait name in $where");
+    if (_c1.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    os_string__String os_l_tnm_0 = _c1.ok;
+    os_ast__SExpr os_l_tgt_1 = os_fn_ast__clone_sexpr__def((((os_p_cxs)->data) + ((size_t)(INT64_C(1)))));
+    os_fn_vec__push_bang__check__WhereClause__def(os_p_out, ((os_check__WhereClause){ os_l_tnm_0, os_l_tgt_1 }));
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }
@@ -101687,6 +107326,26 @@ static os_res_void__E__check__CheckError os_fn_check__unify_inst_ast_bang__def(o
       }
     }
     os_drop_string__String(&os_l_cn_0);
+  }
+  return (os_res_void__E__check__CheckError){ .is_err = false };
+}
+
+static os_res_void__E__check__CheckError os_fn_check__parse_one_where_list_bang__h3(os_check__Checker const * os_p_ck, os_vec__Vec__ast__SExpr const * os_p_cxs, os_ast__Span os_p_sp, os_vec__Vec__check__WhereClause * os_p_out) {
+  if (os_fn_vec__len__ast__SExpr(os_p_cxs) != ((size_t)(INT64_C(2)))) {
+    os_res_never__E__check__CheckError _c0 = os_fn_check__fail_str_bang__h3(os_p_ck, os_p_sp, "SyntaxError: $where clause must be (Trait Type)");
+    if (_c0.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c0.err };
+    }
+    abort();
+  }
+  {
+    os_res_string__String__E__check__CheckError _c1 = os_fn_check__expect_sym__h3(os_p_ck, (((os_p_cxs)->data) + ((size_t)(INT64_C(0)))), "trait name in $where");
+    if (_c1.is_err) {
+      return (os_res_void__E__check__CheckError){ .is_err = true, .err = _c1.err };
+    }
+    os_string__String os_l_tnm_0 = _c1.ok;
+    os_ast__SExpr os_l_tgt_1 = os_fn_ast__clone_sexpr__h3((((os_p_cxs)->data) + ((size_t)(INT64_C(1)))));
+    os_fn_vec__push_bang__check__WhereClause__h3(os_p_out, ((os_check__WhereClause){ os_l_tnm_0, os_l_tgt_1 }));
   }
   return (os_res_void__E__check__CheckError){ .is_err = false };
 }

@@ -156,17 +156,18 @@ $module
         fnv1a-bytes (str-as-bytes (deref self))
 
     ;; Generic comparison utilities
-    $forall ((T Ord))
-      $: min (fn (T T) T)
-      $def! (min a b)
-        $if (<= (Ord/cmp (ref a) (ref b)) 0) a b
+    $forall (T)
+      $where ((Ord T))
+        $: min (fn (T T) T)
+        $def! (min a b)
+          $if (<= (Ord/cmp (ref a) (ref b)) 0) a b
 
-      $: max (fn (T T) T)
-      $def! (max a b)
-        $if (>= (Ord/cmp (ref a) (ref b)) 0) a b
+        $: max (fn (T T) T)
+        $def! (max a b)
+          $if (>= (Ord/cmp (ref a) (ref b)) 0) a b
 
-      $: clamp (fn (T T T) T)
-      $def! (clamp x lo hi)
-        $if (< (Ord/cmp (ref x) (ref lo)) 0)
-          $begin lo
-          $if (> (Ord/cmp (ref x) (ref hi)) 0) hi x
+        $: clamp (fn (T T T) T)
+        $def! (clamp x lo hi)
+          $if (< (Ord/cmp (ref x) (ref lo)) 0)
+            $begin lo
+            $if (> (Ord/cmp (ref x) (ref hi)) 0) hi x

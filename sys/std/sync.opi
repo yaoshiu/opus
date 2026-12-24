@@ -65,6 +65,12 @@ $module
                 Alloc/free (cast (. self ptr) (MutPtr void))
             set! (. self ptr) (mut-ptr-null {ArcInner T})
 
+      ;; Arc<T> is Send + Sync iff T is BOTH Send and Sync!
+      $where ((Send T) (Sync T))
+        $unsafe
+          $impl! Send Arc
+          $impl! Sync Arc
+
     ;; =========================================================================
     ;; 2. {Mutex T} & {MutexGuard T} - 4-byte 3-State Futex Mutex
     ;;    state: 0 = unlocked, 1 = locked (uncontended), 2 = locked (contended)
@@ -98,6 +104,12 @@ $module
         $when (= (atomic-swap! (ref (. m state)) 0u32) 2u32)
           futex-wake-one! (ref (. m state))
 
+      ;; Mutex<T> provides mutual exclusion -> Send + Sync whenever T: Send (even if T: !Sync!)
+      $where ((Send T))
+        $unsafe
+          $impl! Send Mutex
+          $impl! Sync Mutex
+
     $forall (T)
       $: MutexGuard Type
       $def! MutexGuard
@@ -130,6 +142,12 @@ $module
             $unsafe
               mutex-unlock-raw! (ptr-as-ref (. self raw))
             set! (. self raw) (mut-ptr-null {Mutex T})
+
+      ;; MutexGuard<T> is intentionally !Send (cannot unlock on a different OS thread!)
+      $impl! !Send MutexGuard
+      $where ((Sync T))
+        $unsafe
+          $impl! Sync MutexGuard
 
     ;; =========================================================================
     ;; 3. {Channel T} - Unbounded MPSC/MPMC Blocking Channel (O(1) Ring Buffer)
@@ -202,6 +220,14 @@ $module
             set! (. self len) (cast 0 usize)
             set! (. self cap) (cast 0 usize)
 
+      $where ((Send T))
+        $unsafe
+          $impl! Send ChanQueue
+
+      $where ((Sync T))
+        $unsafe
+          $impl! Sync ChanQueue
+
     $forall (T)
       $: ChanInner Type
       $def! ChanInner
@@ -269,3 +295,9 @@ $module
             $when ok
               futex-wake-one! (ref (. (arc-get (ref (. ch inner))) seq))
             $begin ok
+
+      ;; Channel<T> transfers ownership of T under Mutex -> Send + Sync whenever T: Send
+      $where ((Send T))
+        $unsafe
+          $impl! Send Channel
+          $impl! Sync Channel

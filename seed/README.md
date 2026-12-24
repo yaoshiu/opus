@@ -36,9 +36,9 @@ Default `build` uses fast native-multithreaded Split-C incremental compilation (
 
 ## Properties
 
-- **Version**: `opus-sys-sh 0.5.0` (Native OS-thread Split-C CGU incremental build + C11 Atomics/Futex/Thread PAL + `--single-c`/`--emit-c`)
+- **Version**: `opus-sys-sh 0.6.0` (Pure `var:Type` `$forall` + `$where` constraints + `Send`/`Sync` auto-traits + Native OS-thread Split-C CGU)
 - **Warnings**: 0 warnings on GCC 13 and Clang 18 (`-O2 -std=c11 -Wall -Wextra -Wno-unused-parameter -pthread`)
 - **Runtime dependencies**: `libc.so.6` only (0 GC)
 - **Function pointers**: 0 (all Tier-2 effects such as `Alloc` are statically monomorphized, including across spawned OS threads)
 - **Memory safety**: 0 bytes leaked under ASan/LSan across full 19-file self-compilation (both Single-C and native-threaded Split-C modes)
-- **SHA-256**: `85b88be945ee9e3cb1639fca2353be7f7ae7083972b198d770235419efd5d56c`
+- **SHA-256**: `41394ed3aa134b66acbaa2445703e8a1767aa38614d8bb54cd0510f59a73387a`

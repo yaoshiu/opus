@@ -1,6 +1,6 @@
 ;; sys/std/hashmap.opi - Generic Allocator-Polymorphic RAII HashMap(K, V)
 ;; Open-addressing hash table with linear probing, tombstones, 70% load-factor rehash,
-;; multi-bound $forall ((K Hash Eq) V), $eff (Alloc), and automatic Blanket RAII Drop!
+;; $forall (K V) + $where ((Hash K) (Eq K)), $eff (Alloc), conditional Send/Sync, and Blanket RAII Drop!
 ;;
 ;; Slot states: 0 = Empty, 1 = Occupied, 2 = Tombstone
 
@@ -10,7 +10,7 @@ $module
   $def! Opt ($load "sys/std/option.opi")
 
   $pub
-    $forall ((K Hash Eq) V)
+    $forall (K V)
       $: HashMap Type
       $def! HashMap
         $struct
@@ -37,67 +37,6 @@ $module
       $def! (is-empty? m)
         = (. m len) (cast 0 usize)
 
-      ;; Internal probe: returns slot index if found, else (. m cap) (sentinel)
-      $: find-slot (fn ((Ref HashMap) (Ref K)) usize)
-      $def! (find-slot m key)
-        $let ((c (. m cap)))
-          $if (= c (cast 0 usize))
-            $begin c
-            $let* ((mask (- c (cast 1 usize)))
-                   (start (bit-and (cast (Hash/hash key) usize) mask)))
-              $loop probe ((idx start) (steps (cast 0 usize)))
-                $if (>= steps c)
-                  $begin c
-                  $let ((st ($unsafe (ptr-read (ptr-add (. m states) idx)))))
-                    $cond
-                      (= st (cast 0 u8)) c
-                      ($and (= st (cast 1 u8)) ($unsafe (Eq/eq (ptr-as-ref (ptr-add (. m keys) idx)) key))) idx
-                      true (probe (bit-and (+ idx (cast 1 usize)) mask) (+ steps (cast 1 usize)))
-
-      $: contains? (fn ((Ref HashMap) (Ref K)) bool)
-      $def! (contains? m key)
-        < (find-slot m key) (. m cap)
-
-      $: get-or (fn ((Ref HashMap) (Ref K) V) V)
-      $def! (get-or m key fallback)
-        $let ((slot (find-slot m key)))
-          $if (< slot (. m cap))
-            $unsafe
-              ptr-read (ptr-add (. m vals) slot)
-            $begin fallback
-
-      $: get (fn ((Ref HashMap) (Ref K)) {Opt/Option V})
-      $def! (get m key)
-        $let ((slot (find-slot m key)))
-          $if (< slot (. m cap))
-            Opt/some ($unsafe (ptr-read (ptr-add (. m vals) slot)))
-            {Opt/none V}
-
-      $: take! (fn ((Mut HashMap) (Ref K)) {Opt/Option V})
-      $def! (take! m key)
-        $let ((slot (find-slot (ref m) key)))
-          $if (< slot (. m cap))
-            $begin
-              $unsafe
-                ptr-write! (ptr-add (. m states) slot) (cast 2 u8)
-                drop-in-place! (ptr-add (. m keys) slot)
-              set! (. m len) (- (. m len) (cast 1 usize))
-              Opt/some ($unsafe (ptr-read (ptr-add (. m vals) slot)))
-            {Opt/none V}
-
-      $: remove! (fn ((Mut HashMap) (Ref K)) bool)
-      $def! (remove! m key)
-        $let ((slot (find-slot (ref m) key)))
-          $if (< slot (. m cap))
-            $begin
-              $unsafe
-                ptr-write! (ptr-add (. m states) slot) (cast 2 u8)
-                drop-in-place! (ptr-add (. m keys) slot)
-                drop-in-place! (ptr-add (. m vals) slot)
-              set! (. m len) (- (. m len) (cast 1 usize))
-              $begin true
-            $begin false
-
       $: clear! (fn ((Mut HashMap)) void)
       $def! (clear! m)
         $let ((c (. m cap)))
@@ -115,101 +54,163 @@ $module
           set! (. m len) (cast 0 usize)
           set! (. m used) (cast 0 usize)
 
-      $eff (Alloc)
-        $: rehash! (fn ((Mut HashMap) usize) void)
-        $def! (rehash! m new-cap)
-          $let* ((old-states (. m states))
-                 (old-keys   (. m keys))
-                 (old-vals   (. m vals))
-                 (old-cap    (. m cap))
-                 (ns (cast (Alloc/alloc new-cap) (MutPtr u8)))
-                 (nk (cast (Alloc/alloc (* new-cap (sizeof K))) (MutPtr K)))
-                 (nv (cast (Alloc/alloc (* new-cap (sizeof V))) (MutPtr V)))
-                 (mask (- new-cap (cast 1 usize))))
-            ;; Zero-initialize new state array
-            $loop zgo ((i (cast 0 usize)))
-              $when (< i new-cap)
-                $unsafe
-                  ptr-write! (ptr-add ns i) (cast 0 u8)
-                zgo (+ i (cast 1 usize))
-            ;; Move all live entries into new table
-            $let ((mut live (cast 0 usize)))
-              $loop rgo ((i (cast 0 usize)))
-                $when (< i old-cap)
-                  $let ((st ($unsafe (ptr-read (ptr-add old-states i)))))
-                    $when (= st (cast 1 u8))
-                      $let* ((h ($unsafe (Hash/hash (ptr-as-ref (ptr-add old-keys i)))))
-                             (dst ($loop fdst ((idx (bit-and (cast h usize) mask)))
-                                    ($if (= ($unsafe (ptr-read (ptr-add ns idx))) (cast 0 u8))
-                                         idx
-                                         (fdst (bit-and (+ idx (cast 1 usize)) mask))))))
-                        $unsafe
-                          ptr-write! (ptr-add ns dst) (cast 1 u8)
-                          ptr-write! (ptr-add nk dst) (ptr-read (ptr-add old-keys i))
-                          ptr-write! (ptr-add nv dst) (ptr-read (ptr-add old-vals i))
-                        set! live (+ live (cast 1 usize))
-                  rgo (+ i (cast 1 usize))
-              $unless (ptr-null? old-states)
-                Alloc/free (cast old-states (MutPtr void))
-                Alloc/free (cast old-keys (MutPtr void))
-                Alloc/free (cast old-vals (MutPtr void))
-              set! (. m states) ns
-              set! (. m keys) nk
-              set! (. m vals) nv
-              set! (. m cap) new-cap
-              set! (. m len) live
-              set! (. m used) live
+      $where ((Hash K) (Eq K))
+        ;; Internal probe: returns slot index if found, else (. m cap) (sentinel)
+        $: find-slot (fn ((Ref HashMap) (Ref K)) usize)
+        $def! (find-slot m key)
+          $let ((c (. m cap)))
+            $if (= c (cast 0 usize))
+              $begin c
+              $let* ((mask (- c (cast 1 usize)))
+                     (start (bit-and (cast (Hash/hash key) usize) mask)))
+                $loop probe ((idx start) (steps (cast 0 usize)))
+                  $if (>= steps c)
+                    $begin c
+                    $let ((st ($unsafe (ptr-read (ptr-add (. m states) idx)))))
+                      $cond
+                        (= st (cast 0 u8)) c
+                        ($and (= st (cast 1 u8)) ($unsafe (Eq/eq (ptr-as-ref (ptr-add (. m keys) idx)) key))) idx
+                        true (probe (bit-and (+ idx (cast 1 usize)) mask) (+ steps (cast 1 usize)))
 
-        $: with-cap (fn (usize) HashMap)
-        $def! (with-cap min-cap)
-          $let ((mut m ({new K V})))
-            $when (> min-cap (cast 0 usize))
-              $let ((p2 ($loop grow ((c (cast 8 usize)))
-                          ($if (>= c min-cap) c (grow (* c (cast 2 usize)))))))
-                rehash! (mut m) p2
-            $begin m
+        $: contains? (fn ((Ref HashMap) (Ref K)) bool)
+        $def! (contains? m key)
+          < (find-slot m key) (. m cap)
 
-        $: find-insert-slot (fn ((Ref HashMap) (Ref K)) usize)
-        $def! (find-insert-slot m key)
-          $let* ((c (. m cap))
-                 (mask (- c (cast 1 usize)))
-                 (start (bit-and (cast (Hash/hash key) usize) mask)))
-            $loop probe ((idx start) (first-tomb c) (steps (cast 0 usize)))
-              $if (>= steps c)
-                $begin first-tomb
-                $let ((st ($unsafe (ptr-read (ptr-add (. m states) idx)))))
-                  $cond
-                    (= st (cast 0 u8)) ($if (< first-tomb c) first-tomb idx)
-                    (= st (cast 2 u8)) (probe (bit-and (+ idx (cast 1 usize)) mask) ($if (< first-tomb c) first-tomb idx) (+ steps (cast 1 usize)))
-                    ($unsafe (Eq/eq (ptr-as-ref (ptr-add (. m keys) idx)) key)) idx
-                    true (probe (bit-and (+ idx (cast 1 usize)) mask) first-tomb (+ steps (cast 1 usize)))
+        $: get-or (fn ((Ref HashMap) (Ref K) V) V)
+        $def! (get-or m key fallback)
+          $let ((slot (find-slot m key)))
+            $if (< slot (. m cap))
+              $unsafe
+                ptr-read (ptr-add (. m vals) slot)
+              $begin fallback
 
-        $: insert! (fn ((Mut HashMap) K V) bool)
-        $def! (insert! m key val)
-          $when ($or (= (. m cap) (cast 0 usize))
-                     (> (* (+ (. m used) (cast 1 usize)) (cast 10 usize))
-                        (* (. m cap) (cast 7 usize))))
-            $let ((nc ($if (= (. m cap) (cast 0 usize)) (cast 8 usize) (* (. m cap) (cast 2 usize)))))
-              rehash! m nc
-          $let* ((slot (find-insert-slot (ref m) (ref key)))
-                 (prev-st ($unsafe (ptr-read (ptr-add (. m states) slot)))))
-            $if (= prev-st (cast 1 u8))
+        $: get (fn ((Ref HashMap) (Ref K)) {Opt/Option V})
+        $def! (get m key)
+          $let ((slot (find-slot m key)))
+            $if (< slot (. m cap))
+              Opt/some ($unsafe (ptr-read (ptr-add (. m vals) slot)))
+              {Opt/none V}
+
+        $: take! (fn ((Mut HashMap) (Ref K)) {Opt/Option V})
+        $def! (take! m key)
+          $let ((slot (find-slot (ref m) key)))
+            $if (< slot (. m cap))
               $begin
-                ;; Update existing key: replace value in place (new key drops automatically!)
                 $unsafe
+                  ptr-write! (ptr-add (. m states) slot) (cast 2 u8)
+                  drop-in-place! (ptr-add (. m keys) slot)
+                set! (. m len) (- (. m len) (cast 1 usize))
+                Opt/some ($unsafe (ptr-read (ptr-add (. m vals) slot)))
+              {Opt/none V}
+
+        $: remove! (fn ((Mut HashMap) (Ref K)) bool)
+        $def! (remove! m key)
+          $let ((slot (find-slot (ref m) key)))
+            $if (< slot (. m cap))
+              $begin
+                $unsafe
+                  ptr-write! (ptr-add (. m states) slot) (cast 2 u8)
+                  drop-in-place! (ptr-add (. m keys) slot)
                   drop-in-place! (ptr-add (. m vals) slot)
-                  ptr-write! (ptr-add (. m vals) slot) val
-                $begin false
-              $begin
-                ;; Insert into Empty or Tombstone slot
-                $unsafe
-                  ptr-write! (ptr-add (. m states) slot) (cast 1 u8)
-                  ptr-write! (ptr-add (. m keys) slot) key
-                  ptr-write! (ptr-add (. m vals) slot) val
-                set! (. m len) (+ (. m len) (cast 1 usize))
-                $when (= prev-st (cast 0 u8))
-                  set! (. m used) (+ (. m used) (cast 1 usize))
+                set! (. m len) (- (. m len) (cast 1 usize))
                 $begin true
+              $begin false
+
+        $eff (Alloc)
+          $: rehash! (fn ((Mut HashMap) usize) void)
+          $def! (rehash! m new-cap)
+            $let* ((old-states (. m states))
+                   (old-keys   (. m keys))
+                   (old-vals   (. m vals))
+                   (old-cap    (. m cap))
+                   (ns (cast (Alloc/alloc new-cap) (MutPtr u8)))
+                   (nk (cast (Alloc/alloc (* new-cap (sizeof K))) (MutPtr K)))
+                   (nv (cast (Alloc/alloc (* new-cap (sizeof V))) (MutPtr V)))
+                   (mask (- new-cap (cast 1 usize))))
+              ;; Zero-initialize new state array
+              $loop zgo ((i (cast 0 usize)))
+                $when (< i new-cap)
+                  $unsafe
+                    ptr-write! (ptr-add ns i) (cast 0 u8)
+                  zgo (+ i (cast 1 usize))
+              ;; Move all live entries into new table
+              $let ((mut live (cast 0 usize)))
+                $loop rgo ((i (cast 0 usize)))
+                  $when (< i old-cap)
+                    $let ((st ($unsafe (ptr-read (ptr-add old-states i)))))
+                      $when (= st (cast 1 u8))
+                        $let* ((h ($unsafe (Hash/hash (ptr-as-ref (ptr-add old-keys i)))))
+                               (dst ($loop fdst ((idx (bit-and (cast h usize) mask)))
+                                      ($if (= ($unsafe (ptr-read (ptr-add ns idx))) (cast 0 u8))
+                                           idx
+                                           (fdst (bit-and (+ idx (cast 1 usize)) mask))))))
+                          $unsafe
+                            ptr-write! (ptr-add ns dst) (cast 1 u8)
+                            ptr-write! (ptr-add nk dst) (ptr-read (ptr-add old-keys i))
+                            ptr-write! (ptr-add nv dst) (ptr-read (ptr-add old-vals i))
+                          set! live (+ live (cast 1 usize))
+                    rgo (+ i (cast 1 usize))
+                $unless (ptr-null? old-states)
+                  Alloc/free (cast old-states (MutPtr void))
+                  Alloc/free (cast old-keys (MutPtr void))
+                  Alloc/free (cast old-vals (MutPtr void))
+                set! (. m states) ns
+                set! (. m keys) nk
+                set! (. m vals) nv
+                set! (. m cap) new-cap
+                set! (. m len) live
+                set! (. m used) live
+
+          $: with-cap (fn (usize) HashMap)
+          $def! (with-cap min-cap)
+            $let ((mut m ({new K V})))
+              $when (> min-cap (cast 0 usize))
+                $let ((p2 ($loop grow ((c (cast 8 usize)))
+                            ($if (>= c min-cap) c (grow (* c (cast 2 usize)))))))
+                  rehash! (mut m) p2
+              $begin m
+
+          $: find-insert-slot (fn ((Ref HashMap) (Ref K)) usize)
+          $def! (find-insert-slot m key)
+            $let* ((c (. m cap))
+                   (mask (- c (cast 1 usize)))
+                   (start (bit-and (cast (Hash/hash key) usize) mask)))
+              $loop probe ((idx start) (first-tomb c) (steps (cast 0 usize)))
+                $if (>= steps c)
+                  $begin first-tomb
+                  $let ((st ($unsafe (ptr-read (ptr-add (. m states) idx)))))
+                    $cond
+                      (= st (cast 0 u8)) ($if (< first-tomb c) first-tomb idx)
+                      (= st (cast 2 u8)) (probe (bit-and (+ idx (cast 1 usize)) mask) ($if (< first-tomb c) first-tomb idx) (+ steps (cast 1 usize)))
+                      ($unsafe (Eq/eq (ptr-as-ref (ptr-add (. m keys) idx)) key)) idx
+                      true (probe (bit-and (+ idx (cast 1 usize)) mask) first-tomb (+ steps (cast 1 usize)))
+
+          $: insert! (fn ((Mut HashMap) K V) bool)
+          $def! (insert! m key val)
+            $when ($or (= (. m cap) (cast 0 usize))
+                       (> (* (+ (. m used) (cast 1 usize)) (cast 10 usize))
+                          (* (. m cap) (cast 7 usize))))
+              $let ((nc ($if (= (. m cap) (cast 0 usize)) (cast 8 usize) (* (. m cap) (cast 2 usize)))))
+                rehash! m nc
+            $let* ((slot (find-insert-slot (ref m) (ref key)))
+                   (prev-st ($unsafe (ptr-read (ptr-add (. m states) slot)))))
+              $if (= prev-st (cast 1 u8))
+                $begin
+                  ;; Update existing key: replace value in place (new key drops automatically!)
+                  $unsafe
+                    drop-in-place! (ptr-add (. m vals) slot)
+                    ptr-write! (ptr-add (. m vals) slot) val
+                  $begin false
+                $begin
+                  ;; Insert into Empty or Tombstone slot
+                  $unsafe
+                    ptr-write! (ptr-add (. m states) slot) (cast 1 u8)
+                    ptr-write! (ptr-add (. m keys) slot) key
+                    ptr-write! (ptr-add (. m vals) slot) val
+                  set! (. m len) (+ (. m len) (cast 1 usize))
+                  $when (= prev-st (cast 0 u8))
+                    set! (. m used) (+ (. m used) (cast 1 usize))
+                  $begin true
 
       ;; Automatic Blanket RAII Drop: drops every live key & value in place, then frees all 3 buffers!
       $impl! Drop HashMap
@@ -233,3 +234,11 @@ $module
             set! (. self len) (cast 0 usize)
             set! (. self used) (cast 0 usize)
             set! (. self cap) (cast 0 usize)
+
+      $where ((Send K) (Send V))
+        $unsafe
+          $impl! Send HashMap
+
+      $where ((Sync K) (Sync V))
+        $unsafe
+          $impl! Sync HashMap

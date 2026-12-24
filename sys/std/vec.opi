@@ -117,3 +117,11 @@ $module
             set! (. self data) (mut-ptr-null T)
             set! (. self len) (cast 0 usize)
             set! (. self cap) (cast 0 usize)
+
+      $where ((Send T))
+        $unsafe
+          $impl! Send Vec
+
+      $where ((Sync T))
+        $unsafe
+          $impl! Sync Vec

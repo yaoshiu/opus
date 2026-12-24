@@ -77,6 +77,8 @@ $module
         $: drop-types   {Vec/Vec Ty}
         $: drop-seen    {Map/HashMap Str/String bool}
         $: custom-drops {Map/HashMap Str/String Str/String}
+        $: send-impls   {Map/HashMap Str/String bool}
+        $: sync-impls   {Map/HashMap Str/String bool}
 
     $eff (Alloc)
       $: new-registry (fn () TypeRegistry)
@@ -95,8 +97,10 @@ $module
               (rs ({Map/new Str/String bool}))
               (dt ({Vec/new Ty}))
               (ds ({Map/new Str/String bool}))
-              (cd ({Map/new Str/String Str/String})))
-          TypeRegistry s so e eo st ss at as jt js rt rs dt ds cd
+              (cd ({Map/new Str/String Str/String}))
+              (si ({Map/new Str/String bool}))
+              (syi ({Map/new Str/String bool})))
+          TypeRegistry s so e eo st ss at as jt js rt rs dt ds cd si syi
 
       $: t-ref (fn (Ty) Ty)
       $def! (t-ref inner) (TRef (box-new inner))
@@ -645,6 +649,148 @@ $module
     $: ty-is-copy? (fn ((Ref TypeRegistry) (Ref Ty)) bool)
     $def! (ty-is-copy? reg t)
       ty-is-copy-d? reg t 16
+
+    ;; =========================================================================
+    ;; Auto-Trait Derivation: Send & Sync (O(V+E) co-inductive + $impl! overrides)
+    ;; =========================================================================
+    $eff (Alloc)
+      $: struct-is-send-v? (fn ((Ref TypeRegistry) (Ref StructDef) (Mut {Map/HashMap Str/String bool})) bool)
+      $def! (struct-is-send-v? reg sd visited)
+        $let ((slot (Map/find-slot (ref (. reg send-impls)) (ref (. sd name)))))
+          $if (< slot (. (. reg send-impls) cap))
+            $unsafe (ptr-read (ptr-add (. (. reg send-impls) vals) slot))
+            $if (Map/contains? (ref visited) (ref (. sd name)))
+              $begin true
+              $begin
+                Map/insert! visited (Str/clone (ref (. sd name))) true
+                $let ((n (Vec/len (ref (. sd fields)))))
+                  $loop go ((i (cast 0 usize)))
+                    $if (< i n)
+                      $if ($unsafe (ty-is-send-v? reg (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) ty)) visited))
+                        go (+ i (cast 1 usize))
+                        $begin false
+                      $begin true
+
+      $: variant-is-send-v? (fn ((Ref TypeRegistry) (Ref VariantDef) (Mut {Map/HashMap Str/String bool})) bool)
+      $def! (variant-is-send-v? reg vd visited)
+        $let ((nf (Vec/len (ref (. vd fields)))))
+          $loop fgo ((fi (cast 0 usize)))
+            $if (< fi nf)
+              $if ($unsafe (ty-is-send-v? reg (ptr-as-ref (ptr-add (. (. vd fields) data) fi)) visited))
+                fgo (+ fi (cast 1 usize))
+                $begin false
+              $begin true
+
+      $: enum-is-send-v? (fn ((Ref TypeRegistry) (Ref EnumDef) (Mut {Map/HashMap Str/String bool})) bool)
+      $def! (enum-is-send-v? reg ed visited)
+        $let ((slot (Map/find-slot (ref (. reg send-impls)) (ref (. ed name)))))
+          $if (< slot (. (. reg send-impls) cap))
+            $unsafe (ptr-read (ptr-add (. (. reg send-impls) vals) slot))
+            $if (Map/contains? (ref visited) (ref (. ed name)))
+              $begin true
+              $begin
+                Map/insert! visited (Str/clone (ref (. ed name))) true
+                $let ((nv (Vec/len (ref (. ed variants)))))
+                  $loop vgo ((vi (cast 0 usize)))
+                    $if (< vi nv)
+                      $if ($unsafe (variant-is-send-v? reg (ptr-as-ref (ptr-add (. (. ed variants) data) vi)) visited))
+                        vgo (+ vi (cast 1 usize))
+                        $begin false
+                      $begin true
+
+      $: ty-is-send-v? (fn ((Ref TypeRegistry) (Ref Ty) (Mut {Map/HashMap Str/String bool})) bool)
+      $def! (ty-is-send-v? reg t visited)
+        $match t
+          (TPrim _) true
+          TComptimeInt true
+          TComptimeFlt true
+          (TRef _) false
+          (TMut _) false
+          (TSlice _) false
+          (TMutSlice _) false
+          (TPtr _) false
+          (TMutPtr _) false
+          (TBox inner) (ty-is-send-v? reg (box-ref inner) visited)
+          (TArray inner _) (ty-is-send-v? reg (box-ref inner) visited)
+          (TAtomic _) true
+          (TJoinHandle inner) (ty-is-send-v? reg (box-ref inner) visited)
+          (TStruct nm) ($let ((slot (Map/find-slot (ref (. reg structs)) nm))) ($if (< slot (. (. reg structs) cap)) ($unsafe (struct-is-send-v? reg (ptr-as-ref (ptr-add (. (. reg structs) vals) slot)) visited)) false))
+          (TEnum nm) ($let ((slot (Map/find-slot (ref (. reg enums)) nm))) ($if (< slot (. (. reg enums) cap)) ($unsafe (enum-is-send-v? reg (ptr-as-ref (ptr-add (. (. reg enums) vals) slot)) visited)) false))
+          (TFn _ _) true
+
+      $: ty-is-send? (fn ((Ref TypeRegistry) (Ref Ty)) bool)
+      $def! (ty-is-send? reg t)
+        $let ((mut visited ({Map/new Str/String bool})))
+          ty-is-send-v? reg t (mut visited)
+
+      $: struct-is-sync-v? (fn ((Ref TypeRegistry) (Ref StructDef) (Mut {Map/HashMap Str/String bool})) bool)
+      $def! (struct-is-sync-v? reg sd visited)
+        $let ((slot (Map/find-slot (ref (. reg sync-impls)) (ref (. sd name)))))
+          $if (< slot (. (. reg sync-impls) cap))
+            $unsafe (ptr-read (ptr-add (. (. reg sync-impls) vals) slot))
+            $if (Map/contains? (ref visited) (ref (. sd name)))
+              $begin true
+              $begin
+                Map/insert! visited (Str/clone (ref (. sd name))) true
+                $let ((n (Vec/len (ref (. sd fields)))))
+                  $loop go ((i (cast 0 usize)))
+                    $if (< i n)
+                      $if ($unsafe (ty-is-sync-v? reg (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) ty)) visited))
+                        go (+ i (cast 1 usize))
+                        $begin false
+                      $begin true
+
+      $: variant-is-sync-v? (fn ((Ref TypeRegistry) (Ref VariantDef) (Mut {Map/HashMap Str/String bool})) bool)
+      $def! (variant-is-sync-v? reg vd visited)
+        $let ((nf (Vec/len (ref (. vd fields)))))
+          $loop fgo ((fi (cast 0 usize)))
+            $if (< fi nf)
+              $if ($unsafe (ty-is-sync-v? reg (ptr-as-ref (ptr-add (. (. vd fields) data) fi)) visited))
+                fgo (+ fi (cast 1 usize))
+                $begin false
+              $begin true
+
+      $: enum-is-sync-v? (fn ((Ref TypeRegistry) (Ref EnumDef) (Mut {Map/HashMap Str/String bool})) bool)
+      $def! (enum-is-sync-v? reg ed visited)
+        $let ((slot (Map/find-slot (ref (. reg sync-impls)) (ref (. ed name)))))
+          $if (< slot (. (. reg sync-impls) cap))
+            $unsafe (ptr-read (ptr-add (. (. reg sync-impls) vals) slot))
+            $if (Map/contains? (ref visited) (ref (. ed name)))
+              $begin true
+              $begin
+                Map/insert! visited (Str/clone (ref (. ed name))) true
+                $let ((nv (Vec/len (ref (. ed variants)))))
+                  $loop vgo ((vi (cast 0 usize)))
+                    $if (< vi nv)
+                      $if ($unsafe (variant-is-sync-v? reg (ptr-as-ref (ptr-add (. (. ed variants) data) vi)) visited))
+                        vgo (+ vi (cast 1 usize))
+                        $begin false
+                      $begin true
+
+      $: ty-is-sync-v? (fn ((Ref TypeRegistry) (Ref Ty) (Mut {Map/HashMap Str/String bool})) bool)
+      $def! (ty-is-sync-v? reg t visited)
+        $match t
+          (TPrim _) true
+          TComptimeInt true
+          TComptimeFlt true
+          (TRef _) false
+          (TMut _) false
+          (TSlice _) false
+          (TMutSlice _) false
+          (TPtr _) false
+          (TMutPtr _) false
+          (TBox inner) (ty-is-sync-v? reg (box-ref inner) visited)
+          (TArray inner _) (ty-is-sync-v? reg (box-ref inner) visited)
+          (TAtomic _) true
+          (TJoinHandle _) true
+          (TStruct nm) ($let ((slot (Map/find-slot (ref (. reg structs)) nm))) ($if (< slot (. (. reg structs) cap)) ($unsafe (struct-is-sync-v? reg (ptr-as-ref (ptr-add (. (. reg structs) vals) slot)) visited)) false))
+          (TEnum nm) ($let ((slot (Map/find-slot (ref (. reg enums)) nm))) ($if (< slot (. (. reg enums) cap)) ($unsafe (enum-is-sync-v? reg (ptr-as-ref (ptr-add (. (. reg enums) vals) slot)) visited)) false))
+          (TFn _ _) true
+
+      $: ty-is-sync? (fn ((Ref TypeRegistry) (Ref Ty)) bool)
+      $def! (ty-is-sync? reg t)
+        $let ((mut visited ({Map/new Str/String bool})))
+          ty-is-sync-v? reg t (mut visited)
 
     $eff (Alloc)
       $: ty-clone (fn ((Ref Ty)) Ty)

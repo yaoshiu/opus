@@ -1,0 +1,139 @@
+;; sys/examples/m27_send_sync_demo.opi - Milestone 27: $forall + $where & Send/Sync Auto-Traits
+;; Demonstrates:
+;;   1. Pure var:Type $forall (T (U Type)) + scoped $where ((Send T) (Sync T)) / $where ((Ord T))
+;;   2. Negative marker impl: Cell<T> ($impl! !Sync Cell) is Send + !Sync
+;;   3. Soundness proof: Arc<Mutex<Cell<i64>>> IS Send+Sync (Mutex upgrades T: Send -> Send+Sync!)
+;;   4. Arc<Mutex<HashMap<String, i64>>> concurrent map updates across OS threads
+;;   5. Generic $where ((Send T)) helper enforced at instantiation time
+
+$import "sys/std/alloc.opi" (Alloc)
+$import "sys/std/cmp.opi" (Ord)
+$def! Str    ($load "sys/std/string.opi")
+$def! Vec    ($load "sys/std/vec.opi")
+$def! Map    ($load "sys/std/hashmap.opi")
+$def! Sort   ($load "sys/std/sort.opi")
+$def! Io     ($load "sys/std/io.opi")
+$def! Sync   ($load "sys/std/sync.opi")
+
+;; A Send + !Sync interior-mutable wrapper (like Rust's Cell<T>):
+;; Cannot be placed directly inside Arc<Cell<T>> across threads,
+;; MUST be wrapped in Mutex<Cell<T>> -> Arc<Mutex<Cell<T>>>!
+$forall ((T Type))
+  $: Cell Type
+  $def! Cell
+    $struct
+      $: val T
+
+  $: cell-new (fn (T) Cell)
+  $def! (cell-new v)
+    Cell v
+
+  $: cell-get (fn ((Ref Cell)) T)
+  $def! (cell-get c)
+    . c val
+
+  $: cell-set! (fn ((Mut Cell) T) void)
+  $def! (cell-set! c v)
+    set! (. c val) v
+
+  $impl! !Sync Cell
+
+;; Generic helper enforcing $where ((Send T)) at instantiation site
+$forall ((T Type))
+  $where ((Send T))
+    $: assert-send (fn (T) T)
+    $def! (assert-send x)
+      $begin x
+
+$forall ((T Type))
+  $where ((Send T) (Sync T))
+    $: assert-send-sync (fn (T) T)
+    $def! (assert-send-sync x)
+      $begin x
+
+$def! CellJob
+  $struct
+    $: delta  i64
+    $: shared {Sync/Arc {Sync/Mutex {Cell i64}}}
+
+$: cell-worker (fn (CellJob) i64)
+$def! (cell-worker job)
+  $let ((mut g (Sync/mutex-lock (Sync/arc-get (ref (. job shared))))))
+    $let ((cur (cell-get (Sync/guard-get (ref g)))))
+      cell-set! (Sync/guard-get-mut (mut g)) (+ cur (. job delta))
+      + cur (. job delta)
+
+$def! MapJob
+  $struct
+    $: id     i64
+    $: shared {Sync/Arc {Sync/Mutex {Map/HashMap Str/String i64}}}
+
+$eff (Alloc)
+  $: map-worker (fn (MapJob) usize)
+  $def! (map-worker job)
+    $loop go ((i 0))
+      $when (< i 50)
+        $let ((mut k (Str/from-str "k-")))
+          Str/push-i64! (mut k) (. job id)
+          Str/push-str! (mut k) "-"
+          Str/push-i64! (mut k) i
+          $let ((mut g (Sync/mutex-lock (Sync/arc-get (ref (. job shared))))))
+            $let ((_ins (Map/insert! (Sync/guard-get-mut (mut g)) k (+ (* (. job id) 100) i))))
+              $begin
+        go (+ i 1)
+    $begin (cast 50 usize)
+
+$eff (Alloc)
+  $: run-demo! (fn () i32)
+  $def! (run-demo!)
+    Io/println! "=== Opus-Sys M27: $forall + $where & Send/Sync Auto-Traits ==="
+
+    ;; 1. Cell<i64> is Send (passes assert-send), wrapped in Mutex becomes Send+Sync!
+    $let ((c (assert-send (cell-new 10))))
+      $let ((shared-cell (assert-send-sync (Sync/arc-new (Sync/mutex-new c)))))
+        $let ((h0 (thread-spawn cell-worker (CellJob 100 (Sync/arc-clone (ref shared-cell)))))
+              (h1 (thread-spawn cell-worker (CellJob 200 (Sync/arc-clone (ref shared-cell)))))
+              (h2 (thread-spawn cell-worker (CellJob 300 (Sync/arc-clone (ref shared-cell))))))
+          $let ((_r (+ (+ (thread-join! h0) (thread-join! h1)) (thread-join! h2)))
+                (mut g (Sync/mutex-lock (Sync/arc-get (ref shared-cell)))))
+            $let ((v (cell-get (Sync/guard-get (ref g)))))
+              $let ((mut m1 (Str/from-str "[Test 1] Arc<Mutex<Cell<i64>>> (!Sync upgraded by Mutex): val=")))
+                Str/push-i64! (mut m1) v
+                Io/println! (Str/as-cstr (ref m1))
+              $when (!= v 610)
+                Io/eprintln! "FAIL: Cell value mismatch!"
+                $begin 1i32
+
+    ;; 2. Arc<Mutex<HashMap<String, i64>>> conditional Send+Sync propagation
+    $let ((shared-map (assert-send-sync (Sync/arc-new (Sync/mutex-new ({Map/new Str/String i64}))))))
+      $let ((h0 (thread-spawn map-worker (MapJob 0 (Sync/arc-clone (ref shared-map)))))
+            (h1 (thread-spawn map-worker (MapJob 1 (Sync/arc-clone (ref shared-map)))))
+            (h2 (thread-spawn map-worker (MapJob 2 (Sync/arc-clone (ref shared-map))))))
+        $let ((_r (+ (+ (thread-join! h0) (thread-join! h1)) (thread-join! h2)))
+              (mut g (Sync/mutex-lock (Sync/arc-get (ref shared-map)))))
+          $let ((n (Map/len (Sync/guard-get (ref g)))))
+            $let ((mut m2 (Str/from-str "[Test 2] Arc<Mutex<HashMap<String, i64>>>: entries=")))
+              Str/push-usize! (mut m2) n
+              Io/println! (Str/as-cstr (ref m2))
+            $when (!= n (cast 150 usize))
+              Io/eprintln! "FAIL: HashMap entry count mismatch!"
+              $begin 2i32
+
+    ;; 3. $where ((Ord T)) in std/sort
+    $let ((mut arr (array-fill i64 4 0)))
+      slice-set! (slice-of (mut arr)) (cast 0 usize) 42
+      slice-set! (slice-of (mut arr)) (cast 1 usize) 7
+      slice-set! (slice-of (mut arr)) (cast 2 usize) 99
+      slice-set! (slice-of (mut arr)) (cast 3 usize) 13
+      Sort/sort! (slice-of (mut arr))
+      $unless (Sort/is-sorted? (slice-of (ref arr)))
+        Io/eprintln! "FAIL: sort!"
+        $begin 3i32
+      Io/println! "[Test 3] $where ((Ord T)) Sort/sort!: [7, 13, 42, 99] OK"
+
+    Io/println! "ALL M27 SEND/SYNC & $WHERE TESTS PASSED!"
+    $begin 0i32
+
+$: main (fn () i32)
+$def! (main)
+  run-demo!

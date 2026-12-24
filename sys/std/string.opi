@@ -203,3 +203,8 @@ $module
         set! (. self data) (mut-ptr-null u8)
         set! (. self len) (cast 0 usize)
         set! (. self cap) (cast 0 usize)
+
+  ;; Owned UTF-8 buffer has unique ownership -> sound to Send and Sync across OS threads
+  $unsafe
+    $impl! Send String
+    $impl! Sync String
