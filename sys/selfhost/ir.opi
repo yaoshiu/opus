@@ -1,0 +1,326 @@
+;; sys/selfhost/ir.opi - Self-Hosted Strongly-Typed Flat IR for C11 Code Generation
+;; Every IR node is owned, zero-GC, and carries its resolved Ty directly.
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+  $def! Str ($load "sys/std/string.opi")
+  $def! Vec ($load "sys/std/vec.opi")
+  $def! Ty  ($load "sys/selfhost/types.opi")
+
+  $pub
+    $def! DropItem
+      $struct
+        $: name Str/String
+        $: ty   Ty/Ty
+
+    $def! LetBind
+      $struct
+        $: name Str/String
+        $: ty   Ty/Ty
+        $: rhs  (Box ExprIR)
+
+    $def! MatchArm
+      $struct
+        $: vname   Str/String   ;; "_" for wildcard
+        $: tag-idx usize
+        $: bnames  {Vec/Vec Str/String}
+        $: body    (Box ExprIR)
+
+    ;; Unary op codes:
+    ;;  0=not, 1=neg, 2=bit-not, 3=deref-ptr, 4=addr-of, 5=addr-mut,
+    ;;  6=box-new, 7=box-val, 8=box-ref, 9=box-mut, 10=ptr-null?,
+    ;;  11=ptr-read, 12=ptr-as-ref, 13=ptr-as-mut, 14=slice-len,
+    ;;  15=slice-as-ptr, 16=str-as-bytes, 17=drop-in-place!
+    ;;
+    ;; Print codes: 0=i64, 1=usize, 2=f64, 3=bool, 4=str
+    $def! ExprIR
+      $enum
+        IRVoid
+        IRInt        i64 Ty/Ty
+        IRFlt        f64 Ty/Ty
+        IRBool       bool
+        IRStr        Str/String
+        IRVar        Str/String Ty/Ty
+        IRCast       (Box ExprIR) Ty/Ty
+        IRUnOp       i32 (Box ExprIR) Ty/Ty
+        IRBinOp      Str/String (Box ExprIR) (Box ExprIR) Ty/Ty
+        IRSet        (Box ExprIR) (Box ExprIR)
+        IRField      (Box ExprIR) Str/String bool Ty/Ty
+        IRBegin      {Vec/Vec ExprIR} Ty/Ty
+        IRLet        {Vec/Vec LetBind} (Box ExprIR) {Vec/Vec DropItem} Ty/Ty
+        IRIf         (Box ExprIR) (Box ExprIR) (Box ExprIR) Ty/Ty
+        IRLoop       {Vec/Vec LetBind} (Box ExprIR) Ty/Ty
+        IRRecur      {Vec/Vec ExprIR} {Vec/Vec DropItem} Ty/Ty
+        IRCall       Str/String {Vec/Vec ExprIR} Ty/Ty
+        IRPrint      i32 (Box ExprIR)
+        IRStructInit Str/String {Vec/Vec ExprIR} Ty/Ty
+        IREnumInit   Str/String Str/String usize {Vec/Vec ExprIR} Ty/Ty
+        IRMatch      (Box ExprIR) bool bool {Vec/Vec MatchArm} Ty/Ty
+        IRPtrNull    Ty/Ty
+        IRSizeof     Ty/Ty
+        IRSliceFrom  (Box ExprIR) (Box ExprIR) Ty/Ty
+        IRSliceSet   (Box ExprIR) (Box ExprIR) (Box ExprIR)
+        IRSysArgc
+        IRSysArgvAt  (Box ExprIR)
+
+    $def! ParamDef
+      $struct
+        $: name Str/String
+        $: ty   Ty/Ty
+
+    $def! FnIR
+      $struct
+        $: name   Str/String
+        $: cname  Str/String
+        $: params {Vec/Vec ParamDef}
+        $: ret-ty Ty/Ty
+        $: body   ExprIR
+
+    $def! GlobalIR
+      $struct
+        $: name  Str/String
+        $: cname Str/String
+        $: ty    Ty/Ty
+        $: init  ExprIR
+
+    $def! ExternFnIR
+      $struct
+        $: cname  Str/String
+        $: ptypes {Vec/Vec Ty/Ty}
+        $: ret-ty Ty/Ty
+
+    $def! ProgramIR
+      $struct
+        $: reg     Ty/TypeRegistry
+        $: externs {Vec/Vec ExternFnIR}
+        $: globals {Vec/Vec GlobalIR}
+        $: fns     {Vec/Vec FnIR}
+
+    ;; Public pure ExprIR constructors
+    $: mk-void (fn () ExprIR)
+    $def! (mk-void) ($begin IRVoid)
+    $: mk-int (fn (i64 Ty/Ty) ExprIR)
+    $def! (mk-int v t) (IRInt v t)
+    $: mk-flt (fn (f64 Ty/Ty) ExprIR)
+    $def! (mk-flt v t) (IRFlt v t)
+    $: mk-bool (fn (bool) ExprIR)
+    $def! (mk-bool b) (IRBool b)
+    $: mk-str (fn (Str/String) ExprIR)
+    $def! (mk-str s) (IRStr s)
+    $: mk-var (fn (Str/String Ty/Ty) ExprIR)
+    $def! (mk-var nm t) (IRVar nm t)
+    $: mk-begin (fn ({Vec/Vec ExprIR} Ty/Ty) ExprIR)
+    $def! (mk-begin es t) (IRBegin es t)
+    $: mk-recur (fn ({Vec/Vec ExprIR} {Vec/Vec DropItem} Ty/Ty) ExprIR)
+    $def! (mk-recur args drops t) (IRRecur args drops t)
+    $: mk-call (fn (Str/String {Vec/Vec ExprIR} Ty/Ty) ExprIR)
+    $def! (mk-call cnm args t) (IRCall cnm args t)
+    $: mk-struct-init (fn (Str/String {Vec/Vec ExprIR} Ty/Ty) ExprIR)
+    $def! (mk-struct-init cnm fs t) (IRStructInit cnm fs t)
+    $: mk-enum-init (fn (Str/String Str/String usize {Vec/Vec ExprIR} Ty/Ty) ExprIR)
+    $def! (mk-enum-init ecnm vnm tag fs t) (IREnumInit ecnm vnm tag fs t)
+    $: mk-ptr-null (fn (Ty/Ty) ExprIR)
+    $def! (mk-ptr-null t) (IRPtrNull t)
+    $: mk-sizeof (fn (Ty/Ty) ExprIR)
+    $def! (mk-sizeof t) (IRSizeof t)
+    $: mk-sys-argc (fn () ExprIR)
+    $def! (mk-sys-argc) ($begin IRSysArgc)
+
+    $eff (Alloc)
+      $: mk-cast (fn (ExprIR Ty/Ty) ExprIR)
+      $def! (mk-cast e t) (IRCast (box-new e) t)
+      $: mk-unop (fn (i32 ExprIR Ty/Ty) ExprIR)
+      $def! (mk-unop op e t) (IRUnOp op (box-new e) t)
+      $: mk-binop (fn (Str/String ExprIR ExprIR Ty/Ty) ExprIR)
+      $def! (mk-binop op a b t) (IRBinOp op (box-new a) (box-new b) t)
+      $: mk-set (fn (ExprIR ExprIR) ExprIR)
+      $def! (mk-set lhs rhs) (IRSet (box-new lhs) (box-new rhs))
+      $: mk-field (fn (ExprIR Str/String bool Ty/Ty) ExprIR)
+      $def! (mk-field base fld is-ptr t) (IRField (box-new base) fld is-ptr t)
+      $: mk-let (fn ({Vec/Vec LetBind} ExprIR {Vec/Vec DropItem} Ty/Ty) ExprIR)
+      $def! (mk-let bs body drops t) (IRLet bs (box-new body) drops t)
+      $: mk-if (fn (ExprIR ExprIR ExprIR Ty/Ty) ExprIR)
+      $def! (mk-if c a b t) (IRIf (box-new c) (box-new a) (box-new b) t)
+      $: mk-loop (fn ({Vec/Vec LetBind} ExprIR Ty/Ty) ExprIR)
+      $def! (mk-loop bs body t) (IRLoop bs (box-new body) t)
+      $: mk-print (fn (i32 ExprIR) ExprIR)
+      $def! (mk-print k e) (IRPrint k (box-new e))
+      $: mk-match (fn (ExprIR bool bool {Vec/Vec MatchArm} Ty/Ty) ExprIR)
+      $def! (mk-match scr is-ptr is-mut arms t) (IRMatch (box-new scr) is-ptr is-mut arms t)
+      $: mk-slice-from (fn (ExprIR ExprIR Ty/Ty) ExprIR)
+      $def! (mk-slice-from p n t) (IRSliceFrom (box-new p) (box-new n) t)
+      $: mk-slice-set (fn (ExprIR ExprIR ExprIR) ExprIR)
+      $def! (mk-slice-set s i v) (IRSliceSet (box-new s) (box-new i) (box-new v))
+      $: mk-sys-argv-at (fn (ExprIR) ExprIR)
+      $def! (mk-sys-argv-at i) (IRSysArgvAt (box-new i))
+      $: mk-let-bind (fn (Str/String Ty/Ty ExprIR) LetBind)
+      $def! (mk-let-bind nm t rhs) (LetBind nm t (box-new rhs))
+      $: mk-match-arm (fn (Str/String usize {Vec/Vec Str/String} ExprIR) MatchArm)
+      $def! (mk-match-arm vn tag bs body) (MatchArm vn tag bs (box-new body))
+
+      $: expr-ty (fn ((Ref ExprIR)) Ty/Ty)
+      $def! (expr-ty e)
+        $match e
+          IRVoid (Ty/t-void)
+          (IRInt _ t) (Ty/ty-clone t)
+          (IRFlt _ t) (Ty/ty-clone t)
+          (IRBool _) (Ty/t-bool)
+          (IRStr _) (Ty/t-str)
+          (IRVar _ t) (Ty/ty-clone t)
+          (IRCast _ t) (Ty/ty-clone t)
+          (IRUnOp _ _ t) (Ty/ty-clone t)
+          (IRBinOp _ _ _ t) (Ty/ty-clone t)
+          (IRSet _ _) (Ty/t-void)
+          (IRField _ _ _ t) (Ty/ty-clone t)
+          (IRBegin _ t) (Ty/ty-clone t)
+          (IRLet _ _ _ t) (Ty/ty-clone t)
+          (IRIf _ _ _ t) (Ty/ty-clone t)
+          (IRLoop _ _ t) (Ty/ty-clone t)
+          (IRRecur _ _ t) (Ty/ty-clone t)
+          (IRCall _ _ t) (Ty/ty-clone t)
+          (IRPrint _ _) (Ty/t-void)
+          (IRStructInit _ _ t) (Ty/ty-clone t)
+          (IREnumInit _ _ _ _ t) (Ty/ty-clone t)
+          (IRMatch _ _ _ _ t) (Ty/ty-clone t)
+          (IRPtrNull t) (Ty/ty-clone t)
+          (IRSizeof _) (Ty/t-usize)
+          (IRSliceFrom _ _ t) (Ty/ty-clone t)
+          (IRSliceSet _ _ _) (Ty/t-void)
+          IRSysArgc (Ty/t-i32)
+          (IRSysArgvAt _) (Ty/t-str)
+
+      $: ir-is-int? (fn ((Ref ExprIR)) bool)
+      $def! (ir-is-int? e)
+        $match e
+          (IRInt _ _) true
+          IRVoid false
+          (IRFlt _ _) false
+          (IRBool _) false
+          (IRStr _) false
+          (IRVar _ _) false
+          (IRCast _ _) false
+          (IRUnOp _ _ _) false
+          (IRBinOp _ _ _ _) false
+          (IRSet _ _) false
+          (IRField _ _ _ _) false
+          (IRBegin _ _) false
+          (IRLet _ _ _ _) false
+          (IRIf _ _ _ _) false
+          (IRLoop _ _ _) false
+          (IRRecur _ _ _) false
+          (IRCall _ _ _) false
+          (IRPrint _ _) false
+          (IRStructInit _ _ _) false
+          (IREnumInit _ _ _ _ _) false
+          (IRMatch _ _ _ _ _) false
+          (IRPtrNull _) false
+          (IRSizeof _) false
+          (IRSliceFrom _ _ _) false
+          (IRSliceSet _ _ _) false
+          IRSysArgc false
+          (IRSysArgvAt _) false
+
+      $: ir-int-val (fn ((Ref ExprIR)) i64)
+      $def! (ir-int-val e)
+        $match e
+          (IRInt v _) v
+          IRVoid (cast 0 i64)
+          (IRFlt _ _) (cast 0 i64)
+          (IRBool _) (cast 0 i64)
+          (IRStr _) (cast 0 i64)
+          (IRVar _ _) (cast 0 i64)
+          (IRCast _ _) (cast 0 i64)
+          (IRUnOp _ _ _) (cast 0 i64)
+          (IRBinOp _ _ _ _) (cast 0 i64)
+          (IRSet _ _) (cast 0 i64)
+          (IRField _ _ _ _) (cast 0 i64)
+          (IRBegin _ _) (cast 0 i64)
+          (IRLet _ _ _ _) (cast 0 i64)
+          (IRIf _ _ _ _) (cast 0 i64)
+          (IRLoop _ _ _) (cast 0 i64)
+          (IRRecur _ _ _) (cast 0 i64)
+          (IRCall _ _ _) (cast 0 i64)
+          (IRPrint _ _) (cast 0 i64)
+          (IRStructInit _ _ _) (cast 0 i64)
+          (IREnumInit _ _ _ _ _) (cast 0 i64)
+          (IRMatch _ _ _ _ _) (cast 0 i64)
+          (IRPtrNull _) (cast 0 i64)
+          (IRSizeof _) (cast 0 i64)
+          (IRSliceFrom _ _ _) (cast 0 i64)
+          (IRSliceSet _ _ _) (cast 0 i64)
+          IRSysArgc (cast 0 i64)
+          (IRSysArgvAt _) (cast 0 i64)
+
+      $: ir-is-flt? (fn ((Ref ExprIR)) bool)
+      $def! (ir-is-flt? e)
+        $match e
+          (IRFlt _ _) true
+          IRVoid false
+          (IRInt _ _) false
+          (IRBool _) false
+          (IRStr _) false
+          (IRVar _ _) false
+          (IRCast _ _) false
+          (IRUnOp _ _ _) false
+          (IRBinOp _ _ _ _) false
+          (IRSet _ _) false
+          (IRField _ _ _ _) false
+          (IRBegin _ _) false
+          (IRLet _ _ _ _) false
+          (IRIf _ _ _ _) false
+          (IRLoop _ _ _) false
+          (IRRecur _ _ _) false
+          (IRCall _ _ _) false
+          (IRPrint _ _) false
+          (IRStructInit _ _ _) false
+          (IREnumInit _ _ _ _ _) false
+          (IRMatch _ _ _ _ _) false
+          (IRPtrNull _) false
+          (IRSizeof _) false
+          (IRSliceFrom _ _ _) false
+          (IRSliceSet _ _ _) false
+          IRSysArgc false
+          (IRSysArgvAt _) false
+
+      $: ir-flt-val (fn ((Ref ExprIR)) f64)
+      $def! (ir-flt-val e)
+        $match e
+          (IRFlt v _) v
+          IRVoid 0.0
+          (IRInt _ _) 0.0
+          (IRBool _) 0.0
+          (IRStr _) 0.0
+          (IRVar _ _) 0.0
+          (IRCast _ _) 0.0
+          (IRUnOp _ _ _) 0.0
+          (IRBinOp _ _ _ _) 0.0
+          (IRSet _ _) 0.0
+          (IRField _ _ _ _) 0.0
+          (IRBegin _ _) 0.0
+          (IRLet _ _ _ _) 0.0
+          (IRIf _ _ _ _) 0.0
+          (IRLoop _ _ _) 0.0
+          (IRRecur _ _ _) 0.0
+          (IRCall _ _ _) 0.0
+          (IRPrint _ _) 0.0
+          (IRStructInit _ _ _) 0.0
+          (IREnumInit _ _ _ _ _) 0.0
+          (IRMatch _ _ _ _ _) 0.0
+          (IRPtrNull _) 0.0
+          (IRSizeof _) 0.0
+          (IRSliceFrom _ _ _) 0.0
+          (IRSliceSet _ _ _) 0.0
+          IRSysArgc 0.0
+          (IRSysArgvAt _) 0.0
+
+      $: ir-retype-int (fn (ExprIR Ty/Ty) ExprIR)
+      $def! (ir-retype-int e nt)
+        $if (ir-is-int? (ref e))
+          IRInt (ir-int-val (ref e)) nt
+          $begin e
+
+      $: ir-retype-flt (fn (ExprIR Ty/Ty) ExprIR)
+      $def! (ir-retype-flt e nt)
+        $if (ir-is-flt? (ref e))
+          IRFlt (ir-flt-val (ref e)) nt
+          $begin e

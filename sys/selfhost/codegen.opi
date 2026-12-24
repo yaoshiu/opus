@@ -1,0 +1,1323 @@
+;; sys/selfhost/codegen.opi - Self-Hosted Zero-GC C11 Code Generator
+;; Lowers strongly-typed flat ProgramIR into clean, warning-free ISO C11 (GCC & Clang 0 warnings!)
+;; with deterministic LIFO RAII os_drop_* calls and libc-only runtime.
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+  $def! Str ($load "sys/std/string.opi")
+  $def! Vec ($load "sys/std/vec.opi")
+  $def! Map ($load "sys/std/hashmap.opi")
+  $def! Ty  ($load "sys/selfhost/types.opi")
+  $def! IR  ($load "sys/selfhost/ir.opi")
+
+  $pub
+    $def! Codegen
+      $struct
+        $: out       Str/String
+        $: tmp-id    usize
+        $: indent    usize
+        $: loop-vars {Vec/Vec Str/String}
+        $: loop-tys  {Vec/Vec Ty/Ty}
+
+    $eff (Alloc)
+      $: new-codegen (fn () Codegen)
+      $def! (new-codegen)
+        $let ((out (Str/new))
+              (lvs ({Vec/new Str/String}))
+              (lts ({Vec/new Ty/Ty})))
+          Codegen out (cast 0 usize) (cast 0 usize) lvs lts
+
+      $: fresh-tmp! (fn ((Mut Codegen) str) Str/String)
+      $def! (fresh-tmp! cg prefix)
+        $let ((id (. cg tmp-id))
+              (mut s (Str/from-str prefix)))
+          set! (. cg tmp-id) (+ id (cast 1 usize))
+          Str/push-usize! (mut s) id
+          $begin s
+
+      $: emit-indent! (fn ((Mut Codegen)) void)
+      $def! (emit-indent! cg)
+        $let ((n (. cg indent)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              Str/push-str! (mut (. cg out)) "  "
+              go (+ i (cast 1 usize))
+
+      $: emit-str! (fn ((Mut Codegen) str) void)
+      $def! (emit-str! cg s)
+        Str/push-str! (mut (. cg out)) s
+
+      $: emit-s! (fn ((Mut Codegen) (Ref Str/String)) void)
+      $def! (emit-s! cg s)
+        Str/push-str! (mut (. cg out)) (Str/as-cstr s)
+
+      $: emit-line! (fn ((Mut Codegen) str) void)
+      $def! (emit-line! cg s)
+        emit-indent! cg
+        Str/push-str! (mut (. cg out)) s
+        Str/push-byte! (mut (. cg out)) (cast 10 u8)
+
+      $: clone-str-vec (fn ((Ref {Vec/Vec Str/String})) {Vec/Vec Str/String})
+      $def! (clone-str-vec src)
+        $let ((n (Vec/len src))
+              (mut dst ({Vec/with-cap Str/String} (Vec/len src))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe
+                Vec/push! (mut dst) (Str/clone (ptr-as-ref (ptr-add (. src data) i)))
+              go (+ i (cast 1 usize))
+          $begin dst
+
+      $: clone-ty-vec (fn ((Ref {Vec/Vec Ty/Ty})) {Vec/Vec Ty/Ty})
+      $def! (clone-ty-vec src)
+        $let ((n (Vec/len src))
+              (mut dst ({Vec/with-cap Ty/Ty} (Vec/len src))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe
+                Vec/push! (mut dst) (Ty/ty-clone (ptr-as-ref (ptr-add (. src data) i)))
+              go (+ i (cast 1 usize))
+          $begin dst
+
+      ;; Format C escaped string literal
+      $: format-c-string (fn ((Ref Str/String)) Str/String)
+      $def! (format-c-string s)
+        $let ((n (Str/len s))
+              (mut out (Str/from-str "\"")))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $let ((c (cast (Str/byte-at s i) i32)))
+                $cond
+                  (= c 10) (Str/push-str! (mut out) "\\n")
+                  (= c 13) (Str/push-str! (mut out) "\\r")
+                  (= c 9) (Str/push-str! (mut out) "\\t")
+                  (= c 34) (Str/push-str! (mut out) "\\\"")
+                  (= c 92) (Str/push-str! (mut out) "\\\\")
+                  true (Str/push-byte! (mut out) (cast c u8))
+              go (+ i (cast 1 usize))
+          Str/push-byte! (mut out) (cast 34 u8)
+          $begin out
+
+      ;; Format f64 cleanly into C float literal
+      $: format-c-float (fn (f64) Str/String)
+      $def! (format-c-float v)
+        $let ((mut out (Str/new))
+              (neg (< v 0.0)))
+          $let ((av ($if neg (- 0.0 v) v)))
+            $when neg
+              Str/push-byte! (mut out) (cast 45 u8)
+            $let ((whole (cast av i64)))
+              Str/push-i64! (mut out) whole
+              Str/push-byte! (mut out) (cast 46 u8)
+              $let ((mut rem (- av (cast whole f64))))
+                $loop dg ((i 0))
+                  $when (< i 9)
+                    set! rem (* rem 10.0)
+                    $let ((d (cast rem i64)))
+                      $let ((dc ($cond ((< d 0) 0) ((> d 9) 9) (true (cast d i32)))))
+                        Str/push-byte! (mut out) (cast (+ dc 48) u8)
+                        set! rem (- rem (cast dc f64))
+                    dg (+ i 1)
+            $begin out
+
+      ;; Format i64 literal safely (avoiding LLONG_MIN overflow warnings)
+      $: format-c-int (fn ((Ref Ty/TypeRegistry) i64 (Ref Ty/Ty)) Str/String)
+      $def! (format-c-int reg v t)
+        $let ((mut out (Str/new)))
+          $cond
+            (Ty/is-prim? t 8) ($begin (Str/push-str! (mut out) "INT64_C(") (Str/push-i64! (mut out) v) (Str/push-byte! (mut out) (cast 41 u8)))
+            (Ty/is-prim? t 9) ($begin (Str/push-str! (mut out) "(uint64_t)") (Str/push-i64! (mut out) v) (Str/push-str! (mut out) "ULL"))
+            (Ty/is-prim? t 11) ($begin (Str/push-str! (mut out) "(size_t)") (Str/push-i64! (mut out) v) (Str/push-str! (mut out) "ULL"))
+            true ($let ((tc (Ty/ty-to-c reg t))) (Str/push-str! (mut out) "(") (Str/push-str! (mut out) (Str/as-cstr (ref tc))) (Str/push-str! (mut out) ")") (Str/push-i64! (mut out) v))
+          $begin out
+
+      ;; Strip one pair of outer parens for if (cond) so Clang never warns -Wparentheses-equality
+      $: emit-if-cond-str! (fn ((Mut Codegen) (Ref Str/String)) void)
+      $def! (emit-if-cond-str! cg cond)
+        $let ((n (Str/len cond)))
+          $if ($and (>= n (cast 2 usize)) ($and (= (cast (Str/byte-at cond (cast 0 usize)) i32) 40) (= (cast (Str/byte-at cond (- n (cast 1 usize))) i32) 41)))
+            ;; Verify that opening '(' at 0 matches closing ')' at n-1
+            $let ((mut depth 0)
+                  (mut wraps-all true))
+              $loop pg ((i (cast 0 usize)))
+                $when ($and (< i (- n (cast 1 usize))) wraps-all)
+                  $let ((c (cast (Str/byte-at cond i) i32)))
+                    $cond
+                      (= c 40) (set! depth (+ depth 1))
+                      (= c 41) (set! depth (- depth 1))
+                      true ($begin)
+                    $when (= depth 0)
+                      set! wraps-all false
+                  pg (+ i (cast 1 usize))
+              $if wraps-all
+                $unsafe
+                  Str/push-slice! (mut (. cg out)) (slice-from-raw (ptr-add (. cond data) (cast 1 usize)) (- n (cast 2 usize)))
+                emit-s! cg cond
+            emit-s! cg cond
+
+      ;; =======================================================================
+      ;; Type & Drop Function Emission
+      ;; =======================================================================
+      $: emit-header! (fn ((Mut Codegen)) void)
+      $def! (emit-header! cg)
+        emit-line! cg "/* Generated by opus-sys-sh (Self-Hosted Zero-GC Opus-Sys Compiler) */"
+        emit-line! cg "#include <stdint.h>"
+        emit-line! cg "#include <stddef.h>"
+        emit-line! cg "#include <stdbool.h>"
+        emit-line! cg "#include <stdlib.h>"
+        emit-line! cg "#include <stdio.h>"
+        emit-line! cg "#include <string.h>"
+        emit-line! cg "#include <math.h>"
+        emit-line! cg ""
+        emit-line! cg "static int os_sys_argc = 0;"
+        emit-line! cg "static char **os_sys_argv = NULL;"
+        emit-line! cg ""
+
+      $: emit-struct-fwd! (fn ((Mut Codegen) (Ref Ty/StructDef)) void)
+      $def! (emit-struct-fwd! cg sd)
+        emit-str! cg "typedef struct "
+        emit-s! cg (ref (. sd cname))
+        emit-str! cg " "
+        emit-s! cg (ref (. sd cname))
+        emit-str! cg ";\n"
+
+      $: emit-enum-fwd! (fn ((Mut Codegen) (Ref Ty/EnumDef)) void)
+      $def! (emit-enum-fwd! cg ed)
+        emit-str! cg "typedef struct "
+        emit-s! cg (ref (. ed cname))
+        emit-str! cg " "
+        emit-s! cg (ref (. ed cname))
+        emit-str! cg ";\n"
+
+      $: emit-struct-def! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/StructDef)) void)
+      $def! (emit-struct-def! cg reg sd)
+        emit-str! cg "struct "
+        emit-s! cg (ref (. sd cname))
+        emit-str! cg " {\n"
+        $let ((nf (Vec/len (ref (. sd fields)))))
+          $if (= nf (cast 0 usize))
+            emit-str! cg "  uint8_t _empty;\n"
+            $loop go ((i (cast 0 usize)))
+              $when (< i nf)
+                $let ((ft ($unsafe (Ty/ty-to-c reg (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) ty)))))
+                      (fnm ($unsafe (Ty/mangle-ident (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) name))))))
+                  emit-str! cg "  "
+                  emit-s! cg (ref ft)
+                  emit-str! cg " "
+                  emit-s! cg (ref fnm)
+                  emit-str! cg ";\n"
+                go (+ i (cast 1 usize))
+        emit-str! cg "};\n\n"
+
+      $: enum-has-payload? (fn ((Ref Ty/EnumDef)) bool)
+      $def! (enum-has-payload? ed)
+        $let ((nv (Vec/len (ref (. ed variants)))))
+          $loop go ((vi (cast 0 usize)))
+            $if (< vi nv)
+              $if (> ($unsafe (Vec/len (ref (. (ptr-as-ref (ptr-add (. (. ed variants) data) vi)) fields)))) (cast 0 usize))
+                $begin true
+                go (+ vi (cast 1 usize))
+              $begin false
+
+      $: emit-variant-struct! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/VariantDef)) void)
+      $def! (emit-variant-struct! cg reg vd)
+        $let ((nf (Vec/len (ref (. vd fields)))))
+          $when (> nf (cast 0 usize))
+            emit-str! cg "    struct { "
+            $loop fg ((fi (cast 0 usize)))
+              $when (< fi nf)
+                $let ((ft ($unsafe (Ty/ty-to-c reg (ptr-as-ref (ptr-add (. (. vd fields) data) fi))))))
+                  emit-s! cg (ref ft)
+                  emit-str! cg " f"
+                  Str/push-usize! (mut (. cg out)) fi
+                  emit-str! cg "; "
+                fg (+ fi (cast 1 usize))
+            emit-str! cg "} v_"
+            Str/push-usize! (mut (. cg out)) (. vd tag)
+            emit-str! cg ";\n"
+
+      $: emit-enum-def! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/EnumDef)) void)
+      $def! (emit-enum-def! cg reg ed)
+        emit-str! cg "struct "
+        emit-s! cg (ref (. ed cname))
+        emit-str! cg " {\n  int32_t tag;\n"
+        $when (enum-has-payload? ed)
+          emit-str! cg "  union {\n"
+          $let ((nv (Vec/len (ref (. ed variants)))))
+            $loop vg ((vi (cast 0 usize)))
+              $when (< vi nv)
+                $unsafe
+                  emit-variant-struct! cg reg (ptr-as-ref (ptr-add (. (. ed variants) data) vi))
+                vg (+ vi (cast 1 usize))
+          emit-str! cg "  } data;\n"
+        emit-str! cg "};\n\n"
+
+      $: emit-slice-def! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/Ty)) void)
+      $def! (emit-slice-def! cg reg st)
+        $let ((scn (Ty/slice-cname st))
+              (inner (Ty/ty-inner st)))
+          $let ((ic (Ty/ty-to-c reg (ref inner))))
+            emit-str! cg "typedef struct { "
+            emit-s! cg (ref ic)
+            $if (Ty/is-mut-slice? st)
+              emit-str! cg " * data; size_t len; } "
+              emit-str! cg " const * data; size_t len; } "
+            emit-s! cg (ref scn)
+            emit-str! cg ";\n"
+
+      $: emit-all-types! (fn ((Mut Codegen) (Ref Ty/TypeRegistry)) void)
+      $def! (emit-all-types! cg reg)
+        ;; 1. Forward declarations
+        $let ((ns (Vec/len (ref (. reg struct-order)))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i ns)
+              $let ((slot ($unsafe (Map/find-slot (ref (. reg structs)) (ptr-as-ref (ptr-add (. (. reg struct-order) data) i))))))
+                $when (< slot (. (. reg structs) cap))
+                  $unsafe
+                    emit-struct-fwd! cg (ptr-as-ref (ptr-add (. (. reg structs) vals) slot))
+              go (+ i (cast 1 usize))
+        $let ((ne (Vec/len (ref (. reg enum-order)))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i ne)
+              $let ((slot ($unsafe (Map/find-slot (ref (. reg enums)) (ptr-as-ref (ptr-add (. (. reg enum-order) data) i))))))
+                $when (< slot (. (. reg enums) cap))
+                  $unsafe
+                    emit-enum-fwd! cg (ptr-as-ref (ptr-add (. (. reg enums) vals) slot))
+              go (+ i (cast 1 usize))
+        emit-str! cg "\n"
+        ;; 2. Full struct definitions
+        $let ((ns (Vec/len (ref (. reg struct-order)))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i ns)
+              $let ((slot ($unsafe (Map/find-slot (ref (. reg structs)) (ptr-as-ref (ptr-add (. (. reg struct-order) data) i))))))
+                $when (< slot (. (. reg structs) cap))
+                  $unsafe
+                    emit-struct-def! cg reg (ptr-as-ref (ptr-add (. (. reg structs) vals) slot))
+              go (+ i (cast 1 usize))
+        ;; 3. Full enum definitions
+        $let ((ne (Vec/len (ref (. reg enum-order)))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i ne)
+              $let ((slot ($unsafe (Map/find-slot (ref (. reg enums)) (ptr-as-ref (ptr-add (. (. reg enum-order) data) i))))))
+                $when (< slot (. (. reg enums) cap))
+                  $unsafe
+                    emit-enum-def! cg reg (ptr-as-ref (ptr-add (. (. reg enums) vals) slot))
+              go (+ i (cast 1 usize))
+        ;; 4. Slice typedefs
+        $let ((nsl (Vec/len (ref (. reg slice-types)))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i nsl)
+              $unsafe
+                emit-slice-def! cg reg (ptr-as-ref (ptr-add (. (. reg slice-types) data) i))
+              go (+ i (cast 1 usize))
+        emit-str! cg "\n"
+
+      ;; Drop prototypes & bodies
+      $: emit-drop-protos! (fn ((Mut Codegen) (Ref Ty/TypeRegistry)) void)
+      $def! (emit-drop-protos! cg reg)
+        $let ((nd (Vec/len (ref (. reg drop-types)))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i nd)
+              $let ((dt ($unsafe (Ty/ty-clone (ptr-as-ref (ptr-add (. (. reg drop-types) data) i))))))
+                $let ((dn (Ty/drop-fn-name (ref dt)))
+                      (tc (Ty/ty-to-c reg (ref dt))))
+                  emit-str! cg "static void "
+                  emit-s! cg (ref dn)
+                  emit-str! cg "("
+                  emit-s! cg (ref tc)
+                  emit-str! cg " *p);\n"
+              go (+ i (cast 1 usize))
+          $when (> nd (cast 0 usize))
+            emit-str! cg "\n"
+
+      $: emit-struct-drop-body! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/StructDef)) void)
+      $def! (emit-struct-drop-body! cg reg sd)
+        $let ((nf (Vec/len (ref (. sd fields))))
+              (mut any false))
+          $loop go ((i (cast 0 usize)))
+            $when (< i nf)
+              $let ((ft ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) ty))))))
+                $when (Ty/ty-needs-drop? reg (ref ft))
+                  $let ((dn (Ty/drop-fn-name (ref ft)))
+                        (fnm ($unsafe (Ty/mangle-ident (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) name))))))
+                    emit-str! cg "  "
+                    emit-s! cg (ref dn)
+                    emit-str! cg "(&p->"
+                    emit-s! cg (ref fnm)
+                    emit-str! cg ");\n"
+                    set! any true
+              go (+ i (cast 1 usize))
+          $unless any
+            emit-str! cg "  (void)p;\n"
+
+      $: emit-variant-drop-case! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/VariantDef)) void)
+      $def! (emit-variant-drop-case! cg reg vd)
+        $let ((nf (Vec/len (ref (. vd fields))))
+              (mut any false))
+          $loop cg0 ((fi (cast 0 usize)))
+            $when (< fi nf)
+              $when ($unsafe (Ty/ty-needs-drop? reg (ptr-as-ref (ptr-add (. (. vd fields) data) fi))))
+                set! any true
+              cg0 (+ fi (cast 1 usize))
+          $when any
+            emit-str! cg "    case "
+            Str/push-usize! (mut (. cg out)) (. vd tag)
+            emit-str! cg ": {\n"
+            $loop fg ((fi (cast 0 usize)))
+              $when (< fi nf)
+                $let ((ft ($unsafe (Ty/ty-clone (ptr-as-ref (ptr-add (. (. vd fields) data) fi))))))
+                  $when (Ty/ty-needs-drop? reg (ref ft))
+                    $let ((dn (Ty/drop-fn-name (ref ft))))
+                      emit-str! cg "      "
+                      emit-s! cg (ref dn)
+                      emit-str! cg "(&p->data.v_"
+                      Str/push-usize! (mut (. cg out)) (. vd tag)
+                      emit-str! cg ".f"
+                      Str/push-usize! (mut (. cg out)) fi
+                      emit-str! cg ");\n"
+                fg (+ fi (cast 1 usize))
+            emit-str! cg "      break;\n    }\n"
+
+      $: emit-enum-drop-body! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/EnumDef)) void)
+      $def! (emit-enum-drop-body! cg reg ed)
+        emit-str! cg "  switch (p->tag) {\n"
+        $let ((nv (Vec/len (ref (. ed variants)))))
+          $loop vg ((vi (cast 0 usize)))
+            $when (< vi nv)
+              $unsafe
+                emit-variant-drop-case! cg reg (ptr-as-ref (ptr-add (. (. ed variants) data) vi))
+              vg (+ vi (cast 1 usize))
+        emit-str! cg "    default: break;\n  }\n"
+
+      $: emit-box-drop-body! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/Ty)) void)
+      $def! (emit-box-drop-body! cg reg dt)
+        $let ((inner (Ty/ty-inner dt)))
+          emit-str! cg "  if (*p) {\n"
+          $when (Ty/ty-needs-drop? reg (ref inner))
+            $let ((idn (Ty/drop-fn-name (ref inner))))
+              emit-str! cg "    "
+              emit-s! cg (ref idn)
+              emit-str! cg "(*p);\n"
+          emit-str! cg "    free(*p);\n    *p = NULL;\n  }\n"
+
+      $: emit-struct-drop-lookup! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/Ty)) void)
+      $def! (emit-struct-drop-lookup! cg reg dt)
+        $let ((nm (Ty/ty-name dt)))
+          $let ((slot (Map/find-slot (ref (. reg structs)) (ref nm))))
+            $if (< slot (. (. reg structs) cap))
+              $unsafe (emit-struct-drop-body! cg reg (ptr-as-ref (ptr-add (. (. reg structs) vals) slot)))
+              emit-str! cg "  (void)p;\n"
+
+      $: emit-enum-drop-lookup! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/Ty)) void)
+      $def! (emit-enum-drop-lookup! cg reg dt)
+        $let ((nm (Ty/ty-name dt)))
+          $let ((slot (Map/find-slot (ref (. reg enums)) (ref nm))))
+            $if (< slot (. (. reg enums) cap))
+              $unsafe (emit-enum-drop-body! cg reg (ptr-as-ref (ptr-add (. (. reg enums) vals) slot)))
+              emit-str! cg "  (void)p;\n"
+
+      $: emit-one-drop-def! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Ty/Ty)) void)
+      $def! (emit-one-drop-def! cg reg dt)
+        $let ((dn (Ty/drop-fn-name dt))
+              (tc (Ty/ty-to-c reg dt)))
+          emit-str! cg "static void "
+          emit-s! cg (ref dn)
+          emit-str! cg "("
+          emit-s! cg (ref tc)
+          emit-str! cg " *p) {\n"
+          $cond
+            (Ty/is-box? dt) (emit-box-drop-body! cg reg dt)
+            (Ty/is-struct? dt) (emit-struct-drop-lookup! cg reg dt)
+            (Ty/is-enum? dt) (emit-enum-drop-lookup! cg reg dt)
+            true (emit-str! cg "  (void)p;\n")
+          emit-str! cg "}\n\n"
+
+      $: emit-drop-defs! (fn ((Mut Codegen) (Ref Ty/TypeRegistry)) void)
+      $def! (emit-drop-defs! cg reg)
+        $let ((nd (Vec/len (ref (. reg drop-types)))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i nd)
+              $unsafe
+                emit-one-drop-def! cg reg (ptr-as-ref (ptr-add (. (. reg drop-types) data) i))
+              go (+ i (cast 1 usize))
+
+      ;; Externs & Globals & Function Prototypes
+      $: is-std-libc-fn? (fn ((Ref Str/String)) bool)
+      $def! (is-std-libc-fn? nm)
+        $cond
+          (Str/eq-str? nm "malloc") true
+          (Str/eq-str? nm "calloc") true
+          (Str/eq-str? nm "realloc") true
+          (Str/eq-str? nm "free") true
+          (Str/eq-str? nm "memcpy") true
+          (Str/eq-str? nm "memset") true
+          (Str/eq-str? nm "strlen") true
+          (Str/eq-str? nm "strcmp") true
+          (Str/eq-str? nm "puts") true
+          (Str/eq-str? nm "exit") true
+          (Str/eq-str? nm "abort") true
+          (Str/eq-str? nm "sqrt") true
+          (Str/eq-str? nm "fabs") true
+          (Str/eq-str? nm "pow") true
+          true false
+
+      $: emit-extern-decl! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExternFnIR)) void)
+      $def! (emit-extern-decl! cg reg ex)
+        $unless (is-std-libc-fn? (ref (. ex cname)))
+          $let ((rc (Ty/ty-to-c reg (ref (. ex ret-ty))))
+                (np (Vec/len (ref (. ex ptypes)))))
+            emit-str! cg "extern "
+            emit-s! cg (ref rc)
+            emit-str! cg " "
+            emit-s! cg (ref (. ex cname))
+            emit-str! cg "("
+            $if (= np (cast 0 usize))
+              emit-str! cg "void"
+              $loop pg ((i (cast 0 usize)))
+                $when (< i np)
+                  $when (> i (cast 0 usize))
+                    emit-str! cg ", "
+                  $let ((pc ($unsafe (Ty/ty-to-c reg (ptr-as-ref (ptr-add (. (. ex ptypes) data) i))))))
+                    emit-s! cg (ref pc)
+                  pg (+ i (cast 1 usize))
+            emit-str! cg ");\n"
+
+      $: emit-global-decl! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/GlobalIR)) void)
+      $def! (emit-global-decl! cg reg g)
+        $let ((tc (Ty/ty-to-c reg (ref (. g ty)))))
+          emit-str! cg "static "
+          emit-s! cg (ref tc)
+          emit-str! cg " "
+          emit-s! cg (ref (. g cname))
+          emit-str! cg ";\n"
+
+      $: emit-fn-sig! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/FnIR)) void)
+      $def! (emit-fn-sig! cg reg f)
+        $let ((rc (Ty/ty-to-c reg (ref (. f ret-ty))))
+              (np (Vec/len (ref (. f params)))))
+          emit-str! cg "static "
+          emit-s! cg (ref rc)
+          emit-str! cg " "
+          emit-s! cg (ref (. f cname))
+          emit-str! cg "("
+          $if (= np (cast 0 usize))
+            emit-str! cg "void"
+            $loop pg ((i (cast 0 usize)))
+              $when (< i np)
+                $when (> i (cast 0 usize))
+                  emit-str! cg ", "
+                $let ((pc ($unsafe (Ty/ty-to-c reg (ref (. (ptr-as-ref (ptr-add (. (. f params) data) i)) ty)))))
+                      (pn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. f params) data) i)) name))))))
+                  emit-s! cg (ref pc)
+                  emit-str! cg " "
+                  emit-s! cg (ref pn)
+                pg (+ i (cast 1 usize))
+          emit-str! cg ")"
+
+      ;; =======================================================================
+      ;; Drop Statement Emission
+      ;; =======================================================================
+      $: emit-drops! (fn ((Mut Codegen) (Ref {Vec/Vec IR/DropItem})) void)
+      $def! (emit-drops! cg drops)
+        $let ((nd (Vec/len drops)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i nd)
+              $let ((dn ($unsafe (Ty/drop-fn-name (ref (. (ptr-as-ref (ptr-add (. drops data) i)) ty)))))
+                    (vn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. drops data) i)) name))))))
+                emit-indent! cg
+                emit-s! cg (ref dn)
+                emit-str! cg "(&"
+                emit-s! cg (ref vn)
+                emit-str! cg ");\n"
+              go (+ i (cast 1 usize))
+
+      ;; =======================================================================
+      ;; Expression Lowering to Flat C11 Statements + Expression Value String
+      ;; =======================================================================
+      $: is-ir-lvalue? (fn ((Ref IR/ExprIR)) bool)
+      $def! (is-ir-lvalue? e)
+        $match e
+          (IRVar _ _) true
+          (IRField _ _ _ _) true
+          (IRUnOp op _ _) ($or (= op 3) (= op 11))
+          IRVoid false
+          (IRInt _ _) false
+          (IRFlt _ _) false
+          (IRBool _) false
+          (IRStr _) false
+          (IRCast _ _) false
+          (IRBinOp _ _ _ _) false
+          (IRSet _ _) false
+          (IRBegin _ _) false
+          (IRLet _ _ _ _) false
+          (IRIf _ _ _ _) false
+          (IRLoop _ _ _) false
+          (IRRecur _ _ _) false
+          (IRCall _ _ _) false
+          (IRPrint _ _) false
+          (IRStructInit _ _ _) false
+          (IREnumInit _ _ _ _ _) false
+          (IRMatch _ _ _ _ _) false
+          (IRPtrNull _) false
+          (IRSizeof _) false
+          (IRSliceFrom _ _ _) false
+          (IRSliceSet _ _ _) false
+          IRSysArgc false
+          (IRSysArgvAt _) false
+
+      $: emit-expr! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR)) Str/String)
+      $def! (emit-expr! cg reg e)
+        $match e
+          IRVoid (Str/new)
+          (IRInt v t) (format-c-int reg v t)
+          (IRFlt v _) (format-c-float v)
+          (IRBool b) (Str/from-str ($if b "true" "false"))
+          (IRStr s) (format-c-string s)
+          (IRVar nm _) (Str/clone nm)
+          (IRCast inner t) (emit-cast! cg reg (box-ref inner) t)
+          (IRUnOp op inner t) (emit-unop! cg reg op (box-ref inner) t)
+          (IRBinOp op a b t) (emit-binop! cg reg op (box-ref a) (box-ref b) t)
+          (IRSet lhs rhs) (emit-set! cg reg (box-ref lhs) (box-ref rhs))
+          (IRField base fld is-ptr _) (emit-field! cg reg (box-ref base) fld is-ptr)
+          (IRBegin es t) (emit-begin! cg reg es t)
+          (IRLet bs body drops t) (emit-let! cg reg bs (box-ref body) drops t)
+          (IRIf c a b t) (emit-if! cg reg (box-ref c) (box-ref a) (box-ref b) t)
+          (IRLoop bs body t) (emit-loop! cg reg bs (box-ref body) t)
+          (IRRecur args drops _) (emit-recur! cg reg args drops)
+          (IRCall cnm args t) (emit-call! cg reg cnm args t)
+          (IRPrint k a) (emit-print! cg reg k (box-ref a))
+          (IRStructInit scn fs _) (emit-struct-init! cg reg scn fs)
+          (IREnumInit ecn _ tag fs _) (emit-enum-init! cg reg ecn tag fs)
+          (IRMatch scr is-ptr is-mut arms t) (emit-match! cg reg (box-ref scr) is-ptr is-mut arms t)
+          (IRPtrNull t) (emit-ptr-null! reg t)
+          (IRSizeof t) (emit-sizeof! reg t)
+          (IRSliceFrom p n t) (emit-slice-from! cg reg (box-ref p) (box-ref n) t)
+          (IRSliceSet s i v) (emit-slice-set! cg reg (box-ref s) (box-ref i) (box-ref v))
+          IRSysArgc (Str/from-str "((int32_t)os_sys_argc)")
+          (IRSysArgvAt i) (emit-sys-argv-at! cg reg (box-ref i))
+
+      $: emit-stmt-discard! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR)) void)
+      $def! (emit-stmt-discard! cg reg e)
+        $let ((v (emit-expr! cg reg e)))
+          $when (> (Str/len (ref v)) (cast 0 usize))
+            emit-indent! cg
+            emit-str! cg "(void)("
+            emit-s! cg (ref v)
+            emit-str! cg ");\n"
+
+      $: emit-cast! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-cast! cg reg inner t)
+        $let ((iv (emit-expr! cg reg inner))
+              (tc (Ty/ty-to-c reg t))
+              (mut out (Str/from-str "((")))
+          Str/push-str! (mut out) (Str/as-cstr (ref tc))
+          Str/push-str! (mut out) ")("
+          Str/push-str! (mut out) (Str/as-cstr (ref iv))
+          Str/push-str! (mut out) "))"
+          $begin out
+
+      $: emit-unop! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) i32 (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-unop! cg reg op inner t)
+        $cond
+          ;; 0=not
+          (= op 0) ($let ((iv (emit-expr! cg reg inner)) (mut out (Str/from-str "(!("))) (Str/push-str! (mut out) (Str/as-cstr (ref iv))) (Str/push-str! (mut out) "))") out)
+          ;; 1=neg
+          (= op 1) ($let ((iv (emit-expr! cg reg inner)) (mut out (Str/from-str "(-("))) (Str/push-str! (mut out) (Str/as-cstr (ref iv))) (Str/push-str! (mut out) "))") out)
+          ;; 2=bit-not
+          (= op 2) ($let ((iv (emit-expr! cg reg inner)) (mut out (Str/from-str "(~("))) (Str/push-str! (mut out) (Str/as-cstr (ref iv))) (Str/push-str! (mut out) "))") out)
+          ;; 3=deref / 11=ptr-read
+          ($or (= op 3) (= op 11)) ($let ((iv (emit-expr! cg reg inner)) (mut out (Str/from-str "(*("))) (Str/push-str! (mut out) (Str/as-cstr (ref iv))) (Str/push-str! (mut out) "))") out)
+          ;; 4=addr-of / 5=addr-mut
+          ($or (= op 4) (= op 5)) (emit-addr-of! cg reg inner)
+          ;; 6=box-new
+          (= op 6) (emit-box-new! cg reg inner t)
+          ;; 7=box-val
+          (= op 7) (emit-box-val! cg reg inner t)
+          ;; 8=box-ref / 9=box-mut / 12=ptr-as-ref / 13=ptr-as-mut (pointer value itself!)
+          ($or (= op 8) ($or (= op 9) ($or (= op 12) (= op 13)))) (emit-expr! cg reg inner)
+          ;; 10=ptr-null?
+          (= op 10) ($let ((iv (emit-expr! cg reg inner)) (mut out (Str/from-str "(("))) (Str/push-str! (mut out) (Str/as-cstr (ref iv))) (Str/push-str! (mut out) ") == NULL)") out)
+          ;; 14=slice-len
+          (= op 14) ($let ((iv (emit-expr! cg reg inner)) (mut out (Str/from-str "(("))) (Str/push-str! (mut out) (Str/as-cstr (ref iv))) (Str/push-str! (mut out) ").len)") out)
+          ;; 15=slice-as-ptr
+          (= op 15) ($let ((iv (emit-expr! cg reg inner)) (mut out (Str/from-str "(("))) (Str/push-str! (mut out) (Str/as-cstr (ref iv))) (Str/push-str! (mut out) ").data)") out)
+          ;; 16=str-as-bytes
+          (= op 16) (emit-str-as-bytes! cg reg inner t)
+          ;; 17=drop-in-place!
+          (= op 17) (emit-drop-in-place! cg reg inner)
+          true (Str/new)
+
+      $: emit-addr-of! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR)) Str/String)
+      $def! (emit-addr-of! cg reg inner)
+        $let ((iv (emit-expr! cg reg inner)))
+          $if (is-ir-lvalue? inner)
+            $let ((mut out (Str/from-str "(&(")))
+              Str/push-str! (mut out) (Str/as-cstr (ref iv))
+              Str/push-str! (mut out) "))"
+              $begin out
+            $let ((ity (IR/expr-ty inner)))
+              $let ((tc (Ty/ty-to-c reg (ref ity)))
+                    (tmp (fresh-tmp! cg "_rv")))
+                emit-indent! cg
+                emit-s! cg (ref tc)
+                emit-str! cg " "
+                emit-s! cg (ref tmp)
+                emit-str! cg " = "
+                emit-s! cg (ref iv)
+                emit-str! cg ";\n"
+                $let ((mut out (Str/from-str "(&")))
+                  Str/push-str! (mut out) (Str/as-cstr (ref tmp))
+                  Str/push-byte! (mut out) (cast 41 u8)
+                  $begin out
+
+      $: emit-box-new! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-box-new! cg reg inner bty)
+        $let ((iv (emit-expr! cg reg inner))
+              (ity (Ty/ty-inner bty)))
+          $let ((tc (Ty/ty-to-c reg (ref ity)))
+                (tmp (fresh-tmp! cg "_bx")))
+            emit-indent! cg
+            emit-s! cg (ref tc)
+            emit-str! cg " *"
+            emit-s! cg (ref tmp)
+            emit-str! cg " = ("
+            emit-s! cg (ref tc)
+            emit-str! cg " *)malloc(sizeof("
+            emit-s! cg (ref tc)
+            emit-str! cg "));\n"
+            emit-indent! cg
+            emit-str! cg "*"
+            emit-s! cg (ref tmp)
+            emit-str! cg " = "
+            emit-s! cg (ref iv)
+            emit-str! cg ";\n"
+            $begin tmp
+
+      $: emit-box-val! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-box-val! cg reg inner t)
+        $let ((bv (emit-expr! cg reg inner))
+              (tc (Ty/ty-to-c reg t))
+              (tmp (fresh-tmp! cg "_bv")))
+          emit-indent! cg
+          emit-s! cg (ref tc)
+          emit-str! cg " "
+          emit-s! cg (ref tmp)
+          emit-str! cg " = *("
+          emit-s! cg (ref bv)
+          emit-str! cg ");\n"
+          emit-indent! cg
+          emit-str! cg "free("
+          emit-s! cg (ref bv)
+          emit-str! cg ");\n"
+          $begin tmp
+
+      $: emit-str-as-bytes! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-str-as-bytes! cg reg inner st)
+        $let ((sv (emit-expr! cg reg inner))
+              (scn (Ty/slice-cname st))
+              (tmp (fresh-tmp! cg "_sb")))
+          emit-indent! cg
+          emit-str! cg "const char *"
+          emit-s! cg (ref tmp)
+          emit-str! cg " = "
+          emit-s! cg (ref sv)
+          emit-str! cg ";\n"
+          $let ((mut out (Str/from-str "((")))
+            Str/push-str! (mut out) (Str/as-cstr (ref scn))
+            Str/push-str! (mut out) "){ (const uint8_t *)"
+            Str/push-str! (mut out) (Str/as-cstr (ref tmp))
+            Str/push-str! (mut out) ", strlen("
+            Str/push-str! (mut out) (Str/as-cstr (ref tmp))
+            Str/push-str! (mut out) ") })"
+            $begin out
+
+      $: emit-drop-in-place! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR)) Str/String)
+      $def! (emit-drop-in-place! cg reg inner)
+        $let ((pv (emit-expr! cg reg inner))
+              (pty (IR/expr-ty inner)))
+          $let ((elem (Ty/ty-inner (ref pty))))
+            $when (Ty/ty-needs-drop? reg (ref elem))
+              $let ((dn (Ty/drop-fn-name (ref elem))))
+                emit-indent! cg
+                emit-s! cg (ref dn)
+                emit-str! cg "("
+                emit-s! cg (ref pv)
+                emit-str! cg ");\n"
+            Str/new
+
+      $: emit-binop! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Str/String) (Ref IR/ExprIR) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-binop! cg reg op a b _)
+        $let ((av (emit-expr! cg reg a))
+              (bv (emit-expr! cg reg b)))
+          $if (Str/eq-str? op "[]")
+            $let ((mut out (Str/from-str "((")))
+              Str/push-str! (mut out) (Str/as-cstr (ref av))
+              Str/push-str! (mut out) ").data["
+              Str/push-str! (mut out) (Str/as-cstr (ref bv))
+              Str/push-str! (mut out) "])"
+              $begin out
+            $let ((mut out (Str/from-str "(")))
+              Str/push-str! (mut out) (Str/as-cstr (ref av))
+              Str/push-byte! (mut out) (cast 32 u8)
+              Str/push-str! (mut out) (Str/as-cstr op)
+              Str/push-byte! (mut out) (cast 32 u8)
+              Str/push-str! (mut out) (Str/as-cstr (ref bv))
+              Str/push-byte! (mut out) (cast 41 u8)
+              $begin out
+
+      $: emit-set! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref IR/ExprIR)) Str/String)
+      $def! (emit-set! cg reg lhs rhs)
+        $let ((lv (emit-expr! cg reg lhs))
+              (rv (emit-expr! cg reg rhs)))
+          emit-indent! cg
+          emit-s! cg (ref lv)
+          emit-str! cg " = "
+          emit-s! cg (ref rv)
+          emit-str! cg ";\n"
+          Str/new
+
+      $: emit-field! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref Str/String) bool) Str/String)
+      $def! (emit-field! cg reg base fld is-ptr)
+        $let ((bv (emit-expr! cg reg base))
+              (mut out (Str/from-str "((")))
+          Str/push-str! (mut out) (Str/as-cstr (ref bv))
+          $if is-ptr
+            Str/push-str! (mut out) ")->"
+            Str/push-str! (mut out) ")."
+          Str/push-str! (mut out) (Str/as-cstr fld)
+          Str/push-byte! (mut out) (cast 41 u8)
+          $begin out
+
+      $: emit-begin! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref {Vec/Vec IR/ExprIR}) (Ref Ty/Ty)) Str/String)
+      $def! (emit-begin! cg reg es _)
+        $let ((n (Vec/len es)))
+          $if (= n (cast 0 usize))
+            Str/new
+            $begin
+              $loop go ((i (cast 0 usize)))
+                $when (< (+ i (cast 1 usize)) n)
+                  $unsafe
+                    emit-stmt-discard! cg reg (ptr-as-ref (ptr-add (. es data) i))
+                  go (+ i (cast 1 usize))
+              $unsafe (emit-expr! cg reg (ptr-as-ref (ptr-add (. es data) (- n (cast 1 usize)))))
+
+      $: emit-let! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref {Vec/Vec IR/LetBind}) (Ref IR/ExprIR) (Ref {Vec/Vec IR/DropItem}) (Ref Ty/Ty)) Str/String)
+      $def! (emit-let! cg reg bs body drops t)
+        $let ((has-val ($and (not (Ty/is-void? t)) (not (Ty/is-never? t))))
+              (res ($if ($and (not (Ty/is-void? t)) (not (Ty/is-never? t))) (fresh-tmp! cg "_lr") (Str/new))))
+          $when has-val
+            $let ((tc (Ty/ty-to-c reg t)))
+              emit-indent! cg
+              emit-s! cg (ref tc)
+              emit-str! cg " "
+              emit-s! cg (ref res)
+              emit-str! cg ";\n"
+          emit-line! cg "{"
+          set! (. cg indent) (+ (. cg indent) (cast 1 usize))
+          $let ((nb (Vec/len bs)))
+            $loop bg ((i (cast 0 usize)))
+              $when (< i nb)
+                $let ((bv ($unsafe (emit-expr! cg reg (box-ref (. (ptr-as-ref (ptr-add (. bs data) i)) rhs)))))
+                      (tc ($unsafe (Ty/ty-to-c reg (ref (. (ptr-as-ref (ptr-add (. bs data) i)) ty)))))
+                      (nm ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. bs data) i)) name))))))
+                  emit-indent! cg
+                  emit-s! cg (ref tc)
+                  emit-str! cg " "
+                  emit-s! cg (ref nm)
+                  emit-str! cg " = "
+                  emit-s! cg (ref bv)
+                  emit-str! cg ";\n"
+                bg (+ i (cast 1 usize))
+          $let ((body-val (emit-expr! cg reg body)))
+            $when ($and has-val (> (Str/len (ref body-val)) (cast 0 usize)))
+              emit-indent! cg
+              emit-s! cg (ref res)
+              emit-str! cg " = "
+              emit-s! cg (ref body-val)
+              emit-str! cg ";\n"
+            emit-drops! cg drops
+          set! (. cg indent) (- (. cg indent) (cast 1 usize))
+          emit-line! cg "}"
+          $begin res
+
+      $: emit-if! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref IR/ExprIR) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-if! cg reg c a b t)
+        $let ((has-val ($and (not (Ty/is-void? t)) (not (Ty/is-never? t))))
+              (res ($if ($and (not (Ty/is-void? t)) (not (Ty/is-never? t))) (fresh-tmp! cg "_if") (Str/new)))
+              (cv (emit-expr! cg reg c)))
+          $when has-val
+            $let ((tc (Ty/ty-to-c reg t)))
+              emit-indent! cg
+              emit-s! cg (ref tc)
+              emit-str! cg " "
+              emit-s! cg (ref res)
+              emit-str! cg ";\n"
+          emit-indent! cg
+          emit-str! cg "if ("
+          emit-if-cond-str! cg (ref cv)
+          emit-str! cg ") {\n"
+          set! (. cg indent) (+ (. cg indent) (cast 1 usize))
+          $let ((av (emit-expr! cg reg a)))
+            $when ($and has-val (> (Str/len (ref av)) (cast 0 usize)))
+              emit-indent! cg
+              emit-s! cg (ref res)
+              emit-str! cg " = "
+              emit-s! cg (ref av)
+              emit-str! cg ";\n"
+          set! (. cg indent) (- (. cg indent) (cast 1 usize))
+          $let ((b-empty ($match b (IRVoid true) ((IRInt _ _) false) ((IRFlt _ _) false) ((IRBool _) false) ((IRStr _) false) ((IRVar _ _) false) ((IRCast _ _) false) ((IRUnOp _ _ _) false) ((IRBinOp _ _ _ _) false) ((IRSet _ _) false) ((IRField _ _ _ _) false) ((IRBegin _ _) false) ((IRLet _ _ _ _) false) ((IRIf _ _ _ _) false) ((IRLoop _ _ _) false) ((IRRecur _ _ _) false) ((IRCall _ _ _) false) ((IRPrint _ _) false) ((IRStructInit _ _ _) false) ((IREnumInit _ _ _ _ _) false) ((IRMatch _ _ _ _ _) false) ((IRPtrNull _) false) ((IRSizeof _) false) ((IRSliceFrom _ _ _) false) ((IRSliceSet _ _ _) false) (IRSysArgc false) ((IRSysArgvAt _) false))))
+            $if ($and (not has-val) b-empty)
+              emit-line! cg "}"
+              $begin
+                emit-line! cg "} else {"
+                set! (. cg indent) (+ (. cg indent) (cast 1 usize))
+                $let ((bv (emit-expr! cg reg b)))
+                  $when ($and has-val (> (Str/len (ref bv)) (cast 0 usize)))
+                    emit-indent! cg
+                    emit-s! cg (ref res)
+                    emit-str! cg " = "
+                    emit-s! cg (ref bv)
+                    emit-str! cg ";\n"
+                set! (. cg indent) (- (. cg indent) (cast 1 usize))
+                emit-line! cg "}"
+          $begin res
+
+      $: emit-loop! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref {Vec/Vec IR/LetBind}) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-loop! cg reg bs body t)
+        $let ((has-val ($and (not (Ty/is-void? t)) (not (Ty/is-never? t))))
+              (res ($if ($and (not (Ty/is-void? t)) (not (Ty/is-never? t))) (fresh-tmp! cg "_lp") (Str/new)))
+              (prev-lvs (clone-str-vec (ref (. cg loop-vars))))
+              (prev-lts (clone-ty-vec (ref (. cg loop-tys))))
+              (mut cur-lvs ({Vec/new Str/String}))
+              (mut cur-lts ({Vec/new Ty/Ty})))
+          $when has-val
+            $let ((tc (Ty/ty-to-c reg t)))
+              emit-indent! cg
+              emit-s! cg (ref tc)
+              emit-str! cg " "
+              emit-s! cg (ref res)
+              emit-str! cg ";\n"
+          emit-line! cg "{"
+          set! (. cg indent) (+ (. cg indent) (cast 1 usize))
+          $let ((nb (Vec/len bs)))
+            $loop bg ((i (cast 0 usize)))
+              $when (< i nb)
+                $let ((bv ($unsafe (emit-expr! cg reg (box-ref (. (ptr-as-ref (ptr-add (. bs data) i)) rhs)))))
+                      (bty ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. bs data) i)) ty)))))
+                      (nm ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. bs data) i)) name))))))
+                  $let ((tc (Ty/ty-to-c reg (ref bty))))
+                    emit-indent! cg
+                    emit-s! cg (ref tc)
+                    emit-str! cg " "
+                    emit-s! cg (ref nm)
+                    emit-str! cg " = "
+                    emit-s! cg (ref bv)
+                    emit-str! cg ";\n"
+                    Vec/push! (mut cur-lvs) nm
+                    Vec/push! (mut cur-lts) bty
+                bg (+ i (cast 1 usize))
+          $unsafe
+            drop-in-place! (cast (mut (. cg loop-vars)) (MutPtr {Vec/Vec Str/String}))
+            ptr-write! (cast (mut (. cg loop-vars)) (MutPtr {Vec/Vec Str/String})) cur-lvs
+            drop-in-place! (cast (mut (. cg loop-tys)) (MutPtr {Vec/Vec Ty/Ty}))
+            ptr-write! (cast (mut (. cg loop-tys)) (MutPtr {Vec/Vec Ty/Ty})) cur-lts
+          emit-line! cg "while (1) {"
+          set! (. cg indent) (+ (. cg indent) (cast 1 usize))
+          $let ((body-val (emit-expr! cg reg body)))
+            $when ($and has-val (> (Str/len (ref body-val)) (cast 0 usize)))
+              emit-indent! cg
+              emit-s! cg (ref res)
+              emit-str! cg " = "
+              emit-s! cg (ref body-val)
+              emit-str! cg ";\n"
+            emit-line! cg "break;"
+          set! (. cg indent) (- (. cg indent) (cast 1 usize))
+          emit-line! cg "}"
+          set! (. cg indent) (- (. cg indent) (cast 1 usize))
+          emit-line! cg "}"
+          $unsafe
+            drop-in-place! (cast (mut (. cg loop-vars)) (MutPtr {Vec/Vec Str/String}))
+            ptr-write! (cast (mut (. cg loop-vars)) (MutPtr {Vec/Vec Str/String})) prev-lvs
+            drop-in-place! (cast (mut (. cg loop-tys)) (MutPtr {Vec/Vec Ty/Ty}))
+            ptr-write! (cast (mut (. cg loop-tys)) (MutPtr {Vec/Vec Ty/Ty})) prev-lts
+          $begin res
+
+      $: emit-recur! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref {Vec/Vec IR/ExprIR}) (Ref {Vec/Vec IR/DropItem})) Str/String)
+      $def! (emit-recur! cg reg args drops)
+        $let ((na (Vec/len args))
+              (mut tmps ({Vec/new Str/String})))
+          ;; 1. Evaluate all recur arguments into temps before mutating loop vars!
+          $loop eg ((i (cast 0 usize)))
+            $when (< i na)
+              $let ((av ($unsafe (emit-expr! cg reg (ptr-as-ref (ptr-add (. args data) i)))))
+                    (tc ($unsafe (Ty/ty-to-c reg (ptr-as-ref (ptr-add (. (. cg loop-tys) data) i)))))
+                    (tmp (fresh-tmp! cg "_rc")))
+                emit-indent! cg
+                emit-s! cg (ref tc)
+                emit-str! cg " "
+                emit-s! cg (ref tmp)
+                emit-str! cg " = "
+                emit-s! cg (ref av)
+                emit-str! cg ";\n"
+                Vec/push! (mut tmps) tmp
+              eg (+ i (cast 1 usize))
+          ;; 2. Drop all loop-local owned variables before jumping back!
+          emit-drops! cg drops
+          ;; 3. Assign loop variables from temps and continue
+          $loop ag ((i (cast 0 usize)))
+            $when (< i na)
+              $let ((lv ($unsafe (Str/clone (ptr-as-ref (ptr-add (. (. cg loop-vars) data) i)))))
+                    (tv ($unsafe (Str/clone (ptr-as-ref (ptr-add (. tmps data) i))))))
+                emit-indent! cg
+                emit-s! cg (ref lv)
+                emit-str! cg " = "
+                emit-s! cg (ref tv)
+                emit-str! cg ";\n"
+              ag (+ i (cast 1 usize))
+          emit-line! cg "continue;"
+          Str/new
+
+      $: emit-call! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Str/String) (Ref {Vec/Vec IR/ExprIR}) (Ref Ty/Ty)) Str/String)
+      $def! (emit-call! cg reg cnm args t)
+        $let ((na (Vec/len args))
+              (mut vals ({Vec/new Str/String})))
+          $loop ag ((i (cast 0 usize)))
+            $when (< i na)
+              Vec/push! (mut vals) ($unsafe (emit-expr! cg reg (ptr-as-ref (ptr-add (. args data) i))))
+              ag (+ i (cast 1 usize))
+          $let ((mut call-s (Str/clone cnm)))
+            Str/push-byte! (mut call-s) (cast 40 u8)
+            $loop pg ((i (cast 0 usize)))
+              $when (< i na)
+                $when (> i (cast 0 usize))
+                  Str/push-str! (mut call-s) ", "
+                $unsafe
+                  Str/push-str! (mut call-s) (Str/as-cstr (ptr-as-ref (ptr-add (. vals data) i)))
+                pg (+ i (cast 1 usize))
+            Str/push-byte! (mut call-s) (cast 41 u8)
+            $if ($or (Ty/is-void? t) (Ty/is-never? t))
+              $begin
+                emit-indent! cg
+                emit-s! cg (ref call-s)
+                emit-str! cg ";\n"
+                Str/new
+              $begin call-s
+
+      $: emit-print! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) i32 (Ref IR/ExprIR)) Str/String)
+      $def! (emit-print! cg reg k a)
+        $let ((av (emit-expr! cg reg a)))
+          emit-indent! cg
+          $cond
+            (= k 0) ($begin (emit-str! cg "printf(\"%lld\\n\", (long long)(") (emit-s! cg (ref av)) (emit-str! cg "));\n"))
+            (= k 1) ($begin (emit-str! cg "printf(\"%zu\\n\", (size_t)(") (emit-s! cg (ref av)) (emit-str! cg "));\n"))
+            (= k 2) ($begin (emit-str! cg "printf(\"%.15g\\n\", (double)(") (emit-s! cg (ref av)) (emit-str! cg "));\n"))
+            (= k 3) ($begin (emit-str! cg "printf(\"%s\\n\", (") (emit-s! cg (ref av)) (emit-str! cg ") ? \"true\" : \"false\");\n"))
+            true ($begin (emit-str! cg "printf(\"%s\\n\", (") (emit-s! cg (ref av)) (emit-str! cg "));\n"))
+          Str/new
+
+      $: emit-struct-init! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Str/String) (Ref {Vec/Vec IR/ExprIR})) Str/String)
+      $def! (emit-struct-init! cg reg scn fs)
+        $let ((nf (Vec/len fs))
+              (mut vals ({Vec/new Str/String})))
+          $loop fg ((i (cast 0 usize)))
+            $when (< i nf)
+              Vec/push! (mut vals) ($unsafe (emit-expr! cg reg (ptr-as-ref (ptr-add (. fs data) i))))
+              fg (+ i (cast 1 usize))
+          $let ((mut out (Str/from-str "((")))
+            Str/push-str! (mut out) (Str/as-cstr scn)
+            Str/push-str! (mut out) "){ "
+            $if (= nf (cast 0 usize))
+              Str/push-str! (mut out) "0"
+              $loop pg ((i (cast 0 usize)))
+                $when (< i nf)
+                  $when (> i (cast 0 usize))
+                    Str/push-str! (mut out) ", "
+                  $unsafe
+                    Str/push-str! (mut out) (Str/as-cstr (ptr-as-ref (ptr-add (. vals data) i)))
+                  pg (+ i (cast 1 usize))
+            Str/push-str! (mut out) " })"
+            $begin out
+
+      $: emit-enum-init! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Str/String) usize (Ref {Vec/Vec IR/ExprIR})) Str/String)
+      $def! (emit-enum-init! cg reg ecn tag fs)
+        $let ((nf (Vec/len fs))
+              (mut vals ({Vec/new Str/String})))
+          $loop fg ((i (cast 0 usize)))
+            $when (< i nf)
+              Vec/push! (mut vals) ($unsafe (emit-expr! cg reg (ptr-as-ref (ptr-add (. fs data) i))))
+              fg (+ i (cast 1 usize))
+          $let ((tmp (fresh-tmp! cg "_en")))
+            emit-indent! cg
+            emit-s! cg ecn
+            emit-str! cg " "
+            emit-s! cg (ref tmp)
+            emit-str! cg ";\n"
+            emit-indent! cg
+            emit-s! cg (ref tmp)
+            emit-str! cg ".tag = "
+            Str/push-usize! (mut (. cg out)) tag
+            emit-str! cg ";\n"
+            $loop pg ((i (cast 0 usize)))
+              $when (< i nf)
+                emit-indent! cg
+                emit-s! cg (ref tmp)
+                emit-str! cg ".data.v_"
+                Str/push-usize! (mut (. cg out)) tag
+                emit-str! cg ".f"
+                Str/push-usize! (mut (. cg out)) i
+                emit-str! cg " = "
+                $unsafe
+                  emit-s! cg (ptr-as-ref (ptr-add (. vals data) i))
+                emit-str! cg ";\n"
+                pg (+ i (cast 1 usize))
+            $begin tmp
+
+      $: emit-match-arm-binds! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref Str/String) bool bool (Ref Ty/EnumDef) usize (Ref {Vec/Vec Str/String})) void)
+      $def! (emit-match-arm-binds! cg reg scr-tmp is-ptr is-mut ed tag bnames)
+        $let ((nb (Vec/len bnames)))
+          $loop bg ((i (cast 0 usize)))
+            $when (< i nb)
+              $let ((bn ($unsafe (Str/clone (ptr-as-ref (ptr-add (. bnames data) i))))))
+                $unless (Str/eq-str? (ref bn) "_")
+                  $let ((fty ($unsafe (Ty/ty-clone (ptr-as-ref (ptr-add (. (. (ptr-as-ref (ptr-add (. (. ed variants) data) tag)) fields) data) i))))))
+                    $let ((as-ptr ($and is-ptr (not (Ty/ty-is-copy? reg (ref fty))))))
+                      $let ((bty ($if as-ptr ($if is-mut (Ty/t-mut fty) (Ty/t-ref fty)) fty)))
+                        $let ((tc (Ty/ty-to-c reg (ref bty))))
+                          emit-indent! cg
+                          emit-s! cg (ref tc)
+                          emit-str! cg " "
+                          emit-s! cg (ref bn)
+                          emit-str! cg " = "
+                          $when as-ptr
+                            emit-str! cg "&"
+                          emit-s! cg scr-tmp
+                          $if is-ptr
+                            emit-str! cg "->data.v_"
+                            emit-str! cg ".data.v_"
+                          Str/push-usize! (mut (. cg out)) tag
+                          emit-str! cg ".f"
+                          Str/push-usize! (mut (. cg out)) i
+                          emit-str! cg ";\n"
+              bg (+ i (cast 1 usize))
+
+      $: emit-match! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) bool bool (Ref {Vec/Vec IR/MatchArm}) (Ref Ty/Ty)) Str/String)
+      $def! (emit-match! cg reg scr is-ptr is-mut arms t)
+        $let ((has-val ($and (not (Ty/is-void? t)) (not (Ty/is-never? t))))
+              (res ($if ($and (not (Ty/is-void? t)) (not (Ty/is-never? t))) (fresh-tmp! cg "_mr") (Str/new)))
+              (sv (emit-expr! cg reg scr))
+              (sty (IR/expr-ty scr))
+              (scr-tmp (fresh-tmp! cg "_ms")))
+          $let* ((stc (Ty/ty-to-c reg (ref sty)))
+                 (stripped (Ty/strip-borrow (ref sty)))
+                 (ename (Ty/ty-name (ref stripped))))
+            $let ((eslot (Map/find-slot (ref (. reg enums)) (ref ename))))
+              $when has-val
+                $let ((tc (Ty/ty-to-c reg t)))
+                  emit-indent! cg
+                  emit-s! cg (ref tc)
+                  emit-str! cg " "
+                  emit-s! cg (ref res)
+                  emit-str! cg ";\n"
+              emit-indent! cg
+              emit-s! cg (ref stc)
+              emit-str! cg " "
+              emit-s! cg (ref scr-tmp)
+              emit-str! cg " = "
+              emit-s! cg (ref sv)
+              emit-str! cg ";\n"
+              emit-indent! cg
+              emit-str! cg "switch ("
+              emit-s! cg (ref scr-tmp)
+              $if is-ptr
+                emit-str! cg "->tag) {\n"
+                emit-str! cg ".tag) {\n"
+              set! (. cg indent) (+ (. cg indent) (cast 1 usize))
+              $let ((na (Vec/len arms))
+                    (mut has-def false))
+                $loop ag ((ai (cast 0 usize)))
+                  $when (< ai na)
+                    $let ((is-wild ($unsafe (Str/eq-str? (ref (. (ptr-as-ref (ptr-add (. arms data) ai)) vname)) "_")))
+                          (tag ($unsafe (. (ptr-as-ref (ptr-add (. arms data) ai)) tag-idx))))
+                      $if is-wild
+                        $begin
+                          set! has-def true
+                          emit-line! cg "default: {"
+                        $begin
+                          emit-indent! cg
+                          emit-str! cg "case "
+                          Str/push-usize! (mut (. cg out)) tag
+                          emit-str! cg ": {\n"
+                      set! (. cg indent) (+ (. cg indent) (cast 1 usize))
+                      $when ($and (not is-wild) (< eslot (. (. reg enums) cap)))
+                        $unsafe
+                          emit-match-arm-binds! cg reg (ref scr-tmp) is-ptr is-mut (ptr-as-ref (ptr-add (. (. reg enums) vals) eslot)) tag (ref (. (ptr-as-ref (ptr-add (. arms data) ai)) bnames))
+                      $let ((av ($unsafe (emit-expr! cg reg (box-ref (. (ptr-as-ref (ptr-add (. arms data) ai)) body))))))
+                        $when ($and has-val (> (Str/len (ref av)) (cast 0 usize)))
+                          emit-indent! cg
+                          emit-s! cg (ref res)
+                          emit-str! cg " = "
+                          emit-s! cg (ref av)
+                          emit-str! cg ";\n"
+                        emit-line! cg "break;"
+                      set! (. cg indent) (- (. cg indent) (cast 1 usize))
+                      emit-line! cg "}"
+                    ag (+ ai (cast 1 usize))
+                $unless has-def
+                  emit-line! cg "default: abort();"
+              set! (. cg indent) (- (. cg indent) (cast 1 usize))
+              emit-line! cg "}"
+              $begin res
+
+      $: emit-ptr-null! (fn ((Ref Ty/TypeRegistry) (Ref Ty/Ty)) Str/String)
+      $def! (emit-ptr-null! reg t)
+        $let ((tc (Ty/ty-to-c reg t))
+              (mut out (Str/from-str "((")))
+          Str/push-str! (mut out) (Str/as-cstr (ref tc))
+          Str/push-str! (mut out) ")NULL)"
+          $begin out
+
+      $: emit-sizeof! (fn ((Ref Ty/TypeRegistry) (Ref Ty/Ty)) Str/String)
+      $def! (emit-sizeof! reg t)
+        $let ((tc (Ty/ty-to-c reg t))
+              (mut out (Str/from-str "sizeof(")))
+          Str/push-str! (mut out) (Str/as-cstr (ref tc))
+          Str/push-byte! (mut out) (cast 41 u8)
+          $begin out
+
+      $: emit-slice-from! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref IR/ExprIR) (Ref Ty/Ty)) Str/String)
+      $def! (emit-slice-from! cg reg p n t)
+        $let ((pv (emit-expr! cg reg p))
+              (nv (emit-expr! cg reg n))
+              (scn (Ty/slice-cname t))
+              (mut out (Str/from-str "((")))
+          Str/push-str! (mut out) (Str/as-cstr (ref scn))
+          Str/push-str! (mut out) "){ "
+          Str/push-str! (mut out) (Str/as-cstr (ref pv))
+          Str/push-str! (mut out) ", "
+          Str/push-str! (mut out) (Str/as-cstr (ref nv))
+          Str/push-str! (mut out) " })"
+          $begin out
+
+      $: emit-slice-set! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR) (Ref IR/ExprIR) (Ref IR/ExprIR)) Str/String)
+      $def! (emit-slice-set! cg reg s i v)
+        $let ((sv (emit-expr! cg reg s))
+              (iv (emit-expr! cg reg i))
+              (vv (emit-expr! cg reg v)))
+          emit-indent! cg
+          emit-str! cg "("
+          emit-s! cg (ref sv)
+          emit-str! cg ").data["
+          emit-s! cg (ref iv)
+          emit-str! cg "] = "
+          emit-s! cg (ref vv)
+          emit-str! cg ";\n"
+          Str/new
+
+      $: emit-sys-argv-at! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/ExprIR)) Str/String)
+      $def! (emit-sys-argv-at! cg reg i)
+        $let ((iv (emit-expr! cg reg i))
+              (mut out (Str/from-str "((const char *)os_sys_argv[")))
+          Str/push-str! (mut out) (Str/as-cstr (ref iv))
+          Str/push-str! (mut out) "])"
+          $begin out
+
+      ;; =======================================================================
+      ;; Function Body & Top-Level Program Emission
+      ;; =======================================================================
+      $: emit-fn-def! (fn ((Mut Codegen) (Ref Ty/TypeRegistry) (Ref IR/FnIR)) void)
+      $def! (emit-fn-def! cg reg f)
+        emit-fn-sig! cg reg f
+        emit-str! cg " {\n"
+        set! (. cg indent) (cast 1 usize)
+        $let ((rv (emit-expr! cg reg (ref (. f body)))))
+          $when ($and (not (Ty/is-void? (ref (. f ret-ty)))) ($and (not (Ty/is-never? (ref (. f ret-ty)))) (> (Str/len (ref rv)) (cast 0 usize))))
+            emit-indent! cg
+            emit-str! cg "return "
+            emit-s! cg (ref rv)
+            emit-str! cg ";\n"
+        set! (. cg indent) (cast 0 usize)
+        emit-str! cg "}\n\n"
+
+      $: emit-c-program (fn ((Ref IR/ProgramIR)) Str/String)
+      $def! (emit-c-program prog)
+        $let ((mut cg (new-codegen)))
+          emit-header! (mut cg)
+          emit-all-types! (mut cg) (ref (. prog reg))
+          ;; Extern C declarations
+          $let ((ne (Vec/len (ref (. prog externs)))))
+            $loop eg ((i (cast 0 usize)))
+              $when (< i ne)
+                $unsafe
+                  emit-extern-decl! (mut cg) (ref (. prog reg)) (ptr-as-ref (ptr-add (. (. prog externs) data) i))
+                eg (+ i (cast 1 usize))
+            $when (> ne (cast 0 usize))
+              emit-str! (mut cg) "\n"
+          ;; Static globals
+          $let ((ng (Vec/len (ref (. prog globals)))))
+            $loop gg ((i (cast 0 usize)))
+              $when (< i ng)
+                $unsafe
+                  emit-global-decl! (mut cg) (ref (. prog reg)) (ptr-as-ref (ptr-add (. (. prog globals) data) i))
+                gg (+ i (cast 1 usize))
+            $when (> ng (cast 0 usize))
+              emit-str! (mut cg) "\n"
+          ;; Drop prototypes
+          emit-drop-protos! (mut cg) (ref (. prog reg))
+          ;; Function prototypes
+          $let ((nf (Vec/len (ref (. prog fns)))))
+            $loop fg ((i (cast 0 usize)))
+              $when (< i nf)
+                $unsafe
+                  emit-fn-sig! (mut cg) (ref (. prog reg)) (ptr-as-ref (ptr-add (. (. prog fns) data) i))
+                emit-str! (mut cg) ";\n"
+                fg (+ i (cast 1 usize))
+            $when (> nf (cast 0 usize))
+              emit-str! (mut cg) "\n"
+          ;; Drop definitions
+          emit-drop-defs! (mut cg) (ref (. prog reg))
+          ;; Function definitions
+          $let ((nf (Vec/len (ref (. prog fns)))))
+            $loop fg ((i (cast 0 usize)))
+              $when (< i nf)
+                $unsafe
+                  emit-fn-def! (mut cg) (ref (. prog reg)) (ptr-as-ref (ptr-add (. (. prog fns) data) i))
+                fg (+ i (cast 1 usize))
+          ;; C main() entry point
+          $let ((mut has-main false)
+                (mut main-void true)
+                (nf (Vec/len (ref (. prog fns)))))
+            $loop mg ((i (cast 0 usize)))
+              $when (< i nf)
+                $when ($unsafe (Str/eq-str? (ref (. (ptr-as-ref (ptr-add (. (. prog fns) data) i)) name)) "main"))
+                  set! has-main true
+                  set! main-void ($unsafe (Ty/is-void? (ref (. (ptr-as-ref (ptr-add (. (. prog fns) data) i)) ret-ty))))
+                mg (+ i (cast 1 usize))
+            $when has-main
+              emit-str! (mut cg) "int main(int argc, char **argv) {\n"
+              set! (. cg indent) (cast 1 usize)
+              emit-line! (mut cg) "os_sys_argc = argc;"
+              emit-line! (mut cg) "os_sys_argv = argv;"
+              $let ((ng (Vec/len (ref (. prog globals)))))
+                $loop gg ((i (cast 0 usize)))
+                  $when (< i ng)
+                    $let ((iv ($unsafe (emit-expr! (mut cg) (ref (. prog reg)) (ref (. (ptr-as-ref (ptr-add (. (. prog globals) data) i)) init)))))
+                          (gn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. prog globals) data) i)) cname))))))
+                      emit-indent! (mut cg)
+                      emit-s! (mut cg) (ref gn)
+                      emit-str! (mut cg) " = "
+                      emit-s! (mut cg) (ref iv)
+                      emit-str! (mut cg) ";\n"
+                    gg (+ i (cast 1 usize))
+              $if main-void
+                $begin
+                  emit-line! (mut cg) "os_fn_main();"
+                  emit-line! (mut cg) "return 0;"
+                emit-line! (mut cg) "return (int)os_fn_main();"
+              set! (. cg indent) (cast 0 usize)
+              emit-str! (mut cg) "}\n"
+          ;; Clean move-out of out string
+          $unsafe
+            $let ((pout (cast (mut (. cg out)) (MutPtr Str/String))))
+              $let ((res (ptr-read pout)))
+                ptr-write! pout (Str/new)
+                $begin res

@@ -1,13 +1,16 @@
-;; sys/selfhost/opus_sys_sh.opi - Self-Hosted Opus-Sys Compiler Driver (Phase 1: Front-End Parser & Diagnostics)
+;; sys/selfhost/opus_sys_sh.opi - Self-Hosted Zero-GC Opus-Sys Compiler (Phase 2: End-to-End Compiler)
 ;; Compiled by host `opus-sys` into a standalone zero-GC native Linux binary (`libc.so.6` only!).
 ;;
 ;; Commands:
 ;;   opus-sys-sh parse [--dump] [--stats] <file1.op|.opi> [file2 ...]
+;;   opus-sys-sh check [--stats] <file.op|.opi>
+;;   opus-sys-sh build [--emit-c] [--keep-c] [--cc <gcc|clang>] [--asan] [-l <lib>] [-o <out>] [--stats] <file.op|.opi>
 ;;   opus-sys-sh help
 
 $import "sys/std/alloc.opi" (Alloc Sys)
 $import "sys/std/io.opi" (IoErr)
 $import "sys/selfhost/parser.opi" (SyntaxErr)
+$import "sys/selfhost/check.opi" (CheckErr)
 $def! Opt    ($load "sys/std/option.opi")
 $def! Str    ($load "sys/std/string.opi")
 $def! Vec    ($load "sys/std/vec.opi")
@@ -17,6 +20,8 @@ $def! Env    ($load "sys/std/env.opi")
 $def! Ast    ($load "sys/selfhost/ast.opi")
 $def! Diag   ($load "sys/selfhost/diag.opi")
 $def! Parser ($load "sys/selfhost/parser.opi")
+$def! Check  ($load "sys/selfhost/check.opi")
+$def! Cgen   ($load "sys/selfhost/codegen.opi")
 
 $: g-allocs i64
 $def-mut! g-allocs 0
@@ -72,16 +77,108 @@ $eff (Alloc)
             (SyntaxErr/fail se) ($let ((d (Diag/format-error (ref sm) (. se span) (. se msg) ""))) (Io/eprintln! (Str/as-cstr (ref d))) 2)
       (IoErr/fail _) ($begin (Io/eprint! "error: cannot open file '") (Io/eprint! path) (Io/eprintln! "'") 1)
 
+  $: check-one-file! (fn (str) i32)
+  $def! (check-one-file! path)
+    $handle
+      $let ((raw (Fs/read-to-string path))
+            (mut sm (Diag/new-source-map)))
+        $let ((fid (Diag/add-file! (mut sm) path raw)))
+          $handle
+            $let ((forms ($unsafe (Parser/parse-source fid path (ref (. (ptr-as-ref (ptr-add (. (. sm files) data) fid)) content)))))
+                  (mut ck (Check/new-checker)))
+              $handle
+                $let ((prog (Check/check-program-with! (mut ck) (ref forms))))
+                  $let ((mut msg (Str/from-str "OK: ")))
+                    Str/push-str! (mut msg) path
+                    Str/push-str! (mut msg) " ("
+                    Str/push-usize! (mut msg) (Vec/len (ref (. prog fns)))
+                    Str/push-str! (mut msg) " fns, "
+                    Str/push-usize! (mut msg) (Vec/len (ref (. (. prog reg) struct-order)))
+                    Str/push-str! (mut msg) " structs, "
+                    Str/push-usize! (mut msg) (Vec/len (ref (. (. prog reg) enum-order)))
+                    Str/push-str! (mut msg) " enums)"
+                    Io/println! (Str/as-cstr (ref msg))
+                  $begin 0
+                (CheckErr/check-fail! ce) ($let ((d (Diag/format-error (ref sm) (. ce span) (Str/as-cstr (ref (. ce msg))) (Str/as-cstr (ref (. ce note)))))) (Io/eprintln! (Str/as-cstr (ref d))) 2)
+            (SyntaxErr/fail se) ($let ((d (Diag/format-error (ref sm) (. se span) (. se msg) ""))) (Io/eprintln! (Str/as-cstr (ref d))) 2)
+      (IoErr/fail _) ($begin (Io/eprint! "error: cannot open file '") (Io/eprint! path) (Io/eprintln! "'") 1)
+
+  $: build-one-file! (fn (str str str bool bool bool (Ref {Vec/Vec str})) i32)
+  $def! (build-one-file! path out-path cc emit-c? keep-c? asan? libs)
+    $handle
+      $let ((raw (Fs/read-to-string path))
+            (mut sm (Diag/new-source-map)))
+        $let ((fid (Diag/add-file! (mut sm) path raw)))
+          $handle
+            $let ((forms ($unsafe (Parser/parse-source fid path (ref (. (ptr-as-ref (ptr-add (. (. sm files) data) fid)) content)))))
+                  (mut ck (Check/new-checker)))
+              $handle
+                $let ((prog (Check/check-program-with! (mut ck) (ref forms))))
+                  $let ((c-src (Cgen/emit-c-program (ref prog))))
+                    $if emit-c?
+                      $begin
+                        Io/print! (Str/as-cstr (ref c-src))
+                        $begin 0
+                      $let ((mut c-path (Str/from-str out-path)))
+                        Str/push-str! (mut c-path) ".c"
+                        Fs/write-str! (Str/as-cstr (ref c-path)) (Str/as-cstr (ref c-src))
+                        $let ((mut cmd (Str/from-str cc)))
+                          Str/push-str! (mut cmd) " -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter "
+                          $when asan?
+                            Str/push-str! (mut cmd) "-fsanitize=address,leak -g "
+                          Str/push-str! (mut cmd) (Str/as-cstr (ref c-path))
+                          Str/push-str! (mut cmd) " -o "
+                          Str/push-str! (mut cmd) out-path
+                          $let ((nl (Vec/len libs)))
+                            $loop lg ((i (cast 0 usize)))
+                              $when (< i nl)
+                                Str/push-str! (mut cmd) " -l"
+                                Str/push-str! (mut cmd) (Vec/get libs i)
+                                lg (+ i (cast 1 usize))
+                          $let ((rc (Env/exec! (Str/as-cstr (ref cmd)))))
+                            $unless keep-c?
+                              Fs/remove! (Str/as-cstr (ref c-path))
+                            $if (= rc 0)
+                              $begin
+                                $let ((mut msg (Str/from-str "BUILT: ")))
+                                  Str/push-str! (mut msg) out-path
+                                  Io/println! (Str/as-cstr (ref msg))
+                                $begin 0
+                              $begin
+                                Io/eprintln! "error: C compiler failed"
+                                $begin 3
+                (CheckErr/check-fail! ce) ($let ((d (Diag/format-error (ref sm) (. ce span) (Str/as-cstr (ref (. ce msg))) (Str/as-cstr (ref (. ce note)))))) (Io/eprintln! (Str/as-cstr (ref d))) 2)
+            (SyntaxErr/fail se) ($let ((d (Diag/format-error (ref sm) (. se span) (. se msg) ""))) (Io/eprintln! (Str/as-cstr (ref d))) 2)
+      (IoErr/fail _) ($begin (Io/eprint! "error: I/O failure on '") (Io/eprint! path) (Io/eprintln! "'") 1)
+
+  $: print-alloc-stats! (fn () void)
+  $def! (print-alloc-stats!)
+    $let ((mut s (Str/from-str "[opus-sys-sh Alloc stats] allocs=")))
+      $unsafe
+        Str/push-i64! (mut s) g-allocs
+        Str/push-str! (mut s) " reallocs="
+        Str/push-i64! (mut s) g-reallocs
+      Io/eprintln! (Str/as-cstr (ref s))
+
 $: print-help! (fn () void)
 $def! (print-help!)
-  Io/println! "opus-sys-sh 0.1.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Phase 1: Parser & Diagnostics)"
-  Io/println! "Usage: opus-sys-sh parse [--dump] [--stats] <file.op|.opi> [more files...]"
+  Io/println! "opus-sys-sh 0.2.0 - Self-Hosted Zero-GC Opus-Sys Compiler (Phase 2: End-to-End)"
+  Io/println! "Usage:"
+  Io/println! "  opus-sys-sh parse [--dump] [--stats] <file.op|.opi> [more files...]"
+  Io/println! "  opus-sys-sh check [--stats] <file.op|.opi>"
+  Io/println! "  opus-sys-sh build [--emit-c] [--keep-c] [--cc <cc>] [--asan] [-l <lib>] [-o <out>] [--stats] <file>"
 
 $: main (fn () i32)
 $def! (main)
   $let ((argc (Env/args-count))
         (mut dump? false)
         (mut stats? false)
+        (mut emit-c? false)
+        (mut keep-c? false)
+        (mut asan? false)
+        (mut cc "cc")
+        (mut out-path "a.out")
+        (mut libs ({Vec/new str}))
         (mut files ({Vec/new str})))
     $when (< argc 2)
       print-help!
@@ -90,39 +187,38 @@ $def! (main)
       $when ($or (str-eq? cmd "help") ($or (str-eq? cmd "-h") (str-eq? cmd "--help")))
         print-help!
         Env/exit! 0
-      $unless (str-eq? cmd "parse")
-        Io/eprintln! "error: unknown command (expected 'parse' or 'help')"
+      $loop scan ((i 2))
+        $when (< i argc)
+          $let ((a (Opt/unwrap-or (Env/arg-at i) "")))
+            $cond
+              (str-eq? a "--dump") ($begin (set! dump? true) (scan (+ i 1)))
+              (str-eq? a "--stats") ($begin (set! stats? true) (scan (+ i 1)))
+              (str-eq? a "--emit-c") ($begin (set! emit-c? true) (scan (+ i 1)))
+              (str-eq? a "--keep-c") ($begin (set! keep-c? true) (scan (+ i 1)))
+              (str-eq? a "--asan") ($begin (set! asan? true) (scan (+ i 1)))
+              ($and (str-eq? a "--cc") (< (+ i 1) argc)) ($begin (set! cc (Opt/unwrap-or (Env/arg-at (+ i 1)) "cc")) (scan (+ i 2)))
+              ($and (str-eq? a "-o") (< (+ i 1) argc)) ($begin (set! out-path (Opt/unwrap-or (Env/arg-at (+ i 1)) "a.out")) (scan (+ i 2)))
+              ($and (str-eq? a "-l") (< (+ i 1) argc)) ($begin (Vec/push! (mut libs) (Opt/unwrap-or (Env/arg-at (+ i 1)) "")) (scan (+ i 2)))
+              true ($begin (Vec/push! (mut files) a) (scan (+ i 1)))
+      $when (= (Vec/len (ref files)) (cast 0 usize))
+        Io/eprintln! "error: missing input file"
         Env/exit! 1
-    $loop scan ((i 2))
-      $when (< i argc)
-        $let ((a (Opt/unwrap-or (Env/arg-at i) "")))
-          $cond
-            (str-eq? a "--dump") (set! dump? true)
-            (str-eq? a "--stats") (set! stats? true)
-            true (Vec/push! (mut files) a)
-        scan (+ i 1)
-    $when (= (Vec/len (ref files)) (cast 0 usize))
-      Io/eprintln! "error: missing input file"
-      Env/exit! 1
-    $let ((mut rc (cast 0 i32))
-          (nf (Vec/len (ref files))))
-      $loop run ((i (cast 0 usize)))
-        $when (< i nf)
-          $let ((p (Vec/get (ref files) i)))
-            $let ((r ($if stats?
-                          ($handle (parse-one-file! p dump?)
-                            ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz))
-                            ((Alloc/realloc ptr sz) ($unsafe (set! g-reallocs (+ g-reallocs 1))) (Sys/realloc ptr sz))
-                            ((Alloc/free ptr) (Sys/free ptr)))
-                          (parse-one-file! p dump?))))
-              $when (!= r 0)
-                set! rc r
-          run (+ i (cast 1 usize))
-      $when stats?
-        $let ((mut s (Str/from-str "[opus-sys-sh Alloc stats] allocs=")))
-          $unsafe
-            Str/push-i64! (mut s) g-allocs
-            Str/push-str! (mut s) " reallocs="
-            Str/push-i64! (mut s) g-reallocs
-          Io/eprintln! (Str/as-cstr (ref s))
-      $begin rc
+      $cond
+        (str-eq? cmd "parse") ($let ((mut rc (cast 0 i32)) (nf (Vec/len (ref files))))
+                                ($loop run ((i (cast 0 usize)))
+                                  ($when (< i nf)
+                                    ($let ((p (Vec/get (ref files) i)))
+                                      ($let ((r ($if stats? ($handle (parse-one-file! p dump?) ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz)) ((Alloc/realloc ptr sz) ($unsafe (set! g-reallocs (+ g-reallocs 1))) (Sys/realloc ptr sz)) ((Alloc/free ptr) (Sys/free ptr))) (parse-one-file! p dump?))))
+                                        ($when (!= r 0) (set! rc r))))
+                                    (run (+ i (cast 1 usize)))))
+                                ($when stats? (print-alloc-stats!))
+                                rc)
+        (str-eq? cmd "check") ($let ((p (Vec/get (ref files) (cast 0 usize))))
+                                ($let ((rc ($if stats? ($handle (check-one-file! p) ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz)) ((Alloc/realloc ptr sz) ($unsafe (set! g-reallocs (+ g-reallocs 1))) (Sys/realloc ptr sz)) ((Alloc/free ptr) (Sys/free ptr))) (check-one-file! p))))
+                                  ($when stats? (print-alloc-stats!))
+                                  rc))
+        (str-eq? cmd "build") ($let ((p (Vec/get (ref files) (cast 0 usize))))
+                                ($let ((rc ($if stats? ($handle (build-one-file! p out-path cc emit-c? keep-c? asan? (ref libs)) ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz)) ((Alloc/realloc ptr sz) ($unsafe (set! g-reallocs (+ g-reallocs 1))) (Sys/realloc ptr sz)) ((Alloc/free ptr) (Sys/free ptr))) (build-one-file! p out-path cc emit-c? keep-c? asan? (ref libs)))))
+                                  ($when stats? (print-alloc-stats!))
+                                  rc))
+        true ($begin (Io/eprintln! "error: unknown command (expected parse, check, build, or help)") 1)

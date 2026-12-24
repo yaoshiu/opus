@@ -1,0 +1,2052 @@
+;; sys/selfhost/check.opi - Self-Hosted Type, Ownership, Mutability, Safety & RAII Drop Checker
+;; Transforms parsed SExpr AST into strongly-typed flat ProgramIR with exact Rust/Clang diagnostics!
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+  $def! Str ($load "sys/std/string.opi")
+  $def! Vec ($load "sys/std/vec.opi")
+  $def! Map ($load "sys/std/hashmap.opi")
+  $def! Ast ($load "sys/selfhost/ast.opi")
+  $def! Ty  ($load "sys/selfhost/types.opi")
+  $def! IR  ($load "sys/selfhost/ir.opi")
+
+  $pub
+    $def! CheckError
+      $struct
+        $: span Ast/Span
+        $: msg  Str/String
+        $: note Str/String
+
+    $def! CheckErr
+      $sig
+        $: check-fail! (fn (CheckError) never)
+
+    $def! FnSig
+      $struct
+        $: name      Str/String
+        $: cname     Str/String
+        $: params    {Vec/Vec Ty/Ty}
+        $: ret       Ty/Ty
+        $: is-extern bool
+
+    $def! GlobalSig
+      $struct
+        $: name   Str/String
+        $: cname  Str/String
+        $: ty     Ty/Ty
+        $: is-mut bool
+
+    $def! VariantInfo
+      $struct
+        $: enum-name  Str/String
+        $: enum-cname Str/String
+        $: vname      Str/String
+        $: tag        usize
+        $: fields     {Vec/Vec Ty/Ty}
+
+    $def! VarEntry
+      $struct
+        $: name        Str/String
+        $: cname       Str/String
+        $: ty          Ty/Ty
+        $: is-mut      bool
+        $: moved       bool
+        $: owned       bool
+        $: scope-depth usize
+
+    $def! Checker
+      $struct
+        $: reg            Ty/TypeRegistry
+        $: fns            {Map/HashMap Str/String FnSig}
+        $: globals        {Map/HashMap Str/String GlobalSig}
+        $: variants       {Map/HashMap Str/String VariantInfo}
+        $: vars           {Vec/Vec VarEntry}
+        $: scope-depth    usize
+        $: in-unsafe      bool
+        $: loop-active    bool
+        $: loop-name      Str/String
+        $: loop-var-base  usize
+        $: loop-param-tys {Vec/Vec Ty/Ty}
+        $: cur-fn         Str/String
+        $: externs        {Vec/Vec IR/ExternFnIR}
+        $: global-irs     {Vec/Vec IR/GlobalIR}
+        $: fn-irs         {Vec/Vec IR/FnIR}
+        $: next-tmp       usize
+
+    $eff (Alloc)
+      $: new-checker (fn () Checker)
+      $def! (new-checker)
+        $let ((reg (Ty/new-registry))
+              (fns ({Map/new Str/String FnSig}))
+              (globs ({Map/new Str/String GlobalSig}))
+              (vmap ({Map/new Str/String VariantInfo}))
+              (vs ({Vec/new VarEntry}))
+              (lnm (Str/new))
+              (lpt ({Vec/new Ty/Ty}))
+              (cfn (Str/new))
+              (exts ({Vec/new IR/ExternFnIR}))
+              (girs ({Vec/new IR/GlobalIR}))
+              (firs ({Vec/new IR/FnIR})))
+          Checker reg fns globs vmap vs (cast 0 usize) false false lnm (cast 0 usize) lpt cfn exts girs firs (cast 1 usize)
+
+      $: fresh-local-cname! (fn ((Mut Checker) (Ref Str/String)) Str/String)
+      $def! (fresh-local-cname! ck nm)
+        $let ((id (. ck next-tmp))
+              (mut out (Str/from-str "os_l_")))
+          set! (. ck next-tmp) (+ id (cast 1 usize))
+          Ty/push-mangled! (mut out) nm
+          Str/push-byte! (mut out) (cast 95 u8)
+          Str/push-usize! (mut out) id
+          $begin out
+
+      $: make-param-cname (fn ((Ref Str/String)) Str/String)
+      $def! (make-param-cname nm)
+        $let ((mut out (Str/from-str "os_p_")))
+          Ty/push-mangled! (mut out) nm
+          $begin out
+
+      $: make-fn-cname (fn ((Ref Str/String)) Str/String)
+      $def! (make-fn-cname nm)
+        $let ((mut out (Str/from-str "os_fn_")))
+          Ty/push-mangled! (mut out) nm
+          $begin out
+
+      $: make-global-cname (fn ((Ref Str/String)) Str/String)
+      $def! (make-global-cname nm)
+        $let ((mut out (Str/from-str "os_g_")))
+          Ty/push-mangled! (mut out) nm
+          $begin out
+
+      $: make-type-cname (fn ((Ref Str/String)) Str/String)
+      $def! (make-type-cname nm)
+        $let ((mut out (Str/from-str "os_")))
+          Ty/push-mangled! (mut out) nm
+          $begin out
+
+      $: clone-ty-vec (fn ((Ref {Vec/Vec Ty/Ty})) {Vec/Vec Ty/Ty})
+      $def! (clone-ty-vec src)
+        $let ((n (Vec/len src))
+              (mut dst ({Vec/with-cap Ty/Ty} (Vec/len src))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe
+                Vec/push! (mut dst) (Ty/ty-clone (ptr-as-ref (ptr-add (. src data) i)))
+              go (+ i (cast 1 usize))
+          $begin dst
+
+      $: set-str-field! (fn ((Mut Str/String) Str/String) void)
+      $def! (set-str-field! dst val)
+        $unsafe
+          $let ((p (cast dst (MutPtr Str/String))))
+            drop-in-place! p
+            ptr-write! p val
+
+      $: set-ty-vec-field! (fn ((Mut {Vec/Vec Ty/Ty}) {Vec/Vec Ty/Ty}) void)
+      $def! (set-ty-vec-field! dst val)
+        $unsafe
+          $let ((p (cast dst (MutPtr {Vec/Vec Ty/Ty}))))
+            drop-in-place! p
+            ptr-write! p val
+
+      $: str-eq? (fn ((Ref Str/String) (Ref Str/String)) bool)
+      $def! (str-eq? a b)
+        Str/eq-str? a (Str/as-cstr b)
+
+      $: find-var (fn ((Ref Checker) (Ref Str/String)) usize)
+      $def! (find-var ck nm)
+        $let ((n (Vec/len (ref (. ck vars)))))
+          $if (= n (cast 0 usize))
+            $begin n
+            $loop go ((i n))
+              $if (= i (cast 0 usize))
+                $begin n
+                $let ((idx (- i (cast 1 usize))))
+                  $if ($unsafe (str-eq? (ref (. (ptr-as-ref (ptr-add (. (. ck vars) data) idx)) name)) nm))
+                    $begin idx
+                    go idx
+
+      $: snapshot-moved (fn ((Ref Checker)) {Vec/Vec bool})
+      $def! (snapshot-moved ck)
+        $let ((n (Vec/len (ref (. ck vars))))
+              (mut out ({Vec/with-cap bool} (Vec/len (ref (. ck vars))))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe
+                Vec/push! (mut out) (. (ptr-as-ref (ptr-add (. (. ck vars) data) i)) moved)
+              go (+ i (cast 1 usize))
+          $begin out
+
+      $: restore-moved! (fn ((Mut Checker) (Ref {Vec/Vec bool})) void)
+      $def! (restore-moved! ck snap)
+        $let ((n (Vec/len snap)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe
+                set! (. (ptr-as-mut (ptr-add (. (. ck vars) data) i)) moved) (Vec/get snap i)
+              go (+ i (cast 1 usize))
+
+      $: union-moved! (fn ((Mut Checker) (Ref {Vec/Vec bool})) void)
+      $def! (union-moved! ck snap)
+        $let ((n (Vec/len snap)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $when (Vec/get snap i)
+                $unsafe
+                  set! (. (ptr-as-mut (ptr-add (. (. ck vars) data) i)) moved) true
+              go (+ i (cast 1 usize))
+
+      $: pop-vars-collect-drops! (fn ((Mut Checker) usize) {Vec/Vec IR/DropItem})
+      $def! (pop-vars-collect-drops! ck base)
+        $let ((mut drops ({Vec/new IR/DropItem})))
+          $loop go ()
+            $when (> (Vec/len (ref (. ck vars))) base)
+              $let ((v (Vec/pop! (mut (. ck vars)))))
+                $when ($and (. v owned) (not (. v moved)))
+                  Ty/register-drop! (mut (. ck reg)) (ref (. v ty))
+                  Vec/push! (mut drops) (IR/DropItem (Str/clone (ref (. v cname))) (Ty/ty-clone (ref (. v ty))))
+              go
+          $begin drops
+
+      $: collect-loop-drops! (fn ((Mut Checker)) {Vec/Vec IR/DropItem})
+      $def! (collect-loop-drops! ck)
+        $let ((base (. ck loop-var-base))
+              (n (Vec/len (ref (. ck vars))))
+              (mut drops ({Vec/new IR/DropItem})))
+          $loop go ((i n))
+            $when (> i base)
+              $let ((idx (- i (cast 1 usize))))
+                $let ((need ($unsafe ($let ((ow (. (ptr-as-ref (ptr-add (. (. ck vars) data) idx)) owned)) (mv (. (ptr-as-ref (ptr-add (. (. ck vars) data) idx)) moved))) ($and ow (not mv))))))
+                  $when need
+                    $let ((cn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck vars) data) idx)) cname)))))
+                          (ty ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. ck vars) data) idx)) ty))))))
+                      Ty/register-drop! (mut (. ck reg)) (ref ty)
+                      Vec/push! (mut drops) (IR/DropItem cn ty)
+              go (- i (cast 1 usize))
+          $begin drops
+
+      $: scan-digits (fn ((Ref Str/String) usize usize) usize)
+      $def! (scan-digits s start n)
+        $loop dg ((i start))
+          $if (< i n)
+            $let ((c (cast (Str/byte-at s i) i32)))
+              $if ($and (>= c 48) (<= c 57))
+                dg (+ i (cast 1 usize))
+                $begin i
+            $begin i
+
+      $: try-parse-suffixed-int (fn ((Ref Str/String) (Mut i64)) i32)
+      $def! (try-parse-suffixed-int s out-val)
+        $let ((n (Str/len s)))
+          $if (< n (cast 3 usize))
+            $begin -1
+            $let* ((b0 (cast (Str/byte-at s (cast 0 usize)) i32))
+                   (neg (= b0 45))
+                   (start ($if ($or (= b0 45) (= b0 43)) (cast 1 usize) (cast 0 usize))))
+              $if (>= start n)
+                $begin -1
+                $let ((dig-end (scan-digits s start n)))
+                  $if ($or (= dig-end start) (= dig-end n))
+                    $begin -1
+                    $let ((mut sfx (Str/new)))
+                      $loop sg ((i dig-end))
+                        $when (< i n)
+                          Str/push-byte! (mut sfx) (Str/byte-at s i)
+                          sg (+ i (cast 1 usize))
+                      $let ((code (Ty/lookup-prim-code (ref sfx))))
+                        $if ($and (>= code 2) (<= code 11))
+                          $let ((mut acc (cast 0 i64)))
+                            $loop pg ((i start))
+                              $when (< i dig-end)
+                                set! acc (+ (* acc (cast 10 i64)) (cast (- (cast (Str/byte-at s i) i32) 48) i64))
+                                pg (+ i (cast 1 usize))
+                            set! (deref out-val) ($if neg (- (cast 0 i64) acc) acc)
+                            $begin code
+                          $begin -1
+
+      $: try-parse-suffixed-flt (fn ((Ref Str/String) (Mut f64)) i32)
+      $def! (try-parse-suffixed-flt s out-val)
+        $let ((n (Str/len s)))
+          $if (< n (cast 5 usize))
+            $begin -1
+            $let* ((b0 (cast (Str/byte-at s (cast 0 usize)) i32))
+                   (neg (= b0 45))
+                   (start ($if ($or (= b0 45) (= b0 43)) (cast 1 usize) (cast 0 usize)))
+                   (mut saw-dot false)
+                   (mut saw-dig false)
+                   (mut num-end start))
+              $loop ng ((i start))
+                $when (< i n)
+                  $let ((c (cast (Str/byte-at s i) i32)))
+                    $cond
+                      ($and (>= c 48) (<= c 57)) ($begin (set! saw-dig true) (set! num-end (+ i (cast 1 usize))) (ng (+ i (cast 1 usize))))
+                      ($and (= c 46) (not saw-dot)) ($begin (set! saw-dot true) (set! num-end (+ i (cast 1 usize))) (ng (+ i (cast 1 usize))))
+                      true ($begin)
+              $if ($or (not saw-dig) ($or (not saw-dot) (= num-end n)))
+                $begin -1
+                $let ((mut sfx (Str/new)))
+                  $loop sg ((i num-end))
+                    $when (< i n)
+                      Str/push-byte! (mut sfx) (Str/byte-at s i)
+                      sg (+ i (cast 1 usize))
+                  $let ((code (Ty/lookup-prim-code (ref sfx))))
+                    $if ($or (= code 12) (= code 13))
+                      $let ((mut val 0.0)
+                            (mut in-frac false)
+                            (mut scale 0.1))
+                        $loop pg ((i start))
+                          $when (< i num-end)
+                            $let ((c (cast (Str/byte-at s i) i32)))
+                              $if (= c 46)
+                                set! in-frac true
+                                $if in-frac
+                                  $begin
+                                    set! val (+ val (* (cast (- c 48) f64) scale))
+                                    set! scale (* scale 0.1)
+                                  set! val (+ (* val 10.0) (cast (- c 48) f64))
+                            pg (+ i (cast 1 usize))
+                        set! (deref out-val) ($if neg (- 0.0 val) val)
+                        $begin code
+                      $begin -1
+
+      $: is-else-test? (fn ((Ref Ast/SExpr)) bool)
+      $def! (is-else-test? e)
+        $match e
+          (ESym s _) (Str/eq-str? s "else")
+          (EBool b _) b
+          (EInt _ _) false
+          (EFlt _ _) false
+          (EStr _ _) false
+          (EList _ _) false
+
+      $: is-ast-sym? (fn ((Ref Ast/SExpr)) bool)
+      $def! (is-ast-sym? e)
+        $match e
+          (ESym _ _) true
+          (EInt _ _) false
+          (EFlt _ _) false
+          (EBool _ _) false
+          (EStr _ _) false
+          (EList _ _) false
+
+    $eff (Alloc CheckErr)
+      $: fail-msg! (fn ((Ref Checker) Ast/Span Str/String) never)
+      $def! (fail-msg! ck sp msg)
+        $let ((mut note (Str/new)))
+          $when (> (Str/len (ref (. ck cur-fn))) (cast 0 usize))
+            Str/push-str! (mut note) "in function '"
+            Str/push-str! (mut note) (Str/as-cstr (ref (. ck cur-fn)))
+            Str/push-byte! (mut note) (cast 39 u8)
+          CheckErr/check-fail! (CheckError sp msg note)
+
+      $: fail-str! (fn ((Ref Checker) Ast/Span str) never)
+      $def! (fail-str! ck sp msg)
+        fail-msg! ck sp (Str/from-str msg)
+
+      $: fail-str2! (fn ((Ref Checker) Ast/Span str str str) never)
+      $def! (fail-str2! ck sp a b c)
+        $let ((mut m (Str/from-str a)))
+          Str/push-str! (mut m) b
+          Str/push-str! (mut m) c
+          fail-msg! ck sp m
+
+      $: expect-sym (fn ((Ref Checker) (Ref Ast/SExpr) str) Str/String)
+      $def! (expect-sym ck e what)
+        $match e
+          (ESym s _) (Str/clone s)
+          (EInt _ sp) (fail-str2! ck sp "SyntaxError: expected symbol for " what "")
+          (EFlt _ sp) (fail-str2! ck sp "SyntaxError: expected symbol for " what "")
+          (EBool _ sp) (fail-str2! ck sp "SyntaxError: expected symbol for " what "")
+          (EStr _ sp) (fail-str2! ck sp "SyntaxError: expected symbol for " what "")
+          (EList _ sp) (fail-str2! ck sp "SyntaxError: expected symbol for " what "")
+
+      $: parse-sym-type! (fn ((Ref Checker) (Ref Str/String) Ast/Span) Ty/Ty)
+      $def! (parse-sym-type! ck s sp)
+        $let ((pcode (Ty/lookup-prim-code s)))
+          $cond
+            (>= pcode 0) (Ty/t-prim pcode)
+            (Map/contains? (ref (. (. ck reg) structs)) s) (Ty/t-struct (Str/clone s))
+            (Map/contains? (ref (. (. ck reg) enums)) s) (Ty/t-enum (Str/clone s))
+            true (fail-str2! ck sp "TypeError: unknown type '" (Str/as-cstr s) "'")
+
+      $: parse-type! (fn ((Mut Checker) (Ref Ast/SExpr)) Ty/Ty)
+      $def! (parse-type! ck e)
+        $match e
+          (ESym s sp) (parse-sym-type! (ref ck) s sp)
+          (EList xs sp) (parse-compound-type! ck xs sp)
+          (EInt _ sp) (fail-str! (ref ck) sp "TypeError: invalid type expression (integer)")
+          (EFlt _ sp) (fail-str! (ref ck) sp "TypeError: invalid type expression (float)")
+          (EBool _ sp) (fail-str! (ref ck) sp "TypeError: invalid type expression (bool)")
+          (EStr _ sp) (fail-str! (ref ck) sp "TypeError: invalid type expression (string)")
+
+      $: parse-slice-type! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool) Ty/Ty)
+      $def! (parse-slice-type! ck xs sp is-mut)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "TypeError: Slice/MutSlice expects 1 type argument"
+        $let ((inner ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((st ($if is-mut (Ty/t-mut-slice inner) (Ty/t-slice inner))))
+            Ty/register-slice! (mut (. ck reg)) (ref st)
+            $begin st
+
+      $: parse-compound-type! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) Ty/Ty)
+      $def! (parse-compound-type! ck xs sp)
+        $let ((n (Vec/len xs)))
+          $when (= n (cast 0 usize))
+            fail-str! (ref ck) sp "TypeError: empty type expression ()"
+          $let ((head ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "type constructor"))))
+            $cond
+              (Str/eq-str? (ref head) "Ref") ($begin ($when (!= n (cast 2 usize)) (fail-str! (ref ck) sp "TypeError: (Ref T) expects 1 type argument")) (Ty/t-ref ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+              (Str/eq-str? (ref head) "Mut") ($begin ($when (!= n (cast 2 usize)) (fail-str! (ref ck) sp "TypeError: (Mut T) expects 1 type argument")) (Ty/t-mut ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+              (Str/eq-str? (ref head) "Ptr") ($begin ($when (!= n (cast 2 usize)) (fail-str! (ref ck) sp "TypeError: (Ptr T) expects 1 type argument")) (Ty/t-ptr ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+              (Str/eq-str? (ref head) "MutPtr") ($begin ($when (!= n (cast 2 usize)) (fail-str! (ref ck) sp "TypeError: (MutPtr T) expects 1 type argument")) (Ty/t-mut-ptr ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+              (Str/eq-str? (ref head) "Box") ($begin ($when (!= n (cast 2 usize)) (fail-str! (ref ck) sp "TypeError: (Box T) expects 1 type argument")) (Ty/t-box ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+              (Str/eq-str? (ref head) "Slice") (parse-slice-type! ck xs sp false)
+              (Str/eq-str? (ref head) "MutSlice") (parse-slice-type! ck xs sp true)
+              (Str/eq-str? (ref head) "fn") (parse-fn-type! ck xs sp)
+              true (fail-str2! (ref ck) sp "TypeError: unknown type constructor '" (Str/as-cstr (ref head)) "'")
+
+      $: parse-fn-type! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) Ty/Ty)
+      $def! (parse-fn-type! ck xs sp)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "TypeError: (fn (P...) R) expects parameter list and return type"
+        $let ((mut ps ({Vec/new Ty/Ty})))
+          $unsafe
+            parse-fn-param-list! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (mut ps)
+          $let ((ret ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize)))))))
+            Ty/t-fn ps ret
+
+      $: parse-fn-param-vec! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) (Mut {Vec/Vec Ty/Ty})) void)
+      $def! (parse-fn-param-vec! ck pxs out)
+        $let ((np (Vec/len pxs)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i np)
+              $unsafe
+                Vec/push! out (parse-type! ck (ptr-as-ref (ptr-add (. pxs data) i)))
+              go (+ i (cast 1 usize))
+
+      $: parse-fn-param-list! (fn ((Mut Checker) (Ref Ast/SExpr) (Mut {Vec/Vec Ty/Ty})) void)
+      $def! (parse-fn-param-list! ck pe out)
+        $match pe
+          (EList pxs _) (parse-fn-param-vec! ck pxs out)
+          (EInt _ sp) (fail-str! (ref ck) sp "TypeError: expected parameter type list in (fn (...))")
+          (EFlt _ sp) (fail-str! (ref ck) sp "TypeError: expected parameter type list in (fn (...))")
+          (EBool _ sp) (fail-str! (ref ck) sp "TypeError: expected parameter type list in (fn (...))")
+          (EStr _ sp) (fail-str! (ref ck) sp "TypeError: expected parameter type list in (fn (...))")
+          (ESym _ sp) (fail-str! (ref ck) sp "TypeError: expected parameter type list in (fn (...))")
+
+      ;; =======================================================================
+      ;; Pass 1: Pre-register Struct & Enum names (for recursive types!)
+      ;; =======================================================================
+      $: pass1-forms! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (pass1-forms! ck forms)
+        $let ((n (Vec/len forms)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe
+                pass1-one! ck (ptr-as-ref (ptr-add (. forms data) i))
+              go (+ i (cast 1 usize))
+
+      $: pass1-list! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (pass1-list! ck xs)
+        $let ((n (Vec/len xs)))
+          $when (> n (cast 0 usize))
+            $cond
+              ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "$begin")) (pass1-begin! ck xs)
+              ($and ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "$def!")) (= n (cast 3 usize))) ($unsafe (pass1-def! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ptr-as-ref (ptr-add (. xs data) (cast 2 usize)))))
+              true ($begin)
+
+      $: pass1-begin! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (pass1-begin! ck xs)
+        $let ((n (Vec/len xs)))
+          $loop bg ((i (cast 1 usize)))
+            $when (< i n)
+              $unsafe
+                pass1-one! ck (ptr-as-ref (ptr-add (. xs data) i))
+              bg (+ i (cast 1 usize))
+
+      $: pass1-one! (fn ((Mut Checker) (Ref Ast/SExpr)) void)
+      $def! (pass1-one! ck form)
+        $match form
+          (EList xs _) (pass1-list! ck xs)
+          (EInt _ _) ($begin)
+          (EFlt _ _) ($begin)
+          (EBool _ _) ($begin)
+          (EStr _ _) ($begin)
+          (ESym _ _) ($begin)
+
+      $: pass1-def-rhs! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (pass1-def-rhs! ck nm rxs)
+        $when (> (Vec/len rxs) (cast 0 usize))
+          $cond
+            ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. rxs data) (cast 0 usize))) "$struct")) (reg-empty-struct! ck nm)
+            ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. rxs data) (cast 0 usize))) "$enum")) (reg-empty-enum! ck nm)
+            true ($begin)
+
+      $: reg-empty-struct! (fn ((Mut Checker) (Ref Str/String)) void)
+      $def! (reg-empty-struct! ck nm)
+        $unless (Map/contains? (ref (. (. ck reg) structs)) nm)
+          Map/insert! (mut (. (. ck reg) structs)) (Str/clone nm) (Ty/StructDef (Str/clone nm) (make-type-cname nm) ({Vec/new Ty/FieldDef}))
+          Vec/push! (mut (. (. ck reg) struct-order)) (Str/clone nm)
+
+      $: reg-empty-enum! (fn ((Mut Checker) (Ref Str/String)) void)
+      $def! (reg-empty-enum! ck nm)
+        $unless (Map/contains? (ref (. (. ck reg) enums)) nm)
+          Map/insert! (mut (. (. ck reg) enums)) (Str/clone nm) (Ty/EnumDef (Str/clone nm) (make-type-cname nm) ({Vec/new Ty/VariantDef}))
+          Vec/push! (mut (. (. ck reg) enum-order)) (Str/clone nm)
+
+      $: pass1-def-nm! (fn ((Mut Checker) (Ref Str/String) (Ref Ast/SExpr)) void)
+      $def! (pass1-def-nm! ck nm rhs)
+        $match rhs
+          (EList rxs _) (pass1-def-rhs! ck nm rxs)
+          (EInt _ _) ($begin)
+          (EFlt _ _) ($begin)
+          (EBool _ _) ($begin)
+          (EStr _ _) ($begin)
+          (ESym _ _) ($begin)
+
+      $: pass1-def! (fn ((Mut Checker) (Ref Ast/SExpr) (Ref Ast/SExpr)) void)
+      $def! (pass1-def! ck lhs rhs)
+        $match lhs
+          (ESym nm _) (pass1-def-nm! ck nm rhs)
+          (EList _ _) ($begin)
+          (EInt _ _) ($begin)
+          (EFlt _ _) ($begin)
+          (EBool _ _) ($begin)
+          (EStr _ _) ($begin)
+
+      ;; =======================================================================
+      ;; Pass 2: Struct fields, Enum variants, Extern C, Fn & Global signatures
+      ;; =======================================================================
+      $: pass2-forms! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (pass2-forms! ck forms)
+        $let ((n (Vec/len forms)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe
+                pass2-one! ck (ptr-as-ref (ptr-add (. forms data) i))
+              go (+ i (cast 1 usize))
+
+      $: pass2-begin! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (pass2-begin! ck xs)
+        $let ((n (Vec/len xs)))
+          $loop bg ((i (cast 1 usize)))
+            $when (< i n)
+              $unsafe
+                pass2-one! ck (ptr-as-ref (ptr-add (. xs data) i))
+              bg (+ i (cast 1 usize))
+
+      $: pass2-list! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) void)
+      $def! (pass2-list! ck xs sp)
+        $let ((n (Vec/len xs)))
+          $when (> n (cast 0 usize))
+            $cond
+              ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "$begin")) (pass2-begin! ck xs)
+              ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "$:")) (pass2-sig! ck xs sp)
+              ($and ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "$def!")) (= n (cast 3 usize))) ($unsafe (pass2-def! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ptr-as-ref (ptr-add (. xs data) (cast 2 usize)))))
+              ($and ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "$def-mut!")) (= n (cast 3 usize))) ($unsafe (pass2-def-mut! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))
+              true ($begin)
+
+      $: pass2-one! (fn ((Mut Checker) (Ref Ast/SExpr)) void)
+      $def! (pass2-one! ck form)
+        $match form
+          (EList xs sp) (pass2-list! ck xs sp)
+          (EInt _ _) ($begin)
+          (EFlt _ _) ($begin)
+          (EBool _ _) ($begin)
+          (EStr _ _) ($begin)
+          (ESym _ _) ($begin)
+
+      $: reg-global-sig! (fn ((Mut Checker) (Ref Str/String) Ty/Ty) void)
+      $def! (reg-global-sig! ck nm ty)
+        $let ((cn (make-global-cname nm)))
+          Map/insert! (mut (. ck globals)) (Str/clone nm) (GlobalSig (Str/clone nm) cn ty false)
+          $begin
+
+      $: reg-fn-sig! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ty/Ty}) (Ref Ty/Ty)) void)
+      $def! (reg-fn-sig! ck nm ps ret)
+        $let ((cn (make-fn-cname nm)))
+          Map/insert! (mut (. ck fns)) (Str/clone nm) (FnSig (Str/clone nm) cn (clone-ty-vec ps) (Ty/ty-clone ret) false)
+          $begin
+
+      $: pass2-sig! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) void)
+      $def! (pass2-sig! ck xs sp)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: $: expects name and type"
+        $let ((nm ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) "declaration name")))
+              (ty ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize)))))))
+          $match (ref ty)
+            (TFn ps ret) (reg-fn-sig! ck (ref nm) ps (box-ref ret))
+            (TRef _) (fail-str! (ref ck) sp "TypeError: global variable cannot have borrowed Ref type")
+            (TMut _) (fail-str! (ref ck) sp "TypeError: global variable cannot have borrowed Mut type")
+            (TSlice _) (fail-str! (ref ck) sp "TypeError: global variable cannot have borrowed Slice type")
+            (TMutSlice _) (fail-str! (ref ck) sp "TypeError: global variable cannot have borrowed MutSlice type")
+            (TPrim _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
+            TComptimeInt (reg-global-sig! ck (ref nm) (Ty/t-i64))
+            TComptimeFlt (reg-global-sig! ck (ref nm) (Ty/t-f64))
+            (TPtr _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
+            (TMutPtr _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
+            (TBox _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
+            (TArray _ _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
+            (TStruct _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
+            (TEnum _) (reg-global-sig! ck (ref nm) (Ty/ty-clone (ref ty)))
+
+      $: mark-global-mut! (fn ((Mut Checker) (Ref Str/String)) void)
+      $def! (mark-global-mut! ck nm)
+        $let ((slot (Map/find-slot (ref (. ck globals)) nm)))
+          $when (< slot (. (. ck globals) cap))
+            $unsafe
+              set! (. (ptr-as-mut (ptr-add (. (. ck globals) vals) slot)) is-mut) true
+
+      $: pass2-def-mut! (fn ((Mut Checker) (Ref Ast/SExpr)) void)
+      $def! (pass2-def-mut! ck lhs)
+        $match lhs
+          (ESym nm _) (mark-global-mut! ck nm)
+          (EList _ _) ($begin)
+          (EInt _ _) ($begin)
+          (EFlt _ _) ($begin)
+          (EBool _ _) ($begin)
+          (EStr _ _) ($begin)
+
+      $: pass2-def-rhs! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) void)
+      $def! (pass2-def-rhs! ck nm rxs rsp)
+        $when (> (Vec/len rxs) (cast 0 usize))
+          $cond
+            ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. rxs data) (cast 0 usize))) "$struct")) (parse-struct-fields! ck nm rxs)
+            ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. rxs data) (cast 0 usize))) "$enum")) (parse-enum-variants! ck nm rxs)
+            ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. rxs data) (cast 0 usize))) "$extern")) (parse-extern-block! ck nm rxs rsp)
+            true ($begin)
+
+      $: pass2-def-nm! (fn ((Mut Checker) (Ref Str/String) (Ref Ast/SExpr)) void)
+      $def! (pass2-def-nm! ck nm rhs)
+        $match rhs
+          (EList rxs rsp) (pass2-def-rhs! ck nm rxs rsp)
+          (EInt _ _) ($begin)
+          (EFlt _ _) ($begin)
+          (EBool _ _) ($begin)
+          (EStr _ _) ($begin)
+          (ESym _ _) ($begin)
+
+      $: pass2-def! (fn ((Mut Checker) (Ref Ast/SExpr) (Ref Ast/SExpr)) void)
+      $def! (pass2-def! ck lhs rhs)
+        $match lhs
+          (ESym nm _) (pass2-def-nm! ck nm rhs)
+          (EList _ _) ($begin)
+          (EInt _ _) ($begin)
+          (EFlt _ _) ($begin)
+          (EBool _ _) ($begin)
+          (EStr _ _) ($begin)
+
+      $: parse-struct-fields! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (parse-struct-fields! ck nm rxs)
+        $let ((nf (Vec/len rxs))
+              (mut fields ({Vec/new Ty/FieldDef})))
+          $loop go ((i (cast 1 usize)))
+            $when (< i nf)
+              $unsafe
+                parse-one-field! ck (ptr-as-ref (ptr-add (. rxs data) i)) (mut fields)
+              go (+ i (cast 1 usize))
+          $let ((slot (Map/find-slot (ref (. (. ck reg) structs)) nm)))
+            $when (< slot (. (. (. ck reg) structs) cap))
+              $unsafe
+                set! (. (ptr-as-mut (ptr-add (. (. (. ck reg) structs) vals) slot)) fields) fields
+
+      $: parse-one-field-list! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span (Mut {Vec/Vec Ty/FieldDef})) void)
+      $def! (parse-one-field-list! ck fxs sp out)
+        $when ($or (!= (Vec/len fxs) (cast 3 usize)) (not ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. fxs data) (cast 0 usize))) "$:"))))
+          fail-str! (ref ck) sp "SyntaxError: struct field must be ($: name Type)"
+        $let ((fnm ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. fxs data) (cast 1 usize))) "struct field name")))
+              (fty ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. fxs data) (cast 2 usize)))))))
+          $unless (Ty/is-independent? (ref fty))
+            fail-str! (ref ck) sp "TypeError: struct field must have an Independent (non-borrowed) type"
+          Vec/push! out (Ty/FieldDef fnm fty)
+
+      $: parse-one-field! (fn ((Mut Checker) (Ref Ast/SExpr) (Mut {Vec/Vec Ty/FieldDef})) void)
+      $def! (parse-one-field! ck fe out)
+        $match fe
+          (EList fxs sp) (parse-one-field-list! ck fxs sp out)
+          (EInt _ sp) (fail-str! (ref ck) sp "SyntaxError: struct field must be ($: name Type)")
+          (EFlt _ sp) (fail-str! (ref ck) sp "SyntaxError: struct field must be ($: name Type)")
+          (EBool _ sp) (fail-str! (ref ck) sp "SyntaxError: struct field must be ($: name Type)")
+          (EStr _ sp) (fail-str! (ref ck) sp "SyntaxError: struct field must be ($: name Type)")
+          (ESym _ sp) (fail-str! (ref ck) sp "SyntaxError: struct field must be ($: name Type)")
+
+      $: parse-enum-variants! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (parse-enum-variants! ck ename rxs)
+        $let ((nv (Vec/len rxs))
+              (ecname (make-type-cname ename))
+              (mut vars ({Vec/new Ty/VariantDef})))
+          $loop go ((i (cast 1 usize)))
+            $when (< i nv)
+              $let ((tag (- i (cast 1 usize))))
+                $unsafe
+                  parse-one-variant! ck ename (ref ecname) tag (ptr-as-ref (ptr-add (. rxs data) i)) (mut vars)
+              go (+ i (cast 1 usize))
+          $let ((slot (Map/find-slot (ref (. (. ck reg) enums)) ename)))
+            $when (< slot (. (. (. ck reg) enums) cap))
+              $unsafe
+                set! (. (ptr-as-mut (ptr-add (. (. (. ck reg) enums) vals) slot)) variants) vars
+
+      $: add-unit-variant! (fn ((Mut Checker) (Ref Str/String) (Ref Str/String) usize (Ref Str/String) (Mut {Vec/Vec Ty/VariantDef})) void)
+      $def! (add-unit-variant! ck ename ecname tag vnm out)
+        Map/insert! (mut (. ck variants)) (Str/clone vnm) (VariantInfo (Str/clone ename) (Str/clone ecname) (Str/clone vnm) tag ({Vec/new Ty/Ty}))
+        Vec/push! out (Ty/VariantDef (Str/clone vnm) tag ({Vec/new Ty/Ty}))
+
+      $: add-tuple-variant! (fn ((Mut Checker) (Ref Str/String) (Ref Str/String) usize (Ref {Vec/Vec Ast/SExpr}) Ast/Span (Mut {Vec/Vec Ty/VariantDef})) void)
+      $def! (add-tuple-variant! ck ename ecname tag vxs sp out)
+        $when (= (Vec/len vxs) (cast 0 usize))
+          fail-str! (ref ck) sp "SyntaxError: empty enum variant"
+        $let ((vnm ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. vxs data) (cast 0 usize))) "enum variant name")))
+              (n (Vec/len vxs))
+              (mut fs ({Vec/new Ty/Ty}))
+              (mut fs2 ({Vec/new Ty/Ty})))
+          $loop fg ((fi (cast 1 usize)))
+            $when (< fi n)
+              $let ((ft ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. vxs data) fi))))))
+                $unless (Ty/is-independent? (ref ft))
+                  fail-str! (ref ck) sp "TypeError: enum variant payload must be Independent"
+                Vec/push! (mut fs2) (Ty/ty-clone (ref ft))
+                Vec/push! (mut fs) ft
+              fg (+ fi (cast 1 usize))
+          Map/insert! (mut (. ck variants)) (Str/clone (ref vnm)) (VariantInfo (Str/clone ename) (Str/clone ecname) (Str/clone (ref vnm)) tag fs2)
+          Vec/push! out (Ty/VariantDef vnm tag fs)
+
+      $: parse-one-variant! (fn ((Mut Checker) (Ref Str/String) (Ref Str/String) usize (Ref Ast/SExpr) (Mut {Vec/Vec Ty/VariantDef})) void)
+      $def! (parse-one-variant! ck ename ecname tag ve out)
+        $match ve
+          (ESym vnm _) (add-unit-variant! ck ename ecname tag vnm out)
+          (EList vxs sp) (add-tuple-variant! ck ename ecname tag vxs sp out)
+          (EInt _ sp) (fail-str! (ref ck) sp "SyntaxError: invalid enum variant")
+          (EFlt _ sp) (fail-str! (ref ck) sp "SyntaxError: invalid enum variant")
+          (EBool _ sp) (fail-str! (ref ck) sp "SyntaxError: invalid enum variant")
+          (EStr _ sp) (fail-str! (ref ck) sp "SyntaxError: invalid enum variant")
+
+      $: parse-extern-block! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) void)
+      $def! (parse-extern-block! ck mod-nm rxs sp)
+        $when (< (Vec/len rxs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: $extern expects ABI string (e.g. \"C\")"
+        $let ((n (Vec/len rxs)))
+          $loop go ((i (cast 2 usize)))
+            $when (< i n)
+              $unsafe
+                parse-extern-sig! ck mod-nm (ptr-as-ref (ptr-add (. rxs data) i))
+              go (+ i (cast 1 usize))
+
+      $: reg-extern-fn! (fn ((Mut Checker) (Ref Str/String) Str/String (Ref {Vec/Vec Ty/Ty}) (Ref Ty/Ty)) void)
+      $def! (reg-extern-fn! ck mod-nm fnm ps ret)
+        $let ((mut qname (Str/clone mod-nm)))
+          Str/push-byte! (mut qname) (cast 47 u8)
+          Str/push-str! (mut qname) (Str/as-cstr (ref fnm))
+          Vec/push! (mut (. ck externs)) (IR/ExternFnIR (Str/clone (ref fnm)) (clone-ty-vec ps) (Ty/ty-clone ret))
+          Map/insert! (mut (. ck fns)) (Str/clone (ref qname)) (FnSig qname fnm (clone-ty-vec ps) (Ty/ty-clone ret) true)
+          $begin
+
+      $: parse-extern-sig-list! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) void)
+      $def! (parse-extern-sig-list! ck mod-nm sxs sp)
+        $when ($or (!= (Vec/len sxs) (cast 3 usize)) (not ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. sxs data) (cast 0 usize))) "$:"))))
+          fail-str! (ref ck) sp "SyntaxError: $extern entry must be ($: name (fn (...) R))"
+        $let ((fnm ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. sxs data) (cast 1 usize))) "extern function name")))
+              (fty ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. sxs data) (cast 2 usize)))))))
+          $match (ref fty)
+            (TFn ps ret) (reg-extern-fn! ck mod-nm fnm ps (box-ref ret))
+            (TPrim _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            TComptimeInt (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            TComptimeFlt (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TRef _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TMut _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TPtr _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TMutPtr _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TBox _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TSlice _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TMutSlice _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TArray _ _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TStruct _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+            (TEnum _) (fail-str! (ref ck) sp "TypeError: $extern entry must have (fn ...) type")
+
+      $: parse-extern-sig! (fn ((Mut Checker) (Ref Str/String) (Ref Ast/SExpr)) void)
+      $def! (parse-extern-sig! ck mod-nm se)
+        $match se
+          (EList sxs sp) (parse-extern-sig-list! ck mod-nm sxs sp)
+          (EInt _ sp) (fail-str! (ref ck) sp "SyntaxError: $extern entry must be ($: name (fn (...) R))")
+          (EFlt _ sp) (fail-str! (ref ck) sp "SyntaxError: $extern entry must be ($: name (fn (...) R))")
+          (EBool _ sp) (fail-str! (ref ck) sp "SyntaxError: $extern entry must be ($: name (fn (...) R))")
+          (EStr _ sp) (fail-str! (ref ck) sp "SyntaxError: $extern entry must be ($: name (fn (...) R))")
+          (ESym _ sp) (fail-str! (ref ck) sp "SyntaxError: $extern entry must be ($: name (fn (...) R))")
+
+      ;; =======================================================================
+      ;; Type Coercion & Unification
+      ;; =======================================================================
+      $: fail-type-mismatch! (fn ((Ref Checker) (Ref Ty/Ty) (Ref Ty/Ty) Ast/Span) never)
+      $def! (fail-type-mismatch! ck expected actual sp)
+        $let ((es (Ty/ty-to-string expected))
+              (as (Ty/ty-to-string actual))
+              (mut m (Str/from-str "TypeError: type mismatch: expected ")))
+          Str/push-str! (mut m) (Str/as-cstr (ref es))
+          Str/push-str! (mut m) ", got "
+          Str/push-str! (mut m) (Str/as-cstr (ref as))
+          fail-msg! ck sp m
+
+      $: coerce-ir (fn ((Ref Checker) IR/ExprIR (Ref Ty/Ty) Ast/Span) IR/ExprIR)
+      $def! (coerce-ir ck ir expected sp)
+        $let ((actual (IR/expr-ty (ref ir))))
+          $cond
+            (Ty/is-never? (ref actual)) ($begin ir)
+            (Ty/ty-eq? (ref actual) expected) ($begin ir)
+            ($and (Ty/is-ct-int? (ref actual)) (Ty/is-int-prim? expected)) (IR/ir-retype-int ir (Ty/ty-clone expected))
+            ($and (Ty/is-ct-flt? (ref actual)) (Ty/is-flt-prim? expected)) (IR/ir-retype-flt ir (Ty/ty-clone expected))
+            true (fail-type-mismatch! ck expected (ref actual) sp)
+
+      $: finalize-comptime-ir (fn ((Ref Checker) IR/ExprIR Ast/Span) IR/ExprIR)
+      $def! (finalize-comptime-ir ck ir sp)
+        $let ((t (IR/expr-ty (ref ir))))
+          $cond
+            (Ty/is-ct-int? (ref t)) (coerce-ir ck ir (ref (Ty/t-i64)) sp)
+            (Ty/is-ct-flt? (ref t)) (coerce-ir ck ir (ref (Ty/t-f64)) sp)
+            true ($begin ir)
+
+      $: maybe-coerce (fn ((Ref Checker) IR/ExprIR bool (Ref Ty/Ty) Ast/Span) IR/ExprIR)
+      $def! (maybe-coerce ck ir has-exp expected sp)
+        $if has-exp
+          coerce-ir ck ir expected sp
+          $begin ir
+
+      $: pick-numeric-ty (fn ((Ref Ty/Ty) (Ref Ty/Ty)) Ty/Ty)
+      $def! (pick-numeric-ty ta tb)
+        $cond
+          ($and (Ty/is-ct-int? ta) (Ty/is-int-prim? tb)) (Ty/ty-clone tb)
+          ($and (Ty/is-ct-flt? ta) (Ty/is-flt-prim? tb)) (Ty/ty-clone tb)
+          ($and (Ty/is-ct-int? tb) (Ty/is-int-prim? ta)) (Ty/ty-clone ta)
+          ($and (Ty/is-ct-flt? tb) (Ty/is-flt-prim? ta)) (Ty/ty-clone ta)
+          ($and (Ty/is-ct-int? ta) (Ty/is-ct-int? tb)) (Ty/t-i64)
+          ($and (Ty/is-ct-flt? ta) (Ty/is-ct-flt? tb)) (Ty/t-f64)
+          true (Ty/ty-clone ta)
+
+      ;; =======================================================================
+      ;; Core Expression Checker
+      ;; =======================================================================
+      $: check-expr! (fn ((Mut Checker) (Ref Ast/SExpr) (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-expr! ck e expected)
+        $let ((sp (Ast/expr-span e)))
+          $match e
+            (EInt v _) ($if (Ty/is-int-prim? expected) (IR/mk-int v (Ty/ty-clone expected)) (coerce-ir (ref ck) (IR/mk-int v (Ty/t-ct-int)) expected sp))
+            (EFlt v _) ($if (Ty/is-flt-prim? expected) (IR/mk-flt v (Ty/ty-clone expected)) (coerce-ir (ref ck) (IR/mk-flt v (Ty/t-ct-flt)) expected sp))
+            (EBool b _) (coerce-ir (ref ck) (IR/mk-bool b) expected sp)
+            (EStr s _) (coerce-ir (ref ck) (IR/mk-str (Str/clone s)) expected sp)
+            (ESym s _) (coerce-ir (ref ck) (infer-sym! ck s sp false) expected sp)
+            (EList xs _) (check-list! ck xs sp true expected)
+
+      $: infer-expr! (fn ((Mut Checker) (Ref Ast/SExpr)) IR/ExprIR)
+      $def! (infer-expr! ck e)
+        $let ((sp (Ast/expr-span e)))
+          $match e
+            (EInt v _) (IR/mk-int v (Ty/t-ct-int))
+            (EFlt v _) (IR/mk-flt v (Ty/t-ct-flt))
+            (EBool b _) (IR/mk-bool b)
+            (EStr s _) (IR/mk-str (Str/clone s))
+            (ESym s _) (infer-sym! ck s sp false)
+            (EList xs _) (check-list! ck xs sp false (ref (Ty/t-void)))
+
+      $: infer-sym! (fn ((Mut Checker) (Ref Str/String) Ast/Span bool) IR/ExprIR)
+      $def! (infer-sym! ck s sp borrow-only)
+        $let ((mut ival (cast 0 i64)))
+          $let ((icode (try-parse-suffixed-int s (mut ival))))
+            $if (>= icode 0)
+              IR/mk-int ival (Ty/t-prim icode)
+              $let ((mut fval 0.0))
+                $let ((fcode (try-parse-suffixed-flt s (mut fval))))
+                  $if (>= fcode 0)
+                    IR/mk-flt fval (Ty/t-prim fcode)
+                    $let ((vi (find-var (ref ck) s))
+                          (nv (Vec/len (ref (. ck vars)))))
+                      $if (< vi nv)
+                        $let ((is-mv ($unsafe (. (ptr-as-ref (ptr-add (. (. ck vars) data) vi)) moved)))
+                              (vty ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. ck vars) data) vi)) ty)))))
+                              (vcn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck vars) data) vi)) cname))))))
+                          $when is-mv
+                            fail-str2! (ref ck) sp "OwnershipError: use of moved value '" (Str/as-cstr s) "'"
+                          $when ($and (not borrow-only) (not (Ty/ty-is-copy? (ref (. ck reg)) (ref vty))))
+                            $unsafe
+                              set! (. (ptr-as-mut (ptr-add (. (. ck vars) data) vi)) moved) true
+                          IR/mk-var vcn vty
+                        $let ((gslot (Map/find-slot (ref (. ck globals)) s)))
+                          $if (< gslot (. (. ck globals) cap))
+                            $let ((gcn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck globals) vals) gslot)) cname)))))
+                                  (gty ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. ck globals) vals) gslot)) ty))))))
+                              IR/mk-var gcn gty
+                            $let ((vslot (Map/find-slot (ref (. ck variants)) s)))
+                              $if (< vslot (. (. ck variants) cap))
+                                $let ((nf ($unsafe (Vec/len (ref (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) fields)))))
+                                      (enm ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) enum-name)))))
+                                      (ecn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) enum-cname)))))
+                                      (vnm ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) vname)))))
+                                      (tag ($unsafe (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) tag))))
+                                  $when (!= nf (cast 0 usize))
+                                    fail-str2! (ref ck) sp "TypeError: enum variant '" (Str/as-cstr s) "' requires field arguments"
+                                  IR/mk-enum-init ecn vnm tag ({Vec/new IR/ExprIR}) (Ty/t-enum enm)
+                                fail-str2! (ref ck) sp "NameError: unbound symbol '" (Str/as-cstr s) "'"
+
+      $: check-list! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-list! ck xs sp has-exp expected)
+        $let ((n (Vec/len xs)))
+          $when (= n (cast 0 usize))
+            fail-str! (ref ck) sp "SyntaxError: empty expression ()"
+          $let ((head ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "expression head"))))
+            $cond
+              (Str/eq-str? (ref head) "$begin") (check-begin! ck xs (cast 1 usize) has-exp expected)
+              (Str/eq-str? (ref head) "$let") (check-let! ck xs sp has-exp expected false)
+              (Str/eq-str? (ref head) "$let*") (check-let! ck xs sp has-exp expected false)
+              (Str/eq-str? (ref head) "$let-mut") (check-let! ck xs sp has-exp expected true)
+              (Str/eq-str? (ref head) "$if") (check-if! ck xs sp has-exp expected)
+              (Str/eq-str? (ref head) "$when") (check-when! ck xs sp false has-exp expected)
+              (Str/eq-str? (ref head) "$unless") (check-when! ck xs sp true has-exp expected)
+              (Str/eq-str? (ref head) "$cond") (check-cond-idx! ck xs (cast 1 usize) sp has-exp expected)
+              (Str/eq-str? (ref head) "$and") (check-logic-and! ck xs sp has-exp expected)
+              (Str/eq-str? (ref head) "$or") (check-logic-or! ck xs sp has-exp expected)
+              (Str/eq-str? (ref head) "$loop") (check-loop! ck xs sp has-exp expected)
+              (Str/eq-str? (ref head) "$while") (check-while! ck xs sp has-exp expected)
+              (Str/eq-str? (ref head) "recur") (check-recur! ck xs sp)
+              (Str/eq-str? (ref head) "$unsafe") (check-unsafe! ck xs sp has-exp expected)
+              (Str/eq-str? (ref head) "$match") (check-match! ck xs sp has-exp expected)
+              true (check-list-mem! ck (ref head) xs sp has-exp expected)
+
+      $: check-list-mem! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-list-mem! ck head xs sp has-exp expected)
+        $cond
+          (Str/eq-str? head "set!") (check-set! ck xs sp has-exp expected)
+          (Str/eq-str? head ".") (check-field! ck xs sp has-exp expected)
+          (Str/eq-str? head "ref") (check-ref! ck xs sp false has-exp expected)
+          (Str/eq-str? head "mut") (check-ref! ck xs sp true has-exp expected)
+          (Str/eq-str? head "deref") (check-deref! ck xs sp has-exp expected)
+          (Str/eq-str? head "cast") (check-cast! ck xs sp has-exp expected)
+          (Str/eq-str? head "box-new") (check-box-new! ck xs sp has-exp expected)
+          (Str/eq-str? head "box-val") (check-box-val! ck xs sp has-exp expected)
+          (Str/eq-str? head "box-ref") (check-box-borrow! ck xs sp false has-exp expected)
+          (Str/eq-str? head "box-mut") (check-box-borrow! ck xs sp true has-exp expected)
+          (Str/eq-str? head "ptr-null") (check-ptr-null! ck xs sp false has-exp expected)
+          (Str/eq-str? head "mut-ptr-null") (check-ptr-null! ck xs sp true has-exp expected)
+          (Str/eq-str? head "ptr-null?") (check-ptr-null-q! ck xs sp has-exp expected)
+          (Str/eq-str? head "sizeof") (check-sizeof! ck xs sp has-exp expected)
+          (Str/eq-str? head "ptr-add") (check-ptr-add! ck xs sp has-exp expected)
+          (Str/eq-str? head "ptr-read") (check-ptr-read! ck xs sp has-exp expected)
+          (Str/eq-str? head "ptr-write!") (check-ptr-write! ck xs sp has-exp expected)
+          (Str/eq-str? head "ptr-as-ref") (check-ptr-as-borrow! ck xs sp false has-exp expected)
+          (Str/eq-str? head "ptr-as-mut") (check-ptr-as-borrow! ck xs sp true has-exp expected)
+          (Str/eq-str? head "drop-in-place!") (check-drop-in-place! ck xs sp has-exp expected)
+          true (check-list-ops! ck head xs sp has-exp expected)
+
+      $: check-list-ops! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-list-ops! ck head xs sp has-exp expected)
+        $cond
+          (Str/eq-str? head "slice-from-raw") (check-slice-from-raw! ck xs sp false has-exp expected)
+          (Str/eq-str? head "mut-slice-from-raw") (check-slice-from-raw! ck xs sp true has-exp expected)
+          (Str/eq-str? head "slice-len") (check-slice-len! ck xs sp has-exp expected)
+          (Str/eq-str? head "slice-get") (check-slice-get! ck xs sp has-exp expected)
+          (Str/eq-str? head "slice-set!") (check-slice-set! ck xs sp has-exp expected)
+          (Str/eq-str? head "slice-as-ptr") (check-slice-as-ptr! ck xs sp has-exp expected)
+          (Str/eq-str? head "str-as-bytes") (check-str-as-bytes! ck xs sp has-exp expected)
+          (Str/eq-str? head "print-i64!") (check-print! ck xs sp 0 (ref (Ty/t-i64)) has-exp expected)
+          (Str/eq-str? head "print-usize!") (check-print! ck xs sp 1 (ref (Ty/t-usize)) has-exp expected)
+          (Str/eq-str? head "print-f64!") (check-print! ck xs sp 2 (ref (Ty/t-f64)) has-exp expected)
+          (Str/eq-str? head "print-bool!") (check-print! ck xs sp 3 (ref (Ty/t-bool)) has-exp expected)
+          (Str/eq-str? head "print-str!") (check-print! ck xs sp 4 (ref (Ty/t-str)) has-exp expected)
+          (Str/eq-str? head "sys-argc") (check-sys-argc! ck xs sp has-exp expected)
+          (Str/eq-str? head "sys-argv-at") (check-sys-argv-at! ck xs sp has-exp expected)
+          (Str/eq-str? head "not") (check-not! ck xs sp has-exp expected)
+          (Str/eq-str? head "bit-not") (check-bit-not! ck xs sp has-exp expected)
+          ($or (Str/eq-str? head "+") ($or (Str/eq-str? head "-") ($or (Str/eq-str? head "*") ($or (Str/eq-str? head "/") (Str/eq-str? head "%"))))) (check-arith! ck head xs sp has-exp expected)
+          ($or (Str/eq-str? head "bit-and") ($or (Str/eq-str? head "bit-or") ($or (Str/eq-str? head "bit-xor") ($or (Str/eq-str? head "bit-shl") (Str/eq-str? head "bit-shr"))))) (check-bitwise! ck head xs sp has-exp expected)
+          ($or (Str/eq-str? head "=") ($or (Str/eq-str? head "!=") ($or (Str/eq-str? head "<") ($or (Str/eq-str? head "<=") ($or (Str/eq-str? head ">") (Str/eq-str? head ">=")))))) (check-cmp! ck head xs sp has-exp expected)
+          ($and (. ck loop-active) (str-eq? head (ref (. ck loop-name)))) (check-recur! ck xs sp)
+          true (check-call-or-ctor! ck head xs sp has-exp expected)
+
+      $: check-begin! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) usize bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-begin! ck xs start has-exp expected)
+        $let ((n (Vec/len xs)))
+          $if (<= n start)
+            maybe-coerce (ref ck) (IR/mk-void) has-exp expected (Ast/empty-span)
+            $if (= (+ start (cast 1 usize)) n)
+              $if has-exp
+                $unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) start)) expected)
+                $unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) start)))
+              $let ((mut es ({Vec/new IR/ExprIR})))
+                $loop go ((i start))
+                  $when (< (+ i (cast 1 usize)) n)
+                    $let ((st ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) i))))))
+                      Vec/push! (mut es) (finalize-comptime-ir (ref ck) st (Ast/empty-span))
+                    go (+ i (cast 1 usize))
+                $let ((last ($if has-exp ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (- n (cast 1 usize)))) expected)) ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (- n (cast 1 usize)))))))))
+                  $let ((lty (IR/expr-ty (ref last))))
+                    Vec/push! (mut es) last
+                    IR/mk-begin es lty
+
+      $: parse-let-binding-list! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Mut {Vec/Vec IR/LetBind})) void)
+      $def! (parse-let-binding-list! ck bxs sp force-mut out)
+        $let ((bn (Vec/len bxs)))
+          $when ($or (< bn (cast 2 usize)) (> bn (cast 3 usize)))
+            fail-str! (ref ck) sp "SyntaxError: $let binding must be (name init) or (mut name init)"
+          $let ((has-mut ($and (= bn (cast 3 usize)) ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. bxs data) (cast 0 usize))) "mut")))))
+            $let ((is-m ($or force-mut has-mut))
+                  (nidx ($if has-mut (cast 1 usize) (cast 0 usize)))
+                  (eidx ($if has-mut (cast 2 usize) (cast 1 usize))))
+              $let ((nm ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. bxs data) nidx)) "variable name")))
+                    (raw-rhs ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. bxs data) eidx))))))
+                $let ((rhs (finalize-comptime-ir (ref ck) raw-rhs sp)))
+                  $let ((rty (IR/expr-ty (ref rhs))))
+                    $unless (Ty/is-independent? (ref rty))
+                      fail-str! (ref ck) sp "TypeError: cannot bind non-Independent borrowed type in $let (pass directly to a function instead)"
+                    $let ((cn (fresh-local-cname! ck (ref nm)))
+                          (ow (Ty/ty-needs-drop? (ref (. ck reg)) (ref rty))))
+                      Vec/push! (mut (. ck vars)) (VarEntry nm (Str/clone (ref cn)) (Ty/ty-clone (ref rty)) is-m false ow (. ck scope-depth))
+                      Vec/push! out (IR/mk-let-bind cn rty rhs)
+
+      $: parse-let-binding! (fn ((Mut Checker) (Ref Ast/SExpr) bool (Mut {Vec/Vec IR/LetBind})) void)
+      $def! (parse-let-binding! ck be force-mut out)
+        $match be
+          (EList bxs sp) (parse-let-binding-list! ck bxs sp force-mut out)
+          (EInt _ sp) (fail-str! (ref ck) sp "SyntaxError: $let binding must be a list")
+          (EFlt _ sp) (fail-str! (ref ck) sp "SyntaxError: $let binding must be a list")
+          (EBool _ sp) (fail-str! (ref ck) sp "SyntaxError: $let binding must be a list")
+          (EStr _ sp) (fail-str! (ref ck) sp "SyntaxError: $let binding must be a list")
+          (ESym _ sp) (fail-str! (ref ck) sp "SyntaxError: $let binding must be a list")
+
+      $: check-let-bindings-vec! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) bool (Mut {Vec/Vec IR/LetBind})) void)
+      $def! (check-let-bindings-vec! ck bs force-mut out)
+        $let ((nb (Vec/len bs)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i nb)
+              $unsafe
+                parse-let-binding! ck (ptr-as-ref (ptr-add (. bs data) i)) force-mut out
+              go (+ i (cast 1 usize))
+
+      $: check-let-bindings-list! (fn ((Mut Checker) (Ref Ast/SExpr) bool (Mut {Vec/Vec IR/LetBind})) void)
+      $def! (check-let-bindings-list! ck blist force-mut out)
+        $match blist
+          (EList bs _) (check-let-bindings-vec! ck bs force-mut out)
+          (EInt _ sp) (fail-str! (ref ck) sp "SyntaxError: $let bindings must be a list")
+          (EFlt _ sp) (fail-str! (ref ck) sp "SyntaxError: $let bindings must be a list")
+          (EBool _ sp) (fail-str! (ref ck) sp "SyntaxError: $let bindings must be a list")
+          (EStr _ sp) (fail-str! (ref ck) sp "SyntaxError: $let bindings must be a list")
+          (ESym _ sp) (fail-str! (ref ck) sp "SyntaxError: $let bindings must be a list")
+
+      $: check-let! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty) bool) IR/ExprIR)
+      $def! (check-let! ck xs sp has-exp expected force-mut)
+        $when (< (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: $let expects bindings list and body"
+        $let ((base (Vec/len (ref (. ck vars))))
+              (mut binds ({Vec/new IR/LetBind})))
+          set! (. ck scope-depth) (+ (. ck scope-depth) (cast 1 usize))
+          $unsafe
+            check-let-bindings-list! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) force-mut (mut binds)
+          $let ((body (check-begin! ck xs (cast 2 usize) has-exp expected))
+                (drops (pop-vars-collect-drops! ck base)))
+            set! (. ck scope-depth) (- (. ck scope-depth) (cast 1 usize))
+            $let ((bty (IR/expr-ty (ref body))))
+              IR/mk-let binds body drops bty
+
+      $: unify-if-branches! (fn ((Ref Checker) IR/ExprIR IR/ExprIR IR/ExprIR bool (Ref Ty/Ty) Ast/Span) IR/ExprIR)
+      $def! (unify-if-branches! ck cond-ir th el has-exp expected sp)
+        $let ((tty (IR/expr-ty (ref th)))
+              (ety (IR/expr-ty (ref el))))
+          $cond
+            has-exp (IR/mk-if cond-ir th el (Ty/ty-clone expected))
+            (Ty/is-never? (ref tty)) (IR/mk-if cond-ir th el ety)
+            (Ty/is-never? (ref ety)) (IR/mk-if cond-ir th el tty)
+            ($and (Ty/is-ct-int? (ref tty)) (Ty/is-int-prim? (ref ety))) (IR/mk-if cond-ir (coerce-ir ck th (ref ety) sp) el ety)
+            ($and (Ty/is-ct-flt? (ref tty)) (Ty/is-flt-prim? (ref ety))) (IR/mk-if cond-ir (coerce-ir ck th (ref ety) sp) el ety)
+            true (IR/mk-if cond-ir th (coerce-ir ck el (ref tty) sp) tty)
+
+      $: check-if! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-if! ck xs sp has-exp expected)
+        $let ((n (Vec/len xs)))
+          $when ($or (< n (cast 3 usize)) (> n (cast 4 usize)))
+            fail-str! (ref ck) sp "SyntaxError: $if expects condition, then-branch, and optional else-branch"
+          $let ((cond-ir ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref (Ty/t-bool)))))
+                (snap (snapshot-moved (ref ck))))
+            $if (= n (cast 3 usize))
+              $let ((th ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref (Ty/t-void))))))
+                $let ((snap-t (snapshot-moved (ref ck))))
+                  restore-moved! ck (ref snap)
+                  union-moved! ck (ref snap-t)
+                  maybe-coerce (ref ck) (IR/mk-if cond-ir th (IR/mk-void) (Ty/t-void)) has-exp expected sp
+              $let ((th ($if has-exp ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) expected)) ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize)))))))
+                    (snap-t (snapshot-moved (ref ck))))
+                restore-moved! ck (ref snap)
+                $let ((tty (IR/expr-ty (ref th))))
+                  $let ((el ($if has-exp ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 3 usize))) expected)) ($if ($or (Ty/is-never? (ref tty)) ($or (Ty/is-ct-int? (ref tty)) (Ty/is-ct-flt? (ref tty)))) ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 3 usize))))) ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 3 usize))) (ref tty)))))))
+                    union-moved! ck (ref snap-t)
+                    unify-if-branches! (ref ck) cond-ir th el has-exp expected sp
+
+      $: check-when! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-when! ck xs sp invert has-exp expected)
+        $when (< (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: $when/$unless expects condition and body"
+        $let ((c0 ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref (Ty/t-bool)))))
+              (snap (snapshot-moved (ref ck))))
+          $let ((cond-ir ($if invert (IR/mk-unop 0 c0 (Ty/t-bool)) c0))
+                (th (check-begin! ck xs (cast 2 usize) false (ref (Ty/t-void)))))
+            $let ((snap-t (snapshot-moved (ref ck))))
+              restore-moved! ck (ref snap)
+              union-moved! ck (ref snap-t)
+              maybe-coerce (ref ck) (IR/mk-if cond-ir th (IR/mk-void) (Ty/t-void)) has-exp expected sp
+
+      $: check-cond-idx! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) usize Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-cond-idx! ck xs idx sp has-exp expected)
+        $let ((n (Vec/len xs)))
+          $if (>= idx n)
+            maybe-coerce (ref ck) (IR/mk-void) has-exp expected sp
+            $unsafe
+              check-cond-clause! ck xs idx (ptr-as-ref (ptr-add (. xs data) idx)) sp has-exp expected
+
+      $: check-cond-clause-list! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) usize (Ref {Vec/Vec Ast/SExpr}) Ast/Span Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-cond-clause-list! ck xs idx cxs csp sp has-exp expected)
+        $when (< (Vec/len cxs) (cast 2 usize))
+          fail-str! (ref ck) csp "SyntaxError: $cond clause must be (test body...)"
+        $if ($unsafe (is-else-test? (ptr-as-ref (ptr-add (. cxs data) (cast 0 usize)))))
+          check-begin! ck cxs (cast 1 usize) has-exp expected
+          $let ((c-ir ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. cxs data) (cast 0 usize))) (ref (Ty/t-bool)))))
+                (snap (snapshot-moved (ref ck))))
+            $let ((th (check-begin! ck cxs (cast 1 usize) has-exp expected))
+                  (snap-t (snapshot-moved (ref ck))))
+              restore-moved! ck (ref snap)
+              $let ((tty (IR/expr-ty (ref th))))
+                $let ((el ($if has-exp (check-cond-idx! ck xs (+ idx (cast 1 usize)) sp true expected) ($if ($or (Ty/is-never? (ref tty)) ($or (Ty/is-ct-int? (ref tty)) (Ty/is-ct-flt? (ref tty)))) (check-cond-idx! ck xs (+ idx (cast 1 usize)) sp false expected) (check-cond-idx! ck xs (+ idx (cast 1 usize)) sp true (ref tty))))))
+                  union-moved! ck (ref snap-t)
+                  unify-if-branches! (ref ck) c-ir th el has-exp expected csp
+
+      $: check-cond-clause! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) usize (Ref Ast/SExpr) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-cond-clause! ck xs idx clause sp has-exp expected)
+        $match clause
+          (EList cxs csp) (check-cond-clause-list! ck xs idx cxs csp sp has-exp expected)
+          (EInt _ csp) (fail-str! (ref ck) csp "SyntaxError: $cond clause must be a list")
+          (EFlt _ csp) (fail-str! (ref ck) csp "SyntaxError: $cond clause must be a list")
+          (EBool _ csp) (fail-str! (ref ck) csp "SyntaxError: $cond clause must be a list")
+          (EStr _ csp) (fail-str! (ref ck) csp "SyntaxError: $cond clause must be a list")
+          (ESym _ csp) (fail-str! (ref ck) csp "SyntaxError: $cond clause must be a list")
+
+      $: check-logic-and! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-logic-and! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: $and expects 2 boolean expressions"
+        $let ((a ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref (Ty/t-bool)))))
+              (b ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref (Ty/t-bool))))))
+          maybe-coerce (ref ck) (IR/mk-if a b (IR/mk-bool false) (Ty/t-bool)) has-exp expected sp
+
+      $: check-logic-or! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-logic-or! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: $or expects 2 boolean expressions"
+        $let ((a ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref (Ty/t-bool)))))
+              (b ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref (Ty/t-bool))))))
+          maybe-coerce (ref ck) (IR/mk-if a (IR/mk-bool true) b (Ty/t-bool)) has-exp expected sp
+
+      $: check-loop! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-loop! ck xs sp has-exp expected)
+        $let ((n (Vec/len xs)))
+          $when (< n (cast 3 usize))
+            fail-str! (ref ck) sp "SyntaxError: $loop expects bindings and body"
+          $let ((has-name ($unsafe (is-ast-sym? (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+            $let ((lname ($if has-name ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) "loop name")) (Str/new)))
+                  (bidx ($if has-name (cast 2 usize) (cast 1 usize)))
+                  (body-idx ($if has-name (cast 3 usize) (cast 2 usize))))
+              $when (<= n body-idx)
+                fail-str! (ref ck) sp "SyntaxError: $loop requires a body expression"
+              $let ((base (Vec/len (ref (. ck vars))))
+                    (mut binds ({Vec/new IR/LetBind}))
+                    (prev-act (. ck loop-active))
+                    (prev-nm (Str/clone (ref (. ck loop-name))))
+                    (prev-base (. ck loop-var-base))
+                    (prev-tys (clone-ty-vec (ref (. ck loop-param-tys)))))
+                set! (. ck scope-depth) (+ (. ck scope-depth) (cast 1 usize))
+                $unsafe
+                  check-let-bindings-list! ck (ptr-as-ref (ptr-add (. xs data) bidx)) false (mut binds)
+                $let ((mut ptys ({Vec/new Ty/Ty}))
+                      (nb (Vec/len (ref binds))))
+                  $loop pg ((i (cast 0 usize)))
+                    $when (< i nb)
+                      $unsafe
+                        Vec/push! (mut ptys) (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. binds data) i)) ty)))
+                      pg (+ i (cast 1 usize))
+                  set! (. ck loop-active) true
+                  set-str-field! (mut (. ck loop-name)) lname
+                  set! (. ck loop-var-base) (Vec/len (ref (. ck vars)))
+                  set-ty-vec-field! (mut (. ck loop-param-tys)) ptys
+                  $let ((body (check-begin! ck xs body-idx has-exp expected)))
+                    set! (. ck loop-active) prev-act
+                    set-str-field! (mut (. ck loop-name)) prev-nm
+                    set! (. ck loop-var-base) prev-base
+                    set-ty-vec-field! (mut (. ck loop-param-tys)) prev-tys
+                    $let ((_drops (pop-vars-collect-drops! ck base)))
+                      set! (. ck scope-depth) (- (. ck scope-depth) (cast 1 usize))
+                      $let ((bty (IR/expr-ty (ref body))))
+                        IR/mk-loop binds body bty
+
+      $: check-while! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-while! ck xs sp has-exp expected)
+        $when (< (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: $while expects condition and body"
+        $let ((prev-act (. ck loop-active))
+              (prev-nm (Str/clone (ref (. ck loop-name))))
+              (prev-base (. ck loop-var-base))
+              (prev-tys (clone-ty-vec (ref (. ck loop-param-tys)))))
+          set! (. ck loop-active) true
+          set-str-field! (mut (. ck loop-name)) (Str/from-str "__while")
+          set! (. ck loop-var-base) (Vec/len (ref (. ck vars)))
+          set-ty-vec-field! (mut (. ck loop-param-tys)) ({Vec/new Ty/Ty})
+          $let ((c-ir ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref (Ty/t-bool)))))
+                (b-ir (check-begin! ck xs (cast 2 usize) false (ref (Ty/t-void)))))
+            set! (. ck loop-active) prev-act
+            set-str-field! (mut (. ck loop-name)) prev-nm
+            set! (. ck loop-var-base) prev-base
+            set-ty-vec-field! (mut (. ck loop-param-tys)) prev-tys
+            $let ((mut seq ({Vec/new IR/ExprIR})))
+              Vec/push! (mut seq) b-ir
+              Vec/push! (mut seq) (IR/mk-recur ({Vec/new IR/ExprIR}) ({Vec/new IR/DropItem}) (Ty/t-never))
+              $let ((lp (IR/mk-loop ({Vec/new IR/LetBind}) (IR/mk-if c-ir (IR/mk-begin seq (Ty/t-never)) (IR/mk-void) (Ty/t-void)) (Ty/t-void))))
+                maybe-coerce (ref ck) lp has-exp expected sp
+
+      $: check-recur! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) IR/ExprIR)
+      $def! (check-recur! ck xs sp)
+        $unless (. ck loop-active)
+          fail-str! (ref ck) sp "TypeError: 'recur' used outside of $loop"
+        $let ((narg (- (Vec/len xs) (cast 1 usize)))
+              (nexp (Vec/len (ref (. ck loop-param-tys)))))
+          $when (!= narg nexp)
+            fail-str! (ref ck) sp "TypeError: wrong number of arguments to loop recur"
+          $let ((ptys (clone-ty-vec (ref (. ck loop-param-tys))))
+                (mut args ({Vec/new IR/ExprIR})))
+            $loop go ((i (cast 0 usize)))
+              $when (< i narg)
+                $let ((a ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (+ i (cast 1 usize)))) (ptr-as-ref (ptr-add (. ptys data) i))))))
+                  Vec/push! (mut args) a
+                go (+ i (cast 1 usize))
+            $let ((drops (collect-loop-drops! ck)))
+              IR/mk-recur args drops (Ty/t-never)
+
+      $: check-unsafe! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-unsafe! ck xs sp has-exp expected)
+        $let ((prev (. ck in-unsafe)))
+          set! (. ck in-unsafe) true
+          $let ((res (check-begin! ck xs (cast 1 usize) has-exp expected)))
+            set! (. ck in-unsafe) prev
+            $begin res
+
+      ;; Mutability place checking
+      $: check-place-sym-mut! (fn ((Mut Checker) (Ref Str/String) Ast/Span) IR/ExprIR)
+      $def! (check-place-sym-mut! ck s esp)
+        $let ((vi (find-var (ref ck) s))
+              (nv (Vec/len (ref (. ck vars)))))
+          $if (< vi nv)
+            $let ((is-mv ($unsafe (. (ptr-as-ref (ptr-add (. (. ck vars) data) vi)) moved)))
+                  (is-m ($unsafe (. (ptr-as-ref (ptr-add (. (. ck vars) data) vi)) is-mut)))
+                  (vty ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. ck vars) data) vi)) ty)))))
+                  (vcn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck vars) data) vi)) cname))))))
+              $when is-mv
+                fail-str2! (ref ck) esp "OwnershipError: cannot mutate moved variable '" (Str/as-cstr s) "'"
+              $unless ($or is-m (Ty/is-mut-borrow? (ref vty)))
+                fail-str2! (ref ck) esp "MutabilityError: cannot mutate immutable variable '" (Str/as-cstr s) "' (declare with 'mut')"
+              IR/mk-var vcn vty
+            $let ((gslot (Map/find-slot (ref (. ck globals)) s)))
+              $if (< gslot (. (. ck globals) cap))
+                $let ((gm ($unsafe (. (ptr-as-ref (ptr-add (. (. ck globals) vals) gslot)) is-mut)))
+                      (gcn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck globals) vals) gslot)) cname)))))
+                      (gty ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. ck globals) vals) gslot)) ty))))))
+                  $unless gm
+                    fail-str2! (ref ck) esp "MutabilityError: cannot mutate immutable global '" (Str/as-cstr s) "' (use $def-mut!)"
+                  $unless (. ck in-unsafe)
+                    fail-str2! (ref ck) esp "SafetyError: mutating global '" (Str/as-cstr s) "' requires $unsafe"
+                  IR/mk-var gcn gty
+                fail-str2! (ref ck) esp "NameError: unbound symbol '" (Str/as-cstr s) "'"
+
+      $: check-place-field-mut! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) IR/ExprIR)
+      $def! (check-place-field-mut! ck lxs lsp)
+        $when (!= (Vec/len lxs) (cast 3 usize))
+          fail-str! (ref ck) lsp "SyntaxError: (. base field) expects 2 arguments"
+        $let ((base ($unsafe (check-place-mutable! ck (ptr-as-ref (ptr-add (. lxs data) (cast 1 usize))) lsp)))
+              (fnm ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. lxs data) (cast 2 usize))) "field name"))))
+          resolve-field-ir (ref ck) base (ref fnm) lsp
+
+      $: check-place-deref-mut! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) IR/ExprIR)
+      $def! (check-place-deref-mut! ck lxs lsp)
+        $when (!= (Vec/len lxs) (cast 2 usize))
+          fail-str! (ref ck) lsp "SyntaxError: (deref ptr) expects 1 argument"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. lxs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $unless (Ty/is-mut-borrow? (ref pt))
+              $if (Ty/is-borrow? (ref pt))
+                fail-str! (ref ck) lsp "MutabilityError: cannot mutate through immutable (Ref T)"
+                fail-str! (ref ck) lsp "TypeError: deref assignment target must be (Mut T)"
+            IR/mk-unop 3 p (Ty/ty-inner (ref pt))
+
+      $: check-place-list-mut! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) IR/ExprIR)
+      $def! (check-place-list-mut! ck lxs lsp)
+        $when (= (Vec/len lxs) (cast 0 usize))
+          fail-str! (ref ck) lsp "MutabilityError: invalid assignment target"
+        $let ((h ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. lxs data) (cast 0 usize))) "place"))))
+          $cond
+            (Str/eq-str? (ref h) ".") (check-place-field-mut! ck lxs lsp)
+            (Str/eq-str? (ref h) "deref") (check-place-deref-mut! ck lxs lsp)
+            (Str/eq-str? (ref h) "ptr-as-mut") (check-ptr-as-borrow! ck lxs lsp true false (ref (Ty/t-void)))
+            (Str/eq-str? (ref h) "box-mut") (check-box-borrow! ck lxs lsp true false (ref (Ty/t-void)))
+            true (fail-str! (ref ck) lsp "MutabilityError: expression is not a mutable place")
+
+      $: check-place-mutable! (fn ((Mut Checker) (Ref Ast/SExpr) Ast/Span) IR/ExprIR)
+      $def! (check-place-mutable! ck e sp)
+        $match e
+          (ESym s esp) (check-place-sym-mut! ck s esp)
+          (EList lxs lsp) (check-place-list-mut! ck lxs lsp)
+          (EInt _ esp) (fail-str! (ref ck) esp "MutabilityError: cannot mutate a literal")
+          (EFlt _ esp) (fail-str! (ref ck) esp "MutabilityError: cannot mutate a literal")
+          (EBool _ esp) (fail-str! (ref ck) esp "MutabilityError: cannot mutate a literal")
+          (EStr _ esp) (fail-str! (ref ck) esp "MutabilityError: cannot mutate a literal")
+
+      $: check-set! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-set! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: (set! place value) expects 2 arguments"
+        $let ((lhs ($unsafe (check-place-mutable! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) sp))))
+          $let ((lty (IR/expr-ty (ref lhs))))
+            $let ((rhs ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref lty)))))
+              maybe-coerce (ref ck) (IR/mk-set lhs rhs) has-exp expected sp
+
+      $: lookup-struct-field (fn ((Ref Checker) (Ref Str/String) (Ref Str/String) Ast/Span) Ty/Ty)
+      $def! (lookup-struct-field ck sname fname sp)
+        $let ((slot (Map/find-slot (ref (. (. ck reg) structs)) sname)))
+          $when (>= slot (. (. (. ck reg) structs) cap))
+            fail-str2! ck sp "TypeError: unknown struct '" (Str/as-cstr sname) "'"
+          $unsafe
+            lookup-field-in-sd ck (ptr-as-ref (ptr-add (. (. (. ck reg) structs) vals) slot)) sname fname sp
+
+      $: lookup-field-in-sd (fn ((Ref Checker) (Ref Ty/StructDef) (Ref Str/String) (Ref Str/String) Ast/Span) Ty/Ty)
+      $def! (lookup-field-in-sd ck sd sname fname sp)
+        $let ((nf (Vec/len (ref (. sd fields)))))
+          $loop go ((i (cast 0 usize)))
+            $if (< i nf)
+              $if ($unsafe (str-eq? (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) name)) fname))
+                $unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) ty)))
+                go (+ i (cast 1 usize))
+              $let ((mut m (Str/from-str "TypeError: struct '")))
+                Str/push-str! (mut m) (Str/as-cstr sname)
+                Str/push-str! (mut m) "' has no field '"
+                Str/push-str! (mut m) (Str/as-cstr fname)
+                Str/push-byte! (mut m) (cast 39 u8)
+                fail-msg! ck sp m
+                Ty/t-void
+
+      $: resolve-field-ir (fn ((Ref Checker) IR/ExprIR (Ref Str/String) Ast/Span) IR/ExprIR)
+      $def! (resolve-field-ir ck base fnm sp)
+        $let ((bty (IR/expr-ty (ref base)))
+              (is-ptr (Ty/is-borrow? (ref bty)))
+              (stripped (Ty/strip-borrow (ref bty))))
+          $unless (Ty/is-struct? (ref stripped))
+            fail-str! ck sp "TypeError: field access requires a struct value or borrow"
+          $let ((sname (Ty/ty-name (ref stripped))))
+            $let ((fty (lookup-struct-field ck (ref sname) fnm sp)))
+              IR/mk-field base (Ty/mangle-ident fnm) is-ptr fty
+
+      $: infer-borrow-list! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span (Ref Ast/SExpr)) IR/ExprIR)
+      $def! (infer-borrow-list! ck lxs lsp orig)
+        $if ($and (= (Vec/len lxs) (cast 3 usize)) ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. lxs data) (cast 0 usize))) ".")))
+          $let ((base ($unsafe (infer-borrow-place! ck (ptr-as-ref (ptr-add (. lxs data) (cast 1 usize))))))
+                (fnm ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. lxs data) (cast 2 usize))) "field name"))))
+            resolve-field-ir (ref ck) base (ref fnm) lsp
+          infer-expr! ck orig
+
+      $: infer-borrow-place! (fn ((Mut Checker) (Ref Ast/SExpr)) IR/ExprIR)
+      $def! (infer-borrow-place! ck e)
+        $match e
+          (ESym s sp) (infer-sym! ck s sp true)
+          (EList lxs lsp) (infer-borrow-list! ck lxs lsp e)
+          (EInt _ _) (infer-expr! ck e)
+          (EFlt _ _) (infer-expr! ck e)
+          (EBool _ _) (infer-expr! ck e)
+          (EStr _ _) (infer-expr! ck e)
+
+      $: check-field! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-field! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: (. base field) expects 2 arguments"
+        $let ((base ($unsafe (infer-borrow-place! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))
+              (fnm ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) "field name"))))
+          $let ((res (resolve-field-ir (ref ck) base (ref fnm) sp)))
+            maybe-coerce (ref ck) res has-exp expected sp
+
+      $: check-ref! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-ref! ck xs sp is-mut has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: ref/mut expects 1 argument"
+        $let ((inner ($if is-mut ($unsafe (check-place-mutable! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) sp)) ($unsafe (infer-borrow-place! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))))
+          $let ((ity (IR/expr-ty (ref inner))))
+            $cond
+              ($and (not is-mut) (Ty/is-mut-borrow? (ref ity))) (maybe-coerce (ref ck) (IR/mk-cast inner (Ty/t-ref (Ty/strip-borrow (ref ity)))) has-exp expected sp)
+              ($and (not is-mut) (Ty/is-borrow? (ref ity))) (maybe-coerce (ref ck) inner has-exp expected sp)
+              ($and is-mut (Ty/is-mut-borrow? (ref ity))) (maybe-coerce (ref ck) inner has-exp expected sp)
+              is-mut (maybe-coerce (ref ck) (IR/mk-unop 5 inner (Ty/t-mut ity)) has-exp expected sp)
+              true (maybe-coerce (ref ck) (IR/mk-unop 4 inner (Ty/t-ref ity)) has-exp expected sp)
+
+      $: check-deref! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-deref! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (deref x) expects 1 argument"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $unless (Ty/is-borrow? (ref pt))
+              fail-str! (ref ck) sp "TypeError: deref expects a (Ref T) or (Mut T)"
+            $let ((inner (Ty/strip-borrow (ref pt))))
+              $unless (Ty/ty-is-copy? (ref (. ck reg)) (ref inner))
+                fail-str! (ref ck) sp "OwnershipError: cannot move out of borrow via deref (type is not Copy)"
+              maybe-coerce (ref ck) (IR/mk-unop 3 p inner) has-exp expected sp
+
+      $: check-cast! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-cast! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: (cast expr Type) expects 2 arguments"
+        $let ((raw-e ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))
+              (dst-ty ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize)))))))
+          $let ((e (finalize-comptime-ir (ref ck) raw-e sp)))
+            maybe-coerce (ref ck) (IR/mk-cast e dst-ty) has-exp expected sp
+
+      ;; Box primitives
+      $: check-box-new! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-box-new! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (box-new val) expects 1 argument"
+        $let ((raw-v ($if ($and has-exp (Ty/is-box? expected)) ($let ((et (Ty/ty-inner expected))) ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref et)))) ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))))
+          $let ((v (finalize-comptime-ir (ref ck) raw-v sp)))
+            $let ((bty (Ty/t-box (IR/expr-ty (ref v)))))
+              Ty/register-drop! (mut (. ck reg)) (ref bty)
+              maybe-coerce (ref ck) (IR/mk-unop 6 v bty) has-exp expected sp
+
+      $: check-box-val! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-box-val! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (box-val b) expects 1 argument"
+        $let ((b ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((bt (IR/expr-ty (ref b))))
+            $unless (Ty/is-box? (ref bt))
+              fail-str! (ref ck) sp "TypeError: box-val expects a (Box T)"
+            maybe-coerce (ref ck) (IR/mk-unop 7 b (Ty/ty-inner (ref bt))) has-exp expected sp
+
+      $: check-box-borrow! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-box-borrow! ck xs sp is-mut has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: box-ref/box-mut expects 1 argument"
+        $let ((b ($if is-mut ($unsafe (check-place-mutable! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) sp)) ($unsafe (infer-borrow-place! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))))
+          $let ((bt (IR/expr-ty (ref b)))
+                (stripped (Ty/strip-borrow (ref bt))))
+            $unless (Ty/is-box? (ref stripped))
+              fail-str! (ref ck) sp "TypeError: box-ref/box-mut expects a (Box T)"
+            $let ((inner (Ty/ty-inner (ref stripped)))
+                  (b2 ($if (Ty/is-borrow? (ref bt)) (IR/mk-unop 3 b (Ty/ty-clone (ref stripped))) b)))
+              $if is-mut
+                maybe-coerce (ref ck) (IR/mk-unop 9 b2 (Ty/t-mut inner)) has-exp expected sp
+                maybe-coerce (ref ck) (IR/mk-unop 8 b2 (Ty/t-ref inner)) has-exp expected sp
+
+      ;; Raw pointers & memory
+      $: check-ptr-null! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-ptr-null! ck xs sp is-mut has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: ptr-null/mut-ptr-null expects 1 type argument"
+        $let ((inner ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt ($if is-mut (Ty/t-mut-ptr inner) (Ty/t-ptr inner))))
+            maybe-coerce (ref ck) (IR/mk-ptr-null pt) has-exp expected sp
+
+      $: check-ptr-null-q! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-ptr-null-q! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (ptr-null? p) expects 1 argument"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $unless (Ty/is-raw-ptr? (ref pt))
+              fail-str! (ref ck) sp "TypeError: ptr-null? expects a Ptr or MutPtr"
+            maybe-coerce (ref ck) (IR/mk-unop 10 p (Ty/t-bool)) has-exp expected sp
+
+      $: check-sizeof! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-sizeof! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (sizeof T) expects 1 type argument"
+        $let ((t ($unsafe (parse-type! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          maybe-coerce (ref ck) (IR/mk-sizeof t) has-exp expected sp
+
+      $: check-ptr-add! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-ptr-add! ck xs sp has-exp expected)
+        $unless (. ck in-unsafe)
+          fail-str! (ref ck) sp "SafetyError: 'ptr-add' requires $unsafe"
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: (ptr-add p offset) expects 2 arguments"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))
+              (off ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref (Ty/t-usize))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $unless (Ty/is-raw-ptr? (ref pt))
+              fail-str! (ref ck) sp "TypeError: ptr-add expects a Ptr or MutPtr"
+            maybe-coerce (ref ck) (IR/mk-binop (Str/from-str "+") p off pt) has-exp expected sp
+
+      $: check-ptr-read! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-ptr-read! ck xs sp has-exp expected)
+        $unless (. ck in-unsafe)
+          fail-str! (ref ck) sp "SafetyError: 'ptr-read' requires $unsafe"
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (ptr-read p) expects 1 argument"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $unless (Ty/is-raw-ptr? (ref pt))
+              fail-str! (ref ck) sp "TypeError: ptr-read expects a Ptr or MutPtr"
+            maybe-coerce (ref ck) (IR/mk-unop 11 p (Ty/ty-inner (ref pt))) has-exp expected sp
+
+      $: check-ptr-write! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-ptr-write! ck xs sp has-exp expected)
+        $unless (. ck in-unsafe)
+          fail-str! (ref ck) sp "SafetyError: 'ptr-write!' requires $unsafe"
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: (ptr-write! p val) expects 2 arguments"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $unless (Ty/is-mut-ptr? (ref pt))
+              $if (Ty/is-raw-ptr? (ref pt))
+                fail-str! (ref ck) sp "MutabilityError: ptr-write! requires a (MutPtr T), got (Ptr T)"
+                fail-str! (ref ck) sp "TypeError: ptr-write! expects a (MutPtr T)"
+            $let ((inner (Ty/ty-inner (ref pt))))
+              $let ((val ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref inner)))))
+                maybe-coerce (ref ck) (IR/mk-set (IR/mk-unop 11 p inner) val) has-exp expected sp
+
+      $: check-ptr-as-borrow! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-ptr-as-borrow! ck xs sp is-mut has-exp expected)
+        $unless (. ck in-unsafe)
+          fail-str! (ref ck) sp "SafetyError: 'ptr-as-ref'/'ptr-as-mut' requires $unsafe"
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: ptr-as-ref/ptr-as-mut expects 1 argument"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $if is-mut
+              $begin
+                $unless (Ty/is-mut-ptr? (ref pt))
+                  fail-str! (ref ck) sp "MutabilityError: ptr-as-mut requires (MutPtr T)"
+                maybe-coerce (ref ck) (IR/mk-unop 13 p (Ty/t-mut (Ty/ty-inner (ref pt)))) has-exp expected sp
+              $begin
+                $unless (Ty/is-raw-ptr? (ref pt))
+                  fail-str! (ref ck) sp "TypeError: ptr-as-ref requires Ptr or MutPtr"
+                maybe-coerce (ref ck) (IR/mk-unop 12 p (Ty/t-ref (Ty/ty-inner (ref pt)))) has-exp expected sp
+
+      $: check-drop-in-place! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-drop-in-place! ck xs sp has-exp expected)
+        $unless (. ck in-unsafe)
+          fail-str! (ref ck) sp "SafetyError: 'drop-in-place!' requires $unsafe"
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (drop-in-place! p) expects 1 argument"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $unless (Ty/is-mut-ptr? (ref pt))
+              fail-str! (ref ck) sp "MutabilityError: drop-in-place! requires (MutPtr T)"
+            $let ((inner (Ty/ty-inner (ref pt))))
+              Ty/register-drop! (mut (. ck reg)) (ref inner)
+              maybe-coerce (ref ck) (IR/mk-unop 17 p (Ty/t-void)) has-exp expected sp
+
+      ;; Slices
+      $: check-slice-from-raw! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-slice-from-raw! ck xs sp is-mut has-exp expected)
+        $unless (. ck in-unsafe)
+          fail-str! (ref ck) sp "SafetyError: slice-from-raw/mut-slice-from-raw requires $unsafe"
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: slice-from-raw expects pointer and length"
+        $let ((p ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))
+              (len-ir ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref (Ty/t-usize))))))
+          $let ((pt (IR/expr-ty (ref p))))
+            $if is-mut
+              $begin
+                $unless (Ty/is-mut-ptr? (ref pt))
+                  fail-str! (ref ck) sp "MutabilityError: mut-slice-from-raw requires (MutPtr T)"
+                $let ((st (Ty/t-mut-slice (Ty/ty-inner (ref pt)))))
+                  Ty/register-slice! (mut (. ck reg)) (ref st)
+                  maybe-coerce (ref ck) (IR/mk-slice-from p len-ir st) has-exp expected sp
+              $begin
+                $unless (Ty/is-raw-ptr? (ref pt))
+                  fail-str! (ref ck) sp "TypeError: slice-from-raw requires Ptr or MutPtr"
+                $let ((st (Ty/t-slice (Ty/ty-inner (ref pt)))))
+                  Ty/register-slice! (mut (. ck reg)) (ref st)
+                  maybe-coerce (ref ck) (IR/mk-slice-from p len-ir st) has-exp expected sp
+
+      $: check-slice-len! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-slice-len! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (slice-len s) expects 1 argument"
+        $let ((s ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((st (IR/expr-ty (ref s))))
+            $unless (Ty/is-slice? (ref st))
+              fail-str! (ref ck) sp "TypeError: slice-len expects a Slice or MutSlice"
+            maybe-coerce (ref ck) (IR/mk-unop 14 s (Ty/t-usize)) has-exp expected sp
+
+      $: check-slice-get! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-slice-get! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: (slice-get s idx) expects 2 arguments"
+        $let ((s ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))
+              (idx ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref (Ty/t-usize))))))
+          $let ((st (IR/expr-ty (ref s))))
+            $unless (Ty/is-slice? (ref st))
+              fail-str! (ref ck) sp "TypeError: slice-get expects a Slice or MutSlice"
+            maybe-coerce (ref ck) (IR/mk-binop (Str/from-str "[]") s idx (Ty/ty-inner (ref st))) has-exp expected sp
+
+      $: check-slice-set! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-slice-set! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 4 usize))
+          fail-str! (ref ck) sp "SyntaxError: (slice-set! s idx val) expects 3 arguments"
+        $let ((s ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))
+              (idx ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref (Ty/t-usize))))))
+          $let ((st (IR/expr-ty (ref s))))
+            $unless (Ty/is-mut-slice? (ref st))
+              fail-str! (ref ck) sp "MutabilityError: slice-set! requires (MutSlice T)"
+            $let ((inner (Ty/ty-inner (ref st))))
+              $let ((val ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 3 usize))) (ref inner)))))
+                maybe-coerce (ref ck) (IR/mk-slice-set s idx val) has-exp expected sp
+
+      $: check-slice-as-ptr! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-slice-as-ptr! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (slice-as-ptr s) expects 1 argument"
+        $let ((s ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((st (IR/expr-ty (ref s))))
+            $unless (Ty/is-slice? (ref st))
+              fail-str! (ref ck) sp "TypeError: slice-as-ptr expects a Slice or MutSlice"
+            $let ((inner (Ty/ty-inner (ref st))))
+              $if (Ty/is-mut-slice? (ref st))
+                maybe-coerce (ref ck) (IR/mk-unop 15 s (Ty/t-mut-ptr inner)) has-exp expected sp
+                maybe-coerce (ref ck) (IR/mk-unop 15 s (Ty/t-ptr inner)) has-exp expected sp
+
+      $: check-str-as-bytes! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-str-as-bytes! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (str-as-bytes s) expects 1 argument"
+        $let ((s ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref (Ty/t-str)))))
+              (st (Ty/t-slice (Ty/t-u8))))
+          Ty/register-slice! (mut (. ck reg)) (ref st)
+          maybe-coerce (ref ck) (IR/mk-unop 16 s st) has-exp expected sp
+
+      ;; Builtin I/O & CLI
+      $: check-print! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span i32 (Ref Ty/Ty) bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-print! ck xs sp kind arg-ty has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: print-* expects 1 argument"
+        $let ((a ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) arg-ty))))
+          maybe-coerce (ref ck) (IR/mk-print kind a) has-exp expected sp
+
+      $: check-sys-argc! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-sys-argc! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 1 usize))
+          fail-str! (ref ck) sp "SyntaxError: (sys-argc) takes 0 arguments"
+        maybe-coerce (ref ck) (IR/mk-sys-argc) has-exp expected sp
+
+      $: check-sys-argv-at! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-sys-argv-at! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (sys-argv-at i) expects 1 i32 argument"
+        $let ((i ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref (Ty/t-i32))))))
+          maybe-coerce (ref ck) (IR/mk-sys-argv-at i) has-exp expected sp
+
+      ;; Operators
+      $: check-not! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-not! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (not x) expects 1 bool argument"
+        $let ((a ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) (ref (Ty/t-bool))))))
+          maybe-coerce (ref ck) (IR/mk-unop 0 a (Ty/t-bool)) has-exp expected sp
+
+      $: check-bit-not! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-bit-not! ck xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: (bit-not x) expects 1 integer argument"
+        $let ((a ($if ($and has-exp (Ty/is-int-prim? expected)) ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) expected)) (finalize-comptime-ir (ref ck) ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))) sp))))
+          $let ((at (IR/expr-ty (ref a))))
+            $unless (Ty/is-int-prim? (ref at))
+              fail-str! (ref ck) sp "TypeError: bit-not expects an integer"
+            maybe-coerce (ref ck) (IR/mk-unop 2 a at) has-exp expected sp
+
+      $: check-arith! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-arith! ck op xs sp has-exp expected)
+        $let ((n (Vec/len xs)))
+          $if ($and (= n (cast 2 usize)) (Str/eq-str? op "-"))
+            $let ((a ($if ($and has-exp (Ty/is-num-prim? expected)) ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) expected)) ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))))
+              $let ((at (IR/expr-ty (ref a))))
+                maybe-coerce (ref ck) (IR/mk-unop 1 a at) has-exp expected sp
+            $begin
+              $when (!= n (cast 3 usize))
+                fail-str! (ref ck) sp "SyntaxError: arithmetic operator expects 2 operands"
+              $if ($and has-exp (Ty/is-num-prim? expected))
+                $let ((a ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) expected)))
+                      (b ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) expected))))
+                  IR/mk-binop (Str/clone op) a b (Ty/ty-clone expected)
+                $let ((a ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))
+                      (b ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize)))))))
+                  $let ((ta (IR/expr-ty (ref a)))
+                        (tb (IR/expr-ty (ref b))))
+                    $let ((res-ty (pick-numeric-ty (ref ta) (ref tb))))
+                      $let ((a2 (coerce-ir (ref ck) a (ref res-ty) sp))
+                            (b2 (coerce-ir (ref ck) b (ref res-ty) sp)))
+                        maybe-coerce (ref ck) (IR/mk-binop (Str/clone op) a2 b2 res-ty) has-exp expected sp
+
+      $: bitop-c-str (fn ((Ref Str/String)) str)
+      $def! (bitop-c-str op)
+        $cond
+          (Str/eq-str? op "bit-and") "&"
+          (Str/eq-str? op "bit-or") "|"
+          (Str/eq-str? op "bit-xor") "^"
+          (Str/eq-str? op "bit-shl") "<<"
+          true ">>"
+
+      $: check-bitwise! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-bitwise! ck op xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: bitwise operator expects 2 operands"
+        $let ((cop (bitop-c-str op)))
+          $if ($and has-exp (Ty/is-int-prim? expected))
+            $let ((a ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) expected)))
+                  (b ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) expected))))
+              IR/mk-binop (Str/from-str cop) a b (Ty/ty-clone expected)
+            $let ((a ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))
+                  (b ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize)))))))
+              $let ((ta (IR/expr-ty (ref a)))
+                    (tb (IR/expr-ty (ref b))))
+                $let ((res-ty (pick-numeric-ty (ref ta) (ref tb))))
+                  $let ((a2 (coerce-ir (ref ck) a (ref res-ty) sp))
+                        (b2 (coerce-ir (ref ck) b (ref res-ty) sp)))
+                    maybe-coerce (ref ck) (IR/mk-binop (Str/from-str cop) a2 b2 res-ty) has-exp expected sp
+
+      $: check-cmp! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-cmp! ck op xs sp has-exp expected)
+        $when (!= (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: comparison operator expects 2 operands"
+        $let ((a ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))))))
+              (b ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize)))))))
+          $let ((ta (IR/expr-ty (ref a)))
+                (tb (IR/expr-ty (ref b))))
+            $let ((cmp-ty (pick-numeric-ty (ref ta) (ref tb))))
+              $let ((a2 (coerce-ir (ref ck) a (ref cmp-ty) sp))
+                    (b2 (coerce-ir (ref ck) b (ref cmp-ty) sp))
+                    (cop ($if (Str/eq-str? op "=") "==" (Str/as-cstr op))))
+                maybe-coerce (ref ck) (IR/mk-binop (Str/from-str cop) a2 b2 (Ty/t-bool)) has-exp expected sp
+
+      $: clone-struct-field-tys (fn ((Ref Ty/StructDef)) {Vec/Vec Ty/Ty})
+      $def! (clone-struct-field-tys sd)
+        $let ((nf (Vec/len (ref (. sd fields))))
+              (mut out ({Vec/new Ty/Ty})))
+          $loop go ((i (cast 0 usize)))
+            $when (< i nf)
+              $unsafe
+                Vec/push! (mut out) (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) ty)))
+              go (+ i (cast 1 usize))
+          $begin out
+
+      $: check-call-or-ctor! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-call-or-ctor! ck head xs sp has-exp expected)
+        $let ((sslot (Map/find-slot (ref (. (. ck reg) structs)) head)))
+          $if (< sslot (. (. (. ck reg) structs) cap))
+            $let ((scn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. (. ck reg) structs) vals) sslot)) cname)))))
+                  (ftys ($unsafe (clone-struct-field-tys (ptr-as-ref (ptr-add (. (. (. ck reg) structs) vals) sslot)))))
+                  (narg (- (Vec/len xs) (cast 1 usize))))
+              $when (!= narg (Vec/len (ref ftys)))
+                fail-str2! (ref ck) sp "TypeError: wrong number of fields for struct '" (Str/as-cstr head) "'"
+              $let ((mut args ({Vec/new IR/ExprIR})))
+                $loop go ((i (cast 0 usize)))
+                  $when (< i narg)
+                    $let ((a ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (+ i (cast 1 usize)))) (ptr-as-ref (ptr-add (. ftys data) i))))))
+                      Vec/push! (mut args) a
+                    go (+ i (cast 1 usize))
+                maybe-coerce (ref ck) (IR/mk-struct-init scn args (Ty/t-struct (Str/clone head))) has-exp expected sp
+            $let ((vslot (Map/find-slot (ref (. ck variants)) head)))
+              $if (< vslot (. (. ck variants) cap))
+                $let ((enm ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) enum-name)))))
+                      (ecn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) enum-cname)))))
+                      (vnm ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) vname)))))
+                      (tag ($unsafe (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) tag)))
+                      (ftys ($unsafe (clone-ty-vec (ref (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) fields)))))
+                      (narg (- (Vec/len xs) (cast 1 usize))))
+                  $when (!= narg (Vec/len (ref ftys)))
+                    fail-str2! (ref ck) sp "TypeError: wrong number of arguments for enum variant '" (Str/as-cstr head) "'"
+                  $let ((mut args ({Vec/new IR/ExprIR})))
+                    $loop go ((i (cast 0 usize)))
+                      $when (< i narg)
+                        $let ((a ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (+ i (cast 1 usize)))) (ptr-as-ref (ptr-add (. ftys data) i))))))
+                          Vec/push! (mut args) a
+                        go (+ i (cast 1 usize))
+                    maybe-coerce (ref ck) (IR/mk-enum-init ecn vnm tag args (Ty/t-enum enm)) has-exp expected sp
+                $let ((fslot (Map/find-slot (ref (. ck fns)) head)))
+                  $when (>= fslot (. (. ck fns) cap))
+                    fail-str2! (ref ck) sp "NameError: unknown function or constructor '" (Str/as-cstr head) "'"
+                  $let ((fcn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) cname)))))
+                        (is-ext ($unsafe (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) is-extern)))
+                        (ptys ($unsafe (clone-ty-vec (ref (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) params)))))
+                        (rty ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) ret)))))
+                        (narg (- (Vec/len xs) (cast 1 usize))))
+                    $when ($and is-ext (not (. ck in-unsafe)))
+                      fail-str2! (ref ck) sp "SafetyError: calling extern C function '" (Str/as-cstr head) "' requires $unsafe"
+                    $when (!= narg (Vec/len (ref ptys)))
+                      fail-str2! (ref ck) sp "TypeError: wrong number of arguments to function '" (Str/as-cstr head) "'"
+                    $let ((mut args ({Vec/new IR/ExprIR})))
+                      $loop go ((i (cast 0 usize)))
+                        $when (< i narg)
+                          $let ((a ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (+ i (cast 1 usize)))) (ptr-as-ref (ptr-add (. ptys data) i))))))
+                            Vec/push! (mut args) a
+                          go (+ i (cast 1 usize))
+                      maybe-coerce (ref ck) (IR/mk-call fcn args rty) has-exp expected sp
+
+      ;; =======================================================================
+      ;; Exhaustive $match Checker
+      ;; =======================================================================
+      $: check-match! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-match! ck xs sp has-exp expected)
+        $when (< (Vec/len xs) (cast 3 usize))
+          fail-str! (ref ck) sp "SyntaxError: $match expects scrutinee and at least 1 arm"
+        $let ((scr ($unsafe (infer-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize)))))))
+          $let ((sty (IR/expr-ty (ref scr)))
+                (is-ptr (Ty/is-borrow? (ref sty)))
+                (is-mut (Ty/is-mut-borrow? (ref sty)))
+                (stripped (Ty/strip-borrow (ref sty))))
+            $unless (Ty/is-enum? (ref stripped))
+              fail-str! (ref ck) sp "TypeError: $match scrutinee must be an enum (or Ref/Mut to an enum)"
+            $let ((ename (Ty/ty-name (ref stripped))))
+              check-match-enum! ck xs sp scr is-ptr is-mut (ref ename) has-exp expected
+
+      $: check-match-enum! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span IR/ExprIR bool bool (Ref Str/String) bool (Ref Ty/Ty)) IR/ExprIR)
+      $def! (check-match-enum! ck xs sp scr is-ptr is-mut ename has-exp expected)
+        $let ((eslot (Map/find-slot (ref (. (. ck reg) enums)) ename)))
+          $when (>= eslot (. (. (. ck reg) enums) cap))
+            fail-str2! (ref ck) sp "TypeError: unknown enum '" (Str/as-cstr ename) "'"
+          $let ((nv ($unsafe (Vec/len (ref (. (ptr-as-ref (ptr-add (. (. (. ck reg) enums) vals) eslot)) variants)))))
+                (mut covered ({Vec/new bool}))
+                (mut has-wild false)
+                (mut arms ({Vec/new IR/MatchArm}))
+                (snap (snapshot-moved (ref ck)))
+                (mut union-mv (snapshot-moved (ref ck)))
+                (mut inferred-ty ($if has-exp (Ty/ty-clone expected) (Ty/t-never)))
+                (mut has-res has-exp)
+                (n (Vec/len xs)))
+            $loop cg ((i (cast 0 usize)))
+              $when (< i nv)
+                Vec/push! (mut covered) false
+                cg (+ i (cast 1 usize))
+            $loop ag ((ai (cast 2 usize)))
+              $when (< ai n)
+                restore-moved! ck (ref snap)
+                $let ((arm ($unsafe (check-one-match-arm! ck (ptr-as-ref (ptr-add (. xs data) ai)) ename is-ptr is-mut has-res (ref inferred-ty) (mut covered) (mut has-wild)))))
+                  $let ((aty (IR/expr-ty (box-ref (. arm body)))))
+                    $when ($and (not has-res) (not (Ty/is-never? (ref aty))))
+                      set! inferred-ty (Ty/default-rt-ty (ref aty))
+                      set! has-res true
+                  $let ((cur-mv (snapshot-moved (ref ck)))
+                        (nmv (Vec/len (ref union-mv))))
+                    $loop ug ((mi (cast 0 usize)))
+                      $when (< mi nmv)
+                        $when (Vec/get (ref cur-mv) mi)
+                          Vec/set! (mut union-mv) mi true
+                        ug (+ mi (cast 1 usize))
+                  Vec/push! (mut arms) arm
+                ag (+ ai (cast 1 usize))
+            restore-moved! ck (ref snap)
+            union-moved! ck (ref union-mv)
+            $unless has-wild
+              $loop eg ((vi (cast 0 usize)))
+                $when (< vi nv)
+                  $unless (Vec/get (ref covered) vi)
+                    fail-str2! (ref ck) sp "TypeError: non-exhaustive $match on enum '" (Str/as-cstr ename) "'"
+                  eg (+ vi (cast 1 usize))
+            $let ((res-ty ($if has-res inferred-ty (Ty/t-void))))
+              IR/mk-match scr is-ptr is-mut arms res-ty
+
+      $: check-match-arm-list! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span (Ref Str/String) bool bool bool (Ref Ty/Ty) (Mut {Vec/Vec bool}) (Mut bool)) IR/MatchArm)
+      $def! (check-match-arm-list! ck axs sp ename is-ptr is-mut has-exp expected covered has-wild)
+        $when (< (Vec/len axs) (cast 2 usize))
+          fail-str! (ref ck) sp "SyntaxError: $match arm must be (Pattern body...)"
+        $if ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. axs data) (cast 0 usize))) "_"))
+          $begin
+            set! (deref has-wild) true
+            $let ((body (check-begin! ck axs (cast 1 usize) has-exp expected)))
+              IR/mk-match-arm (Str/from-str "_") (cast 0 usize) ({Vec/new Str/String}) body
+          $unsafe (check-variant-arm! ck (ptr-as-ref (ptr-add (. axs data) (cast 0 usize))) axs sp ename is-ptr is-mut has-exp expected covered)
+
+      $: check-one-match-arm! (fn ((Mut Checker) (Ref Ast/SExpr) (Ref Str/String) bool bool bool (Ref Ty/Ty) (Mut {Vec/Vec bool}) (Mut bool)) IR/MatchArm)
+      $def! (check-one-match-arm! ck arm-e ename is-ptr is-mut has-exp expected covered has-wild)
+        $match arm-e
+          (EList axs sp) (check-match-arm-list! ck axs sp ename is-ptr is-mut has-exp expected covered has-wild)
+          (EInt _ sp) (fail-str! (ref ck) sp "SyntaxError: $match arm must be a list")
+          (EFlt _ sp) (fail-str! (ref ck) sp "SyntaxError: $match arm must be a list")
+          (EBool _ sp) (fail-str! (ref ck) sp "SyntaxError: $match arm must be a list")
+          (EStr _ sp) (fail-str! (ref ck) sp "SyntaxError: $match arm must be a list")
+          (ESym _ sp) (fail-str! (ref ck) sp "SyntaxError: $match arm must be a list")
+
+      $: parse-pat-list! (fn ((Ref Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span (Mut {Vec/Vec Str/String})) Str/String)
+      $def! (parse-pat-list! ck pxs psp pnames)
+        $when (= (Vec/len pxs) (cast 0 usize))
+          fail-str! ck psp "SyntaxError: empty pattern in $match"
+        $let ((vn ($unsafe (expect-sym ck (ptr-as-ref (ptr-add (. pxs data) (cast 0 usize))) "variant name")))
+              (np (Vec/len pxs)))
+          $loop pg ((i (cast 1 usize)))
+            $when (< i np)
+              Vec/push! pnames ($unsafe (expect-sym ck (ptr-as-ref (ptr-add (. pxs data) i)) "pattern binding"))
+              pg (+ i (cast 1 usize))
+          $begin vn
+
+      $: check-variant-arm! (fn ((Mut Checker) (Ref Ast/SExpr) (Ref {Vec/Vec Ast/SExpr}) Ast/Span (Ref Str/String) bool bool bool (Ref Ty/Ty) (Mut {Vec/Vec bool})) IR/MatchArm)
+      $def! (check-variant-arm! ck pat axs sp ename is-ptr is-mut has-exp expected covered)
+        $let* ((mut pnames ({Vec/new Str/String}))
+               (vname ($match pat
+                        ((ESym s _) (Str/clone s))
+                        ((EList pxs psp) (parse-pat-list! (ref ck) pxs psp (mut pnames)))
+                        ((EInt _ psp) (fail-str! (ref ck) psp "SyntaxError: invalid $match pattern"))
+                        ((EFlt _ psp) (fail-str! (ref ck) psp "SyntaxError: invalid $match pattern"))
+                        ((EBool _ psp) (fail-str! (ref ck) psp "SyntaxError: invalid $match pattern"))
+                        ((EStr _ psp) (fail-str! (ref ck) psp "SyntaxError: invalid $match pattern")))))
+          $let ((vslot (Map/find-slot (ref (. ck variants)) (ref vname))))
+            $when (>= vslot (. (. ck variants) cap))
+              fail-str2! (ref ck) sp "NameError: unknown enum variant '" (Str/as-cstr (ref vname)) "'"
+            $let ((ve ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) enum-name)))))
+                  (tag ($unsafe (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) tag)))
+                  (ftys ($unsafe (clone-ty-vec (ref (. (ptr-as-ref (ptr-add (. (. ck variants) vals) vslot)) fields))))))
+              $unless (str-eq? (ref ve) ename)
+                fail-str2! (ref ck) sp "TypeError: variant '" (Str/as-cstr (ref vname)) "' does not belong to matched enum"
+              $when (!= (Vec/len (ref pnames)) (Vec/len (ref ftys)))
+                fail-str2! (ref ck) sp "TypeError: wrong number of bindings for variant '" (Str/as-cstr (ref vname)) "'"
+              Vec/set! covered tag true
+              $let ((base (Vec/len (ref (. ck vars))))
+                    (mut cnames ({Vec/new Str/String}))
+                    (nf (Vec/len (ref pnames))))
+                set! (. ck scope-depth) (+ (. ck scope-depth) (cast 1 usize))
+                $loop bg ((i (cast 0 usize)))
+                  $when (< i nf)
+                    $let ((pnm ($unsafe (Str/clone (ptr-as-ref (ptr-add (. pnames data) i)))))
+                          (fty ($unsafe (Ty/ty-clone (ptr-as-ref (ptr-add (. ftys data) i))))))
+                      $if (Str/eq-str? (ref pnm) "_")
+                        Vec/push! (mut cnames) (Str/from-str "_")
+                        $let ((cn (fresh-local-cname! ck (ref pnm)))
+                              (bty ($if ($and is-ptr (not (Ty/ty-is-copy? (ref (. ck reg)) (ref fty)))) ($if is-mut (Ty/t-mut fty) (Ty/t-ref fty)) fty)))
+                          $let ((ow ($and (not is-ptr) (Ty/ty-needs-drop? (ref (. ck reg)) (ref bty)))))
+                            Vec/push! (mut (. ck vars)) (VarEntry pnm (Str/clone (ref cn)) bty is-mut false ow (. ck scope-depth))
+                            Vec/push! (mut cnames) cn
+                    bg (+ i (cast 1 usize))
+                $let ((raw-body (check-begin! ck axs (cast 1 usize) has-exp expected))
+                      (drops (pop-vars-collect-drops! ck base)))
+                  set! (. ck scope-depth) (- (. ck scope-depth) (cast 1 usize))
+                  $let ((rbt (IR/expr-ty (ref raw-body))))
+                    $let ((body ($if (> (Vec/len (ref drops)) (cast 0 usize)) (IR/mk-let ({Vec/new IR/LetBind}) raw-body drops rbt) raw-body)))
+                      IR/mk-match-arm vname tag cnames body
+
+      ;; =======================================================================
+      ;; Pass 3: Check Function Bodies & Global Initializers
+      ;; =======================================================================
+      $: pass3-forms! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (pass3-forms! ck forms)
+        $let ((n (Vec/len forms)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe
+                pass3-one! ck (ptr-as-ref (ptr-add (. forms data) i))
+              go (+ i (cast 1 usize))
+
+      $: pass3-begin! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (pass3-begin! ck xs)
+        $let ((n (Vec/len xs)))
+          $loop bg ((i (cast 1 usize)))
+            $when (< i n)
+              $unsafe
+                pass3-one! ck (ptr-as-ref (ptr-add (. xs data) i))
+              bg (+ i (cast 1 usize))
+
+      $: pass3-list! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) void)
+      $def! (pass3-list! ck xs sp)
+        $let ((n (Vec/len xs)))
+          $when (> n (cast 0 usize))
+            $cond
+              ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "$begin")) (pass3-begin! ck xs)
+              ($and ($or ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "$def!")) ($unsafe (Ast/is-sym? (ptr-as-ref (ptr-add (. xs data) (cast 0 usize))) "$def-mut!"))) (>= n (cast 3 usize))) (pass3-def! ck xs sp)
+              true ($begin)
+
+      $: pass3-one! (fn ((Mut Checker) (Ref Ast/SExpr)) void)
+      $def! (pass3-one! ck form)
+        $match form
+          (EList xs sp) (pass3-list! ck xs sp)
+          (EInt _ _) ($begin)
+          (EFlt _ _) ($begin)
+          (EBool _ _) ($begin)
+          (EStr _ _) ($begin)
+          (ESym _ _) ($begin)
+
+      $: check-global-init! (fn ((Mut Checker) (Ref Str/String) (Ref {Vec/Vec Ast/SExpr})) void)
+      $def! (check-global-init! ck gnm xs)
+        $let ((gslot (Map/find-slot (ref (. ck globals)) gnm)))
+          $when (< gslot (. (. ck globals) cap))
+            $let ((gcn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck globals) vals) gslot)) cname)))))
+                  (gty ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. ck globals) vals) gslot)) ty))))))
+              $let ((init-ir ($unsafe (check-expr! ck (ptr-as-ref (ptr-add (. xs data) (cast 2 usize))) (ref gty)))))
+                Vec/push! (mut (. ck global-irs)) (IR/GlobalIR (Str/clone gnm) gcn gty init-ir)
+
+      $: pass3-def-lhs! (fn ((Mut Checker) (Ref Ast/SExpr) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) void)
+      $def! (pass3-def-lhs! ck lhs xs sp)
+        $match lhs
+          (EList lxs lsp) (check-fn-def! ck lxs xs lsp)
+          (ESym gnm _) (check-global-init! ck gnm xs)
+          (EInt _ _) ($begin)
+          (EFlt _ _) ($begin)
+          (EBool _ _) ($begin)
+          (EStr _ _) ($begin)
+
+      $: pass3-def! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) void)
+      $def! (pass3-def! ck xs sp)
+        $unsafe
+          pass3-def-lhs! ck (ptr-as-ref (ptr-add (. xs data) (cast 1 usize))) xs sp
+
+      $: check-fn-def! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr}) (Ref {Vec/Vec Ast/SExpr}) Ast/Span) void)
+      $def! (check-fn-def! ck lxs xs sp)
+        $when (= (Vec/len lxs) (cast 0 usize))
+          fail-str! (ref ck) sp "SyntaxError: empty function header in $def!"
+        $let ((fname ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. lxs data) (cast 0 usize))) "function name"))))
+          $let ((fslot (Map/find-slot (ref (. ck fns)) (ref fname))))
+            $when (>= fslot (. (. ck fns) cap))
+              fail-str2! (ref ck) sp "TypeError: missing $: type signature for function '" (Str/as-cstr (ref fname)) "'"
+            $let ((fcn ($unsafe (Str/clone (ref (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) cname)))))
+                  (ptys ($unsafe (clone-ty-vec (ref (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) params)))))
+                  (rty ($unsafe (Ty/ty-clone (ref (. (ptr-as-ref (ptr-add (. (. ck fns) vals) fslot)) ret)))))
+                  (np (- (Vec/len lxs) (cast 1 usize))))
+              $when (!= np (Vec/len (ref ptys)))
+                fail-str2! (ref ck) sp "TypeError: parameter count mismatch with $: signature for '" (Str/as-cstr (ref fname)) "'"
+              set-str-field! (mut (. ck cur-fn)) (Str/clone (ref fname))
+              $let ((base (Vec/len (ref (. ck vars))))
+                    (mut params ({Vec/new IR/ParamDef})))
+                set! (. ck scope-depth) (cast 1 usize)
+                $loop pg ((i (cast 0 usize)))
+                  $when (< i np)
+                    $let ((pnm ($unsafe (expect-sym (ref ck) (ptr-as-ref (ptr-add (. lxs data) (+ i (cast 1 usize)))) "parameter name")))
+                          (pty ($unsafe (Ty/ty-clone (ptr-as-ref (ptr-add (. ptys data) i))))))
+                      $let ((pcn (make-param-cname (ref pnm)))
+                            (ow (Ty/ty-needs-drop? (ref (. ck reg)) (ref pty))))
+                        Vec/push! (mut (. ck vars)) (VarEntry pnm (Str/clone (ref pcn)) (Ty/ty-clone (ref pty)) false false ow (cast 1 usize))
+                        Vec/push! (mut params) (IR/ParamDef pcn pty)
+                    pg (+ i (cast 1 usize))
+                $let ((raw-body (check-begin! ck xs (cast 2 usize) true (ref rty)))
+                      (drops (pop-vars-collect-drops! ck base)))
+                  set! (. ck scope-depth) (cast 0 usize)
+                  set-str-field! (mut (. ck cur-fn)) (Str/new)
+                  $let ((body ($if (> (Vec/len (ref drops)) (cast 0 usize)) (IR/mk-let ({Vec/new IR/LetBind}) raw-body drops (Ty/ty-clone (ref rty))) raw-body)))
+                    Vec/push! (mut (. ck fn-irs)) (IR/FnIR fname fcn params rty body)
+
+      ;; =======================================================================
+      ;; Public Entry Points: check-program-with! & check-program!
+      ;; =======================================================================
+      $: check-program-with! (fn ((Mut Checker) (Ref {Vec/Vec Ast/SExpr})) IR/ProgramIR)
+      $def! (check-program-with! ck forms)
+        pass1-forms! ck forms
+        pass2-forms! ck forms
+        pass3-forms! ck forms
+        $unsafe
+          $let ((preg (cast (mut (. ck reg)) (MutPtr Ty/TypeRegistry)))
+                (pext (cast (mut (. ck externs)) (MutPtr {Vec/Vec IR/ExternFnIR})))
+                (pglb (cast (mut (. ck global-irs)) (MutPtr {Vec/Vec IR/GlobalIR})))
+                (pfns (cast (mut (. ck fn-irs)) (MutPtr {Vec/Vec IR/FnIR}))))
+            $let ((reg (ptr-read preg))
+                  (exts (ptr-read pext))
+                  (glbs (ptr-read pglb))
+                  (fns (ptr-read pfns)))
+              ptr-write! preg (Ty/new-registry)
+              ptr-write! pext ({Vec/new IR/ExternFnIR})
+              ptr-write! pglb ({Vec/new IR/GlobalIR})
+              ptr-write! pfns ({Vec/new IR/FnIR})
+              IR/ProgramIR reg exts glbs fns
+
+      $: check-program! (fn ((Ref {Vec/Vec Ast/SExpr})) IR/ProgramIR)
+      $def! (check-program! forms)
+        $let ((mut ck (new-checker)))
+          check-program-with! (mut ck) forms

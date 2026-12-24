@@ -1,0 +1,836 @@
+;; sys/selfhost/types.opi - Self-Hosted Opus-Sys Type System & C11 Type Mapping
+;; Zero-GC recursive $enum Ty + TypeRegistry for named structs/enums (supports recursion cleanly!).
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+  $def! Str ($load "sys/std/string.opi")
+  $def! Vec ($load "sys/std/vec.opi")
+  $def! Map ($load "sys/std/hashmap.opi")
+
+  $pub
+    ;; Primitive type codes:
+    ;;  0=void, 1=bool, 2=i8, 3=u8, 4=i16, 5=u16, 6=i32, 7=u32,
+    ;;  8=i64, 9=u64, 10=isize, 11=usize, 12=f32, 13=f64, 14=str, 15=never
+    $def! Ty
+      $enum
+        TPrim i32
+        TComptimeInt
+        TComptimeFlt
+        TRef      (Box Ty)
+        TMut      (Box Ty)
+        TPtr      (Box Ty)
+        TMutPtr   (Box Ty)
+        TBox      (Box Ty)
+        TSlice    (Box Ty)
+        TMutSlice (Box Ty)
+        TArray    (Box Ty) usize
+        TStruct   Str/String
+        TEnum     Str/String
+        TFn       {Vec/Vec Ty} (Box Ty)
+
+    $def! FieldDef
+      $struct
+        $: name Str/String
+        $: ty   Ty
+
+    $def! StructDef
+      $struct
+        $: name   Str/String
+        $: cname  Str/String
+        $: fields {Vec/Vec FieldDef}
+
+    $def! VariantDef
+      $struct
+        $: name   Str/String
+        $: tag    usize
+        $: fields {Vec/Vec Ty}
+
+    $def! EnumDef
+      $struct
+        $: name     Str/String
+        $: cname    Str/String
+        $: variants {Vec/Vec VariantDef}
+
+    $def! TypeRegistry
+      $struct
+        $: structs      {Map/HashMap Str/String StructDef}
+        $: struct-order {Vec/Vec Str/String}
+        $: enums        {Map/HashMap Str/String EnumDef}
+        $: enum-order   {Vec/Vec Str/String}
+        $: slice-types  {Vec/Vec Ty}
+        $: slice-seen   {Map/HashMap Str/String bool}
+        $: drop-types   {Vec/Vec Ty}
+        $: drop-seen    {Map/HashMap Str/String bool}
+
+    $eff (Alloc)
+      $: new-registry (fn () TypeRegistry)
+      $def! (new-registry)
+        $let ((s ({Map/new Str/String StructDef}))
+              (so ({Vec/new Str/String}))
+              (e ({Map/new Str/String EnumDef}))
+              (eo ({Vec/new Str/String}))
+              (st ({Vec/new Ty}))
+              (ss ({Map/new Str/String bool}))
+              (dt ({Vec/new Ty}))
+              (ds ({Map/new Str/String bool})))
+          TypeRegistry s so e eo st ss dt ds
+
+      $: t-ref (fn (Ty) Ty)
+      $def! (t-ref inner) (TRef (box-new inner))
+      $: t-mut (fn (Ty) Ty)
+      $def! (t-mut inner) (TMut (box-new inner))
+      $: t-ptr (fn (Ty) Ty)
+      $def! (t-ptr inner) (TPtr (box-new inner))
+      $: t-mut-ptr (fn (Ty) Ty)
+      $def! (t-mut-ptr inner) (TMutPtr (box-new inner))
+      $: t-box (fn (Ty) Ty)
+      $def! (t-box inner) (TBox (box-new inner))
+      $: t-slice (fn (Ty) Ty)
+      $def! (t-slice inner) (TSlice (box-new inner))
+      $: t-mut-slice (fn (Ty) Ty)
+      $def! (t-mut-slice inner) (TMutSlice (box-new inner))
+      $: t-array (fn (Ty usize) Ty)
+      $def! (t-array inner n) (TArray (box-new inner) n)
+      $: t-fn (fn ({Vec/Vec Ty} Ty) Ty)
+      $def! (t-fn ps ret) (TFn ps (box-new ret))
+
+    ;; Pure Ty constructors (no Alloc)
+    $: t-prim (fn (i32) Ty)
+    $def! (t-prim k) (TPrim k)
+    $: t-void (fn () Ty)
+    $def! (t-void) (TPrim 0)
+    $: t-bool (fn () Ty)
+    $def! (t-bool) (TPrim 1)
+    $: t-u8 (fn () Ty)
+    $def! (t-u8) (TPrim 3)
+    $: t-i32 (fn () Ty)
+    $def! (t-i32) (TPrim 6)
+    $: t-i64 (fn () Ty)
+    $def! (t-i64) (TPrim 8)
+    $: t-u64 (fn () Ty)
+    $def! (t-u64) (TPrim 9)
+    $: t-usize (fn () Ty)
+    $def! (t-usize) (TPrim 11)
+    $: t-f64 (fn () Ty)
+    $def! (t-f64) (TPrim 13)
+    $: t-str (fn () Ty)
+    $def! (t-str) (TPrim 14)
+    $: t-never (fn () Ty)
+    $def! (t-never) (TPrim 15)
+    $: t-ct-int (fn () Ty)
+    $def! (t-ct-int) ($begin TComptimeInt)
+    $: t-ct-flt (fn () Ty)
+    $def! (t-ct-flt) ($begin TComptimeFlt)
+    $: t-struct (fn (Str/String) Ty)
+    $def! (t-struct nm) (TStruct nm)
+    $: t-enum (fn (Str/String) Ty)
+    $def! (t-enum nm) (TEnum nm)
+
+    ;; Primitive predicates
+    $: is-prim? (fn ((Ref Ty) i32) bool)
+    $def! (is-prim? t k)
+      $match t
+        (TPrim p) (= p k)
+        TComptimeInt false
+        TComptimeFlt false
+        (TRef _) false
+        (TMut _) false
+        (TPtr _) false
+        (TMutPtr _) false
+        (TBox _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-void? (fn ((Ref Ty)) bool)
+    $def! (is-void? t) (is-prim? t 0)
+    $: is-bool? (fn ((Ref Ty)) bool)
+    $def! (is-bool? t) (is-prim? t 1)
+    $: is-never? (fn ((Ref Ty)) bool)
+    $def! (is-never? t) (is-prim? t 15)
+
+    $: is-ct-int? (fn ((Ref Ty)) bool)
+    $def! (is-ct-int? t)
+      $match t
+        TComptimeInt true
+        (TPrim _) false
+        TComptimeFlt false
+        (TRef _) false
+        (TMut _) false
+        (TPtr _) false
+        (TMutPtr _) false
+        (TBox _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-ct-flt? (fn ((Ref Ty)) bool)
+    $def! (is-ct-flt? t)
+      $match t
+        TComptimeFlt true
+        (TPrim _) false
+        TComptimeInt false
+        (TRef _) false
+        (TMut _) false
+        (TPtr _) false
+        (TMutPtr _) false
+        (TBox _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-int-prim? (fn ((Ref Ty)) bool)
+    $def! (is-int-prim? t)
+      $match t
+        (TPrim p) ($and (>= p 2) (<= p 11))
+        TComptimeInt false
+        TComptimeFlt false
+        (TRef _) false
+        (TMut _) false
+        (TPtr _) false
+        (TMutPtr _) false
+        (TBox _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-flt-prim? (fn ((Ref Ty)) bool)
+    $def! (is-flt-prim? t)
+      $match t
+        (TPrim p) ($or (= p 12) (= p 13))
+        TComptimeInt false
+        TComptimeFlt false
+        (TRef _) false
+        (TMut _) false
+        (TPtr _) false
+        (TMutPtr _) false
+        (TBox _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-num-prim? (fn ((Ref Ty)) bool)
+    $def! (is-num-prim? t)
+      $or (is-int-prim? t) (is-flt-prim? t)
+
+    $: is-borrow? (fn ((Ref Ty)) bool)
+    $def! (is-borrow? t)
+      $match t
+        (TRef _) true
+        (TMut _) true
+        (TPrim _) false
+        TComptimeInt false
+        TComptimeFlt false
+        (TPtr _) false
+        (TMutPtr _) false
+        (TBox _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-mut-borrow? (fn ((Ref Ty)) bool)
+    $def! (is-mut-borrow? t)
+      $match t
+        (TMut _) true
+        (TRef _) false
+        (TPrim _) false
+        TComptimeInt false
+        TComptimeFlt false
+        (TPtr _) false
+        (TMutPtr _) false
+        (TBox _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-raw-ptr? (fn ((Ref Ty)) bool)
+    $def! (is-raw-ptr? t)
+      $match t
+        (TPtr _) true
+        (TMutPtr _) true
+        (TPrim _) false
+        TComptimeInt false
+        TComptimeFlt false
+        (TRef _) false
+        (TMut _) false
+        (TBox _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-mut-ptr? (fn ((Ref Ty)) bool)
+    $def! (is-mut-ptr? t)
+      $match t
+        (TMutPtr _) true
+        (TPtr _) false
+        (TPrim _) false
+        TComptimeInt false
+        TComptimeFlt false
+        (TRef _) false
+        (TMut _) false
+        (TBox _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-slice? (fn ((Ref Ty)) bool)
+    $def! (is-slice? t)
+      $match t
+        (TSlice _) true
+        (TMutSlice _) true
+        (TPrim _) false
+        TComptimeInt false
+        TComptimeFlt false
+        (TRef _) false
+        (TMut _) false
+        (TPtr _) false
+        (TMutPtr _) false
+        (TBox _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-mut-slice? (fn ((Ref Ty)) bool)
+    $def! (is-mut-slice? t)
+      $match t
+        (TMutSlice _) true
+        (TSlice _) false
+        (TPrim _) false
+        TComptimeInt false
+        TComptimeFlt false
+        (TRef _) false
+        (TMut _) false
+        (TPtr _) false
+        (TMutPtr _) false
+        (TBox _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-box? (fn ((Ref Ty)) bool)
+    $def! (is-box? t)
+      $match t
+        (TBox _) true
+        (TPrim _) false
+        TComptimeInt false
+        TComptimeFlt false
+        (TRef _) false
+        (TMut _) false
+        (TPtr _) false
+        (TMutPtr _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TArray _ _) false
+        (TStruct _) false
+        (TEnum _) false
+        (TFn _ _) false
+
+    $: is-independent? (fn ((Ref Ty)) bool)
+    $def! (is-independent? t)
+      $match t
+        (TRef _) false
+        (TMut _) false
+        (TSlice _) false
+        (TMutSlice _) false
+        (TPrim _) true
+        TComptimeInt true
+        TComptimeFlt true
+        (TPtr _) true
+        (TMutPtr _) true
+        (TBox _) true
+        (TArray _ _) true
+        (TStruct _) true
+        (TEnum _) true
+        (TFn _ _) true
+
+    $: lookup-prim-code (fn ((Ref Str/String)) i32)
+    $def! (lookup-prim-code s)
+      $cond
+        (Str/eq-str? s "void") 0
+        (Str/eq-str? s "bool") 1
+        (Str/eq-str? s "i8") 2
+        (Str/eq-str? s "u8") 3
+        (Str/eq-str? s "i16") 4
+        (Str/eq-str? s "u16") 5
+        (Str/eq-str? s "i32") 6
+        (Str/eq-str? s "u32") 7
+        (Str/eq-str? s "i64") 8
+        (Str/eq-str? s "u64") 9
+        (Str/eq-str? s "isize") 10
+        (Str/eq-str? s "usize") 11
+        (Str/eq-str? s "f32") 12
+        (Str/eq-str? s "f64") 13
+        (Str/eq-str? s "str") 14
+        (Str/eq-str? s "never") 15
+        true -1
+
+    $: prim-name (fn (i32) str)
+    $def! (prim-name k)
+      $cond
+        (= k 0) "void"
+        (= k 1) "bool"
+        (= k 2) "i8"
+        (= k 3) "u8"
+        (= k 4) "i16"
+        (= k 5) "u16"
+        (= k 6) "i32"
+        (= k 7) "u32"
+        (= k 8) "i64"
+        (= k 9) "u64"
+        (= k 10) "isize"
+        (= k 11) "usize"
+        (= k 12) "f32"
+        (= k 13) "f64"
+        (= k 14) "str"
+        (= k 15) "never"
+        true "void"
+
+    $: prim-c-name (fn (i32) str)
+    $def! (prim-c-name k)
+      $cond
+        (= k 0) "void"
+        (= k 1) "bool"
+        (= k 2) "int8_t"
+        (= k 3) "uint8_t"
+        (= k 4) "int16_t"
+        (= k 5) "uint16_t"
+        (= k 6) "int32_t"
+        (= k 7) "uint32_t"
+        (= k 8) "int64_t"
+        (= k 9) "uint64_t"
+        (= k 10) "intptr_t"
+        (= k 11) "size_t"
+        (= k 12) "float"
+        (= k 13) "double"
+        (= k 14) "const char *"
+        (= k 15) "void"
+        true "void"
+
+    ;; Structural type equality
+    $: ty-eq? (fn ((Ref Ty) (Ref Ty)) bool)
+    $def! (ty-eq? a b)
+      $match a
+        (TPrim ka) ($match b ((TPrim kb) (= ka kb)) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TMut _) false) ((TPtr _) false) ((TMutPtr _) false) ((TBox _) false) ((TSlice _) false) ((TMutSlice _) false) ((TArray _ _) false) ((TStruct _) false) ((TEnum _) false) ((TFn _ _) false))
+        TComptimeInt (is-ct-int? b)
+        TComptimeFlt (is-ct-flt? b)
+        (TRef ia) ($match b ((TRef ib) (ty-eq? (box-ref ia) (box-ref ib))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TMut _) false) ((TPtr _) false) ((TMutPtr _) false) ((TBox _) false) ((TSlice _) false) ((TMutSlice _) false) ((TArray _ _) false) ((TStruct _) false) ((TEnum _) false) ((TFn _ _) false))
+        (TMut ia) ($match b ((TMut ib) (ty-eq? (box-ref ia) (box-ref ib))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TPtr _) false) ((TMutPtr _) false) ((TBox _) false) ((TSlice _) false) ((TMutSlice _) false) ((TArray _ _) false) ((TStruct _) false) ((TEnum _) false) ((TFn _ _) false))
+        (TPtr ia) ($match b ((TPtr ib) (ty-eq? (box-ref ia) (box-ref ib))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TMut _) false) ((TMutPtr _) false) ((TBox _) false) ((TSlice _) false) ((TMutSlice _) false) ((TArray _ _) false) ((TStruct _) false) ((TEnum _) false) ((TFn _ _) false))
+        (TMutPtr ia) ($match b ((TMutPtr ib) (ty-eq? (box-ref ia) (box-ref ib))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TMut _) false) ((TPtr _) false) ((TBox _) false) ((TSlice _) false) ((TMutSlice _) false) ((TArray _ _) false) ((TStruct _) false) ((TEnum _) false) ((TFn _ _) false))
+        (TBox ia) ($match b ((TBox ib) (ty-eq? (box-ref ia) (box-ref ib))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TMut _) false) ((TPtr _) false) ((TMutPtr _) false) ((TSlice _) false) ((TMutSlice _) false) ((TArray _ _) false) ((TStruct _) false) ((TEnum _) false) ((TFn _ _) false))
+        (TSlice ia) ($match b ((TSlice ib) (ty-eq? (box-ref ia) (box-ref ib))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TMut _) false) ((TPtr _) false) ((TMutPtr _) false) ((TBox _) false) ((TMutSlice _) false) ((TArray _ _) false) ((TStruct _) false) ((TEnum _) false) ((TFn _ _) false))
+        (TMutSlice ia) ($match b ((TMutSlice ib) (ty-eq? (box-ref ia) (box-ref ib))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TMut _) false) ((TPtr _) false) ((TMutPtr _) false) ((TBox _) false) ((TSlice _) false) ((TArray _ _) false) ((TStruct _) false) ((TEnum _) false) ((TFn _ _) false))
+        (TArray ia na) ($match b ((TArray ib nb) ($and (= na nb) (ty-eq? (box-ref ia) (box-ref ib)))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TMut _) false) ((TPtr _) false) ((TMutPtr _) false) ((TBox _) false) ((TSlice _) false) ((TMutSlice _) false) ((TStruct _) false) ((TEnum _) false) ((TFn _ _) false))
+        (TStruct sa) ($match b ((TStruct sb) (Str/eq-str? sa (Str/as-cstr sb))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TMut _) false) ((TPtr _) false) ((TMutPtr _) false) ((TBox _) false) ((TSlice _) false) ((TMutSlice _) false) ((TArray _ _) false) ((TEnum _) false) ((TFn _ _) false))
+        (TEnum ea) ($match b ((TEnum eb) (Str/eq-str? ea (Str/as-cstr eb))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TMut _) false) ((TPtr _) false) ((TMutPtr _) false) ((TBox _) false) ((TSlice _) false) ((TMutSlice _) false) ((TArray _ _) false) ((TStruct _) false) ((TFn _ _) false))
+        (TFn pa ra) ($match b ((TFn pb rb) ($if (!= (Vec/len pa) (Vec/len pb)) false ($and (ty-eq? (box-ref ra) (box-ref rb)) ($let ((n (Vec/len pa))) ($loop go ((i (cast 0 usize))) ($if (< i n) ($if ($unsafe (ty-eq? (ptr-as-ref (ptr-add (. pa data) i)) (ptr-as-ref (ptr-add (. pb data) i)))) (go (+ i (cast 1 usize))) false) true)))))) ((TPrim _) false) (TComptimeInt false) (TComptimeFlt false) ((TRef _) false) ((TMut _) false) ((TPtr _) false) ((TMutPtr _) false) ((TBox _) false) ((TSlice _) false) ((TMutSlice _) false) ((TArray _ _) false) ((TStruct _) false) ((TEnum _) false))
+
+    ;; Copy / Needs-Drop queries (bounded depth for recursive structs/enums!)
+    $: ty-needs-drop-d? (fn ((Ref TypeRegistry) (Ref Ty) i32) bool)
+    $def! (ty-needs-drop-d? reg t depth)
+      $if (<= depth 0)
+        $begin false
+        $match t
+          (TBox _) true
+          (TPrim _) false
+          TComptimeInt false
+          TComptimeFlt false
+          (TRef _) false
+          (TMut _) false
+          (TPtr _) false
+          (TMutPtr _) false
+          (TSlice _) false
+          (TMutSlice _) false
+          (TArray inner _) (ty-needs-drop-d? reg (box-ref inner) (- depth 1))
+          (TStruct nm) ($let ((slot (Map/find-slot (ref (. reg structs)) nm))) ($if (< slot (. (. reg structs) cap)) ($unsafe (struct-needs-drop? reg (ptr-as-ref (ptr-add (. (. reg structs) vals) slot)) (- depth 1))) false))
+          (TEnum nm) ($let ((slot (Map/find-slot (ref (. reg enums)) nm))) ($if (< slot (. (. reg enums) cap)) ($unsafe (enum-needs-drop? reg (ptr-as-ref (ptr-add (. (. reg enums) vals) slot)) (- depth 1))) false))
+          (TFn _ _) false
+
+    $: struct-needs-drop? (fn ((Ref TypeRegistry) (Ref StructDef) i32) bool)
+    $def! (struct-needs-drop? reg sd depth)
+      $let ((n (Vec/len (ref (. sd fields)))))
+        $loop go ((i (cast 0 usize)))
+          $if (< i n)
+            $if ($unsafe (ty-needs-drop-d? reg (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) ty)) depth))
+              $begin true
+              go (+ i (cast 1 usize))
+            $begin false
+
+    $: enum-needs-drop? (fn ((Ref TypeRegistry) (Ref EnumDef) i32) bool)
+    $def! (enum-needs-drop? reg ed depth)
+      $let ((nv (Vec/len (ref (. ed variants)))))
+        $loop vgo ((vi (cast 0 usize)))
+          $if (< vi nv)
+            $if ($unsafe (variant-needs-drop? reg (ptr-as-ref (ptr-add (. (. ed variants) data) vi)) depth))
+              $begin true
+              vgo (+ vi (cast 1 usize))
+            $begin false
+
+    $: variant-needs-drop? (fn ((Ref TypeRegistry) (Ref VariantDef) i32) bool)
+    $def! (variant-needs-drop? reg vd depth)
+      $let ((nf (Vec/len (ref (. vd fields)))))
+        $loop fgo ((fi (cast 0 usize)))
+          $if (< fi nf)
+            $if ($unsafe (ty-needs-drop-d? reg (ptr-as-ref (ptr-add (. (. vd fields) data) fi)) depth))
+              $begin true
+              fgo (+ fi (cast 1 usize))
+            $begin false
+
+    $: ty-needs-drop? (fn ((Ref TypeRegistry) (Ref Ty)) bool)
+    $def! (ty-needs-drop? reg t)
+      ty-needs-drop-d? reg t 16
+
+    $: ty-is-copy? (fn ((Ref TypeRegistry) (Ref Ty)) bool)
+    $def! (ty-is-copy? reg t)
+      $match t
+        (TMut _) false
+        (TMutSlice _) false
+        (TBox _) false
+        (TPrim _) true
+        TComptimeInt true
+        TComptimeFlt true
+        (TRef _) true
+        (TPtr _) true
+        (TMutPtr _) true
+        (TSlice _) true
+        (TArray _ _) (not (ty-needs-drop? reg t))
+        (TStruct _) (not (ty-needs-drop? reg t))
+        (TEnum _) (not (ty-needs-drop? reg t))
+        (TFn _ _) true
+
+    $eff (Alloc)
+      $: ty-clone (fn ((Ref Ty)) Ty)
+      $def! (ty-clone t)
+        $match t
+          (TPrim k) (TPrim k)
+          TComptimeInt ($begin TComptimeInt)
+          TComptimeFlt ($begin TComptimeFlt)
+          (TRef inner) (t-ref (ty-clone (box-ref inner)))
+          (TMut inner) (t-mut (ty-clone (box-ref inner)))
+          (TPtr inner) (t-ptr (ty-clone (box-ref inner)))
+          (TMutPtr inner) (t-mut-ptr (ty-clone (box-ref inner)))
+          (TBox inner) (t-box (ty-clone (box-ref inner)))
+          (TSlice inner) (t-slice (ty-clone (box-ref inner)))
+          (TMutSlice inner) (t-mut-slice (ty-clone (box-ref inner)))
+          (TArray inner n) (t-array (ty-clone (box-ref inner)) n)
+          (TStruct nm) (TStruct (Str/clone nm))
+          (TEnum nm) (TEnum (Str/clone nm))
+          (TFn ps ret) ($let ((mut cps ({Vec/with-cap Ty} (Vec/len ps))) (n (Vec/len ps))) ($loop go ((i (cast 0 usize))) ($when (< i n) ($unsafe (Vec/push! (mut cps) (ty-clone (ptr-as-ref (ptr-add (. ps data) i))))) (go (+ i (cast 1 usize))))) (t-fn cps (ty-clone (box-ref ret))))
+
+      $: default-rt-ty (fn ((Ref Ty)) Ty)
+      $def! (default-rt-ty t)
+        $match t
+          TComptimeInt (t-i64)
+          TComptimeFlt (t-f64)
+          (TPrim k) (TPrim k)
+          (TRef _) (ty-clone t)
+          (TMut _) (ty-clone t)
+          (TPtr _) (ty-clone t)
+          (TMutPtr _) (ty-clone t)
+          (TBox _) (ty-clone t)
+          (TSlice _) (ty-clone t)
+          (TMutSlice _) (ty-clone t)
+          (TArray _ _) (ty-clone t)
+          (TStruct _) (ty-clone t)
+          (TEnum _) (ty-clone t)
+          (TFn _ _) (ty-clone t)
+
+      $: strip-borrow (fn ((Ref Ty)) Ty)
+      $def! (strip-borrow t)
+        $match t
+          (TRef inner) (ty-clone (box-ref inner))
+          (TMut inner) (ty-clone (box-ref inner))
+          (TPrim k) (TPrim k)
+          TComptimeInt ($begin TComptimeInt)
+          TComptimeFlt ($begin TComptimeFlt)
+          (TPtr _) (ty-clone t)
+          (TMutPtr _) (ty-clone t)
+          (TBox _) (ty-clone t)
+          (TSlice _) (ty-clone t)
+          (TMutSlice _) (ty-clone t)
+          (TArray _ _) (ty-clone t)
+          (TStruct _) (ty-clone t)
+          (TEnum _) (ty-clone t)
+          (TFn _ _) (ty-clone t)
+
+      $: is-struct? (fn ((Ref Ty)) bool)
+      $def! (is-struct? t)
+        $match t
+          (TStruct _) true
+          (TPrim _) false
+          TComptimeInt false
+          TComptimeFlt false
+          (TRef _) false
+          (TMut _) false
+          (TPtr _) false
+          (TMutPtr _) false
+          (TBox _) false
+          (TSlice _) false
+          (TMutSlice _) false
+          (TArray _ _) false
+          (TEnum _) false
+          (TFn _ _) false
+
+      $: is-enum? (fn ((Ref Ty)) bool)
+      $def! (is-enum? t)
+        $match t
+          (TEnum _) true
+          (TPrim _) false
+          TComptimeInt false
+          TComptimeFlt false
+          (TRef _) false
+          (TMut _) false
+          (TPtr _) false
+          (TMutPtr _) false
+          (TBox _) false
+          (TSlice _) false
+          (TMutSlice _) false
+          (TArray _ _) false
+          (TStruct _) false
+          (TFn _ _) false
+
+      $: ty-inner (fn ((Ref Ty)) Ty)
+      $def! (ty-inner t)
+        $match t
+          (TRef i) (ty-clone (box-ref i))
+          (TMut i) (ty-clone (box-ref i))
+          (TPtr i) (ty-clone (box-ref i))
+          (TMutPtr i) (ty-clone (box-ref i))
+          (TBox i) (ty-clone (box-ref i))
+          (TSlice i) (ty-clone (box-ref i))
+          (TMutSlice i) (ty-clone (box-ref i))
+          (TArray i _) (ty-clone (box-ref i))
+          (TPrim _) (t-void)
+          TComptimeInt (t-void)
+          TComptimeFlt (t-void)
+          (TStruct _) (t-void)
+          (TEnum _) (t-void)
+          (TFn _ _) (t-void)
+
+      $: ty-name (fn ((Ref Ty)) Str/String)
+      $def! (ty-name t)
+        $match t
+          (TStruct nm) (Str/clone nm)
+          (TEnum nm) (Str/clone nm)
+          (TPrim _) (Str/new)
+          TComptimeInt (Str/new)
+          TComptimeFlt (Str/new)
+          (TRef _) (Str/new)
+          (TMut _) (Str/new)
+          (TPtr _) (Str/new)
+          (TMutPtr _) (Str/new)
+          (TBox _) (Str/new)
+          (TSlice _) (Str/new)
+          (TMutSlice _) (Str/new)
+          (TArray _ _) (Str/new)
+          (TFn _ _) (Str/new)
+
+      ;; Safe C identifier mangler (matches host sys/types.op conventions!)
+      $: push-mangled! (fn ((Mut Str/String) (Ref Str/String)) void)
+      $def! (push-mangled! out s)
+        $let ((n (Str/len s)))
+          $loop go ((i (cast 0 usize)))
+            $when (< i n)
+              $let ((c (cast (Str/byte-at s i) i32)))
+                $cond
+                  ($or ($and (>= c 97) (<= c 122)) ($or ($and (>= c 65) (<= c 90)) ($or ($and (>= c 48) (<= c 57)) (= c 95)))) (Str/push-byte! out (cast c u8))
+                  (= c 45) (Str/push-byte! out (cast 95 u8))
+                  (= c 33) (Str/push-str! out "_bang")
+                  (= c 63) (Str/push-str! out "_q")
+                  (= c 47) (Str/push-str! out "__")
+                  (= c 43) (Str/push-str! out "_add")
+                  (= c 42) (Str/push-str! out "_mul")
+                  (= c 60) (Str/push-str! out "_lt")
+                  (= c 62) (Str/push-str! out "_gt")
+                  (= c 61) (Str/push-str! out "_eq")
+                  true ($begin (Str/push-str! out "_c") (Str/push-i64! out (cast c i64)))
+              go (+ i (cast 1 usize))
+
+      $: mangle-ident (fn ((Ref Str/String)) Str/String)
+      $def! (mangle-ident s)
+        $let ((mut out (Str/new)))
+          push-mangled! (mut out) s
+          $begin out
+
+      $: ty-to-string-into! (fn ((Mut Str/String) (Ref Ty)) void)
+      $def! (ty-to-string-into! out t)
+        $match t
+          (TPrim k) (Str/push-str! out (prim-name k))
+          TComptimeInt (Str/push-str! out "ComptimeInt")
+          TComptimeFlt (Str/push-str! out "ComptimeFloat")
+          (TRef i) ($begin (Str/push-str! out "(Ref ") (ty-to-string-into! out (box-ref i)) (Str/push-byte! out (cast 41 u8)))
+          (TMut i) ($begin (Str/push-str! out "(Mut ") (ty-to-string-into! out (box-ref i)) (Str/push-byte! out (cast 41 u8)))
+          (TPtr i) ($begin (Str/push-str! out "(Ptr ") (ty-to-string-into! out (box-ref i)) (Str/push-byte! out (cast 41 u8)))
+          (TMutPtr i) ($begin (Str/push-str! out "(MutPtr ") (ty-to-string-into! out (box-ref i)) (Str/push-byte! out (cast 41 u8)))
+          (TBox i) ($begin (Str/push-str! out "(Box ") (ty-to-string-into! out (box-ref i)) (Str/push-byte! out (cast 41 u8)))
+          (TSlice i) ($begin (Str/push-str! out "(Slice ") (ty-to-string-into! out (box-ref i)) (Str/push-byte! out (cast 41 u8)))
+          (TMutSlice i) ($begin (Str/push-str! out "(MutSlice ") (ty-to-string-into! out (box-ref i)) (Str/push-byte! out (cast 41 u8)))
+          (TArray i n) ($begin (Str/push-str! out "(array ") (ty-to-string-into! out (box-ref i)) (Str/push-byte! out (cast 32 u8)) (Str/push-usize! out n) (Str/push-byte! out (cast 41 u8)))
+          (TStruct nm) (Str/push-str! out (Str/as-cstr nm))
+          (TEnum nm) (Str/push-str! out (Str/as-cstr nm))
+          (TFn ps ret) ($begin (Str/push-str! out "(fn (") ($let ((n (Vec/len ps))) ($loop go ((i (cast 0 usize))) ($when (< i n) ($when (> i (cast 0 usize)) (Str/push-byte! out (cast 32 u8))) ($unsafe (ty-to-string-into! out (ptr-as-ref (ptr-add (. ps data) i)))) (go (+ i (cast 1 usize)))))) (Str/push-str! out ") ") (ty-to-string-into! out (box-ref ret)) (Str/push-byte! out (cast 41 u8)))
+
+      $: ty-to-string (fn ((Ref Ty)) Str/String)
+      $def! (ty-to-string t)
+        $let ((mut out (Str/new)))
+          ty-to-string-into! (mut out) t
+          $begin out
+
+      $: slice-cname (fn ((Ref Ty)) Str/String)
+      $def! (slice-cname t)
+        $match t
+          (TSlice inner) ($let ((mut out (Str/from-str "os_slice_")) (is (ty-to-string (box-ref inner)))) (push-mangled! (mut out) (ref is)) out)
+          (TMutSlice inner) ($let ((mut out (Str/from-str "os_mslice_")) (is (ty-to-string (box-ref inner)))) (push-mangled! (mut out) (ref is)) out)
+          (TPrim _) (Str/from-str "os_slice_err")
+          TComptimeInt (Str/from-str "os_slice_err")
+          TComptimeFlt (Str/from-str "os_slice_err")
+          (TRef _) (Str/from-str "os_slice_err")
+          (TMut _) (Str/from-str "os_slice_err")
+          (TPtr _) (Str/from-str "os_slice_err")
+          (TMutPtr _) (Str/from-str "os_slice_err")
+          (TBox _) (Str/from-str "os_slice_err")
+          (TArray _ _) (Str/from-str "os_slice_err")
+          (TStruct _) (Str/from-str "os_slice_err")
+          (TEnum _) (Str/from-str "os_slice_err")
+          (TFn _ _) (Str/from-str "os_slice_err")
+
+      $: drop-fn-name (fn ((Ref Ty)) Str/String)
+      $def! (drop-fn-name t)
+        $let ((mut out (Str/from-str "os_drop_"))
+              (ts (ty-to-string t)))
+          push-mangled! (mut out) (ref ts)
+          $begin out
+
+      ;; Emit C11 type name (East-const everywhere for 0 GCC & Clang warnings!)
+      $: ty-to-c (fn ((Ref TypeRegistry) (Ref Ty)) Str/String)
+      $def! (ty-to-c reg t)
+        $match t
+          (TPrim k) (Str/from-str (prim-c-name k))
+          TComptimeInt (Str/from-str "int64_t")
+          TComptimeFlt (Str/from-str "double")
+          (TRef i) ($let ((mut s (ty-to-c reg (box-ref i)))) (Str/push-str! (mut s) " const *") s)
+          (TMut i) ($let ((mut s (ty-to-c reg (box-ref i)))) (Str/push-str! (mut s) " *") s)
+          (TPtr i) ($let ((mut s (ty-to-c reg (box-ref i)))) (Str/push-str! (mut s) " const *") s)
+          (TMutPtr i) ($let ((mut s (ty-to-c reg (box-ref i)))) (Str/push-str! (mut s) " *") s)
+          (TBox i) ($let ((mut s (ty-to-c reg (box-ref i)))) (Str/push-str! (mut s) " *") s)
+          (TSlice _) (slice-cname t)
+          (TMutSlice _) (slice-cname t)
+          (TArray _ _) (Str/from-str "void")
+          (TStruct nm) ($let ((mut out (Str/from-str "os_"))) (push-mangled! (mut out) nm) out)
+          (TEnum nm) ($let ((mut out (Str/from-str "os_"))) (push-mangled! (mut out) nm) out)
+          (TFn _ _) (Str/from-str "void")
+
+      $: register-slice! (fn ((Mut TypeRegistry) (Ref Ty)) void)
+      $def! (register-slice! reg t)
+        $let ((key (slice-cname t)))
+          $unless (Map/contains? (ref (. reg slice-seen)) (ref key))
+            Map/insert! (mut (. reg slice-seen)) key true
+            Vec/push! (mut (. reg slice-types)) (ty-clone t)
+
+      $: register-drop! (fn ((Mut TypeRegistry) (Ref Ty)) void)
+      $def! (register-drop! reg t)
+        $when (ty-needs-drop? (ref reg) t)
+          $let ((key (drop-fn-name t)))
+            $unless (Map/contains? (ref (. reg drop-seen)) (ref key))
+              Map/insert! (mut (. reg drop-seen)) key true
+              ;; Recursively register inner drop types first!
+              $match t
+                (TBox inner) (register-drop! reg (box-ref inner))
+                (TStruct nm) (register-struct-drops! reg nm)
+                (TEnum nm) (register-enum-drops! reg nm)
+                (TPrim _) ($begin)
+                TComptimeInt ($begin)
+                TComptimeFlt ($begin)
+                (TRef _) ($begin)
+                (TMut _) ($begin)
+                (TPtr _) ($begin)
+                (TMutPtr _) ($begin)
+                (TSlice _) ($begin)
+                (TMutSlice _) ($begin)
+                (TArray inner _) (register-drop! reg (box-ref inner))
+                (TFn _ _) ($begin)
+              Vec/push! (mut (. reg drop-types)) (ty-clone t)
+
+      $: collect-struct-field-tys! (fn ((Ref StructDef) (Mut {Vec/Vec Ty})) void)
+      $def! (collect-struct-field-tys! sd fts)
+        $let ((nf (Vec/len (ref (. sd fields)))))
+          $loop go ((i (cast 0 usize)))
+            $when (< i nf)
+              $unsafe
+                Vec/push! fts (ty-clone (ref (. (ptr-as-ref (ptr-add (. (. sd fields) data) i)) ty)))
+              go (+ i (cast 1 usize))
+
+      $: collect-variant-field-tys! (fn ((Ref VariantDef) (Mut {Vec/Vec Ty})) void)
+      $def! (collect-variant-field-tys! vd fts)
+        $let ((nf (Vec/len (ref (. vd fields)))))
+          $loop fg ((fi (cast 0 usize)))
+            $when (< fi nf)
+              $unsafe
+                Vec/push! fts (ty-clone (ptr-as-ref (ptr-add (. (. vd fields) data) fi)))
+              fg (+ fi (cast 1 usize))
+
+      $: collect-enum-field-tys! (fn ((Ref EnumDef) (Mut {Vec/Vec Ty})) void)
+      $def! (collect-enum-field-tys! ed fts)
+        $let ((nv (Vec/len (ref (. ed variants)))))
+          $loop vg ((vi (cast 0 usize)))
+            $when (< vi nv)
+              $unsafe
+                collect-variant-field-tys! (ptr-as-ref (ptr-add (. (. ed variants) data) vi)) fts
+              vg (+ vi (cast 1 usize))
+
+      $: register-struct-drops! (fn ((Mut TypeRegistry) (Ref Str/String)) void)
+      $def! (register-struct-drops! reg nm)
+        $let ((slot (Map/find-slot (ref (. reg structs)) nm)))
+          $when (< slot (. (. reg structs) cap))
+            $let ((mut fts ({Vec/new Ty})))
+              $unsafe
+                collect-struct-field-tys! (ptr-as-ref (ptr-add (. (. reg structs) vals) slot)) (mut fts)
+              $let ((nf (Vec/len (ref fts))))
+                $loop rg ((i (cast 0 usize)))
+                  $when (< i nf)
+                    $unsafe
+                      register-drop! reg (ptr-as-ref (ptr-add (. fts data) i))
+                    rg (+ i (cast 1 usize))
+
+      $: register-enum-drops! (fn ((Mut TypeRegistry) (Ref Str/String)) void)
+      $def! (register-enum-drops! reg nm)
+        $let ((slot (Map/find-slot (ref (. reg enums)) nm)))
+          $when (< slot (. (. reg enums) cap))
+            $let ((mut fts ({Vec/new Ty})))
+              $unsafe
+                collect-enum-field-tys! (ptr-as-ref (ptr-add (. (. reg enums) vals) slot)) (mut fts)
+              $let ((nf (Vec/len (ref fts))))
+                $loop rg ((i (cast 0 usize)))
+                  $when (< i nf)
+                    $unsafe
+                      register-drop! reg (ptr-as-ref (ptr-add (. fts data) i))
+                    rg (+ i (cast 1 usize))
