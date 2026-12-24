@@ -1,0 +1,58 @@
+;; sys/examples/m18_effect_mono_demo.opi - Milestone 18 Demo:
+;;   Zero-Function-Pointer Static Tier-2 Algebraic Effect Monomorphization!
+;;
+;;   1. Recursive effectful function (`sum-with-step` with `(eff Step Log)`) specialized
+;;      under TWO distinct handlers (zero `_ev_*` params, zero function pointers, direct recursion!)
+;;   2. Nested forwarding `$handle` chain (`Log` -> outer `Log`) compiled into direct static calls
+;;      with ZERO `void *_ctx` and ZERO `os_hctx_*` structs!
+;;   3. Ambient `$default-handle` (`Scale` defaulting to 1x) overridden locally by `$handle Scale` (10x):
+;;      both `def` and `h*` monomorphizations emit direct C calls with zero indirect calls!
+
+$def! Scale
+  $sig
+    $: factor (fn () i64)
+
+$default-handle Scale
+  (Scale/factor) 1
+
+$def! Step
+  $sig
+    $: delta (fn (i64) i64)
+
+$def! Log
+  $sig
+    $: emit (fn (i64) void)
+
+$: g-trace i64
+$def-mut! g-trace 0
+
+$: add-trace! (fn (i64) void)
+$def! (add-trace! v)
+  $unsafe
+    set! g-trace (+ g-trace v)
+
+;; Recursive effectful function (requires BOTH Scale and Step + Log!)
+$: sum-rec (fn (i64) i64 (eff Scale Step Log))
+$def! (sum-rec n)
+  $if (<= n 0)
+    : 0 i64
+    $let ((v (* (Step/delta n) (Scale/factor))))
+      Log/emit v
+      + v (sum-rec (- n 1))
+
+$: main (fn () i32)
+$def! (main)
+  print-str! "=== Opus-Sys Milestone 18: Zero-Function-Pointer Monomorphized Effects ==="
+  ;; Case 1: Default Scale (1x), Step(+1), outer Log -> adds to g-trace
+  $let ((r1 ($handle (sum-rec 3) ((Log/emit x) (add-trace! x)) ((Step/delta k) (+ k 1)))))
+    ;; Case 2: Overridden Scale (10x), Step(*2), nested forwarding Log (adds 100 + forwards to outer Log!)
+    $let ((r2 ($handle ($handle (sum-rec 2) ((Log/emit x) ($begin (add-trace! 100) (Log/emit x))) ((Step/delta k) (* k 2))) ((Scale/factor) 10) ((Log/emit x) (add-trace! x)))))
+      $let ((tr ($unsafe g-trace)))
+        ;; r1 = (3+1)*1 + (2+1)*1 + (1+1)*1 = 4 + 3 + 2 = 9
+        ;; r2 = (2*2)*10 + (1*2)*10 = 40 + 20 = 60
+        ;; tr = 9 + (100+40) + (100+20) = 269
+        print-str! "r1 (default Scale=1x, expect 9), r2 (custom Scale=10x, expect 60), forwarded trace (expect 269):"
+        print-i64! r1
+        print-i64! r2
+        print-i64! tr
+        $if ($and (= r1 9) ($and (= r2 60) (= tr 269))) 0 1

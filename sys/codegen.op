@@ -17,6 +17,73 @@
   ($define! cg-cur-loop-vars (ref ()))
   ($define! cg-tail-eff-set (ref (dict)))
 
+  ;; Static Tier-2 effect monomorphization state (eliminates _ev_* function pointers!)
+  ($define! cg-ev-ops-map    (ref (dict))) ;; eff-sym -> list of op-syms
+  ($define! cg-handler-map   (ref (dict))) ;; hcnm -> handler-fn entry
+  ($define! cg-fn-map        (ref (dict))) ;; cnm -> fn-ir entry
+  ($define! cg-default-senv  (ref (dict))) ;; eff-sym -> default hbind
+  ($define! cg-cur-senv      (ref (dict))) ;; active static eff-sym -> hbind
+  ($define! cg-hbind-id-map  (ref (dict))) ;; canonical key -> "h1", "h2", ...
+  ($define! cg-hbind-seq     (ref 0))
+  ($define! cg-spec-h-seen   (ref (dict))) ;; spec-hcnm -> true
+  ($define! cg-spec-h-protos (ref ()))
+  ($define! cg-spec-h-defs   (ref ()))
+  ($define! cg-spec-fn-seen  (ref (dict))) ;; spec-cnm -> true
+  ($define! cg-spec-fn-protos (ref ()))
+  ($define! cg-spec-fn-defs  (ref ()))
+  ($define! cg-used-dyn-ev   (ref false))
+
+  ($define! (cg-dict-clone d)
+    ($let ((nd (dict)))
+      ($loop go ((ks (dict-keys d)))
+        ($when (pair? ks)
+          (dict-set! nd (car ks) (dict-get d (car ks)))
+          (go (cdr ks))))
+      nd))
+
+  ($define! (hbind-id hb)    (caddr hb))
+  ($define! (hbind-ops hb)   (car (cdr (cdr (cdr hb)))))
+  ($define! (hbind-outer hb) (car (cdr (cdr (cdr (cdr hb))))))
+  ($define! (hbind-hcnms hb) (car (cdr (cdr (cdr (cdr (cdr hb)))))))
+  ($define! (hbind-depth hb) (car (cdr (cdr (cdr (cdr (cdr (cdr hb))))))))
+
+  ($define! (hbind-cyclic? h-cnms eff-sym senv)
+    ($if (not (dict-has? senv eff-sym))
+         false
+         ($let ((hb (dict-get senv eff-sym)))
+           ($if (= (hbind-hcnms hb) h-cnms)
+                true
+                (hbind-cyclic? h-cnms eff-sym (hbind-outer hb))))))
+
+  ($define! (make-hbind eff-sym h-cnms outer-effs outer-senv is-default?)
+    ($let* ((op-syms (dict-get (deref cg-ev-ops-map) eff-sym))
+            (op-map (dict))
+            (cap-outer (dict))
+            (max-d (ref 0)))
+      ($loop fill-ops ((os op-syms) (hs h-cnms))
+        ($when ($and (pair? os) (pair? hs))
+          (dict-set! op-map (car os) (car hs))
+          (fill-ops (cdr os) (cdr hs))))
+      ($loop fill-out ((oes outer-effs))
+        ($when (pair? oes)
+          ($let* ((oe (car oes))
+                  (ohb (dict-get outer-senv oe)))
+            (dict-set! cap-outer oe ohb)
+            ($when (> (hbind-depth ohb) (deref max-d))
+              (ref-set! max-d (hbind-depth ohb))))
+          (fill-out (cdr oes))))
+      ($let* ((depth ($if is-default? 0 (+ (deref max-d) 1)))
+              (out-ids (map ($lambda (oe) (hbind-id (dict-get cap-outer oe))) outer-effs))
+              (ckey (string-append (sym->string eff-sym) ":" (string-join "," h-cnms) ":" (string-join "," out-ids)))
+              (hid ($if is-default?
+                        "def"
+                        ($if (dict-has? (deref cg-hbind-id-map) ckey)
+                             (dict-get (deref cg-hbind-id-map) ckey)
+                             ($let ((nid (string-append "h" (show (atomic-add! cg-hbind-seq 1)))))
+                               (dict-set! (deref cg-hbind-id-map) ckey nid)
+                               nid)))))
+        (list 'hbind eff-sym hid op-map cap-outer h-cnms depth))))
+
   ($define! (fresh-tmp)
     (string-append "_t" (show (atomic-add! cg-tmp-id 1))))
 
@@ -529,9 +596,20 @@
          ($let* ((cnm (caddr ir))
                  (args (car (cdr (cdr (cdr ir)))))
                  (tail-effs (car (cdr (cdr (cdr (cdr ir))))))
-                 (ev-args (map ($lambda (e) (string-append "_ev_" (mangle-sym e))) tail-effs))
-                 (all-args (append (map emit-expr args) ev-args)))
-           (string-append "os_fn_" cnm "(" (string-join ", " all-args) ")")))
+                 (val-args (map emit-expr args)))
+           ($cond
+             ((null? tail-effs)
+              (string-append "os_fn_" cnm "(" (string-join ", " val-args) ")"))
+             (($and (dict-has? (deref cg-fn-map) cnm)
+                    (all? ($lambda (e) (dict-has? (deref cg-cur-senv) e)) tail-effs))
+              ($let ((spec-cnm (ensure-spec-fn! cnm tail-effs (deref cg-cur-senv))))
+                (string-append "os_fn_" spec-cnm "(" (string-join ", " val-args) ")")))
+             (true
+              ($begin
+                (ref-set! cg-used-dyn-ev true)
+                ($let* ((ev-args (map ($lambda (e) (string-append "_ev_" (mangle-sym e))) tail-effs))
+                        (all-args (append val-args ev-args)))
+                  (string-append "os_fn_" cnm "(" (string-join ", " all-args) ")")))))))
 
         ((= tag 'call-extern)
          ($let* ((cname (caddr ir))
@@ -624,15 +702,27 @@
                  (abort-eff (car (cdr (cdr (cdr (cdr (cdr ir)))))))
                  (target (car (cdr (cdr (cdr (cdr (cdr (cdr ir))))))))
                  (drops (car (cdr (cdr (cdr (cdr (cdr (cdr (cdr ir)))))))))
-                 (ev-args (map ($lambda (e) (string-append "_ev_" (mangle-sym e))) tail-effs))
-                 (all-args (append (map emit-expr args) ev-args))
+                 (val-args (map emit-expr args))
+                 (call-str ($cond
+                             ((null? tail-effs)
+                              (string-append "os_fn_" cnm "(" (string-join ", " val-args) ")"))
+                             (($and (dict-has? (deref cg-fn-map) cnm)
+                                    (all? ($lambda (e) (dict-has? (deref cg-cur-senv) e)) tail-effs))
+                              ($let ((spec-cnm (ensure-spec-fn! cnm tail-effs (deref cg-cur-senv))))
+                                (string-append "os_fn_" spec-cnm "(" (string-join ", " val-args) ")")))
+                             (true
+                              ($begin
+                                (ref-set! cg-used-dyn-ev true)
+                                ($let* ((ev-args (map ($lambda (e) (string-append "_ev_" (mangle-sym e))) tail-effs))
+                                        (all-args (append val-args ev-args)))
+                                  (string-append "os_fn_" cnm "(" (string-join ", " all-args) ")"))))))
                  (rcnm (res-cname ty abort-eff))
                  (rtmp (fresh-tmp))
                  (is-v (void-type? ty))
                  (err-acc ($if is-v (string-append rtmp ".err") (string-append rtmp ".u.err"))))
            (string-append
              "({\n"
-             "  " rcnm " " rtmp " = os_fn_" cnm "(" (string-join ", " all-args) ");\n"
+             "  " rcnm " " rtmp " = " call-str ";\n"
              "  if (" rtmp ".is_err) {\n"
              (emit-abort-jump target err-acc drops)
              "  }\n"
@@ -654,9 +744,17 @@
          ($let* ((eff-sym (caddr ir))
                  (op-sym (car (cdr (cdr (cdr ir)))))
                  (arg-irs (car (cdr (cdr (cdr (cdr ir))))))
-                 (ev (string-append "_ev_" (mangle-sym eff-sym)))
-                 (all-args (cons (string-append ev "->_ctx") (map emit-expr arg-irs))))
-           (string-append ev "->" (mangle-sym op-sym) "(" (string-join ", " all-args) ")")))
+                 (val-args (map emit-expr arg-irs)))
+           ($if (dict-has? (deref cg-cur-senv) eff-sym)
+                ($let* ((hb (dict-get (deref cg-cur-senv) eff-sym))
+                        (base-hcnm (dict-get (hbind-ops hb) op-sym))
+                        (spec-hcnm (ensure-spec-handler! base-hcnm (hbind-outer hb))))
+                  (string-append spec-hcnm "(" (string-join ", " val-args) ")"))
+                ($begin
+                  (ref-set! cg-used-dyn-ev true)
+                  ($let* ((ev (string-append "_ev_" (mangle-sym eff-sym)))
+                          (all-args (cons (string-append ev "->_ctx") val-args)))
+                    (string-append ev "->" (mangle-sym op-sym) "(" (string-join ", " all-args) ")"))))))
 
         ((= tag 'handle-abort)
          ($let* ((lbl (caddr ir))
@@ -693,23 +791,42 @@
                  (outer-effs (car (cdr (cdr (cdr (cdr ir))))))
                  (h-cnms (car (cdr (cdr (cdr (cdr (cdr ir)))))))
                  (body-ir (car (cdr (cdr (cdr (cdr (cdr (cdr ir))))))))
-                 (ecnm (ev-cname eff-sym))
-                 (ev-tmp (fresh-tmp))
-                 (ctx-decl ($if (> hctx-id 0)
-                                (string-append "  os_hctx_" (show hctx-id) " _hctx_" (show hctx-id) " = { "
-                                               (string-join ", "
-                                                 (map ($lambda (e) (string-append "_ev_" (mangle-sym e))) outer-effs))
-                                               " };\n")
-                                ""))
-                 (ctx-ptr ($if (> hctx-id 0) (string-append "&_hctx_" (show hctx-id)) "NULL"))
-                 (ev-inits (cons ctx-ptr h-cnms)))
-           (string-append
-             "({\n"
-             ctx-decl
-             "  const " ecnm " " ev-tmp " = { " (string-join ", " ev-inits) " };\n"
-             "  const " ecnm " *_ev_" (mangle-sym eff-sym) " = &" ev-tmp ";\n"
-             "  " (emit-expr body-ir) ";\n"
-             "})")))
+                 (prev-senv (deref cg-cur-senv)))
+           ($if (all? ($lambda (oe) (dict-has? prev-senv oe)) outer-effs)
+                ;; Zero-function-pointer static handler specialization: ZERO C wrapper overhead!
+                ($let* ((hb (make-hbind eff-sym h-cnms outer-effs prev-senv false))
+                        (sub-senv (cg-dict-clone prev-senv)))
+                  (dict-set! sub-senv eff-sym hb)
+                  (ref-set! cg-cur-senv sub-senv)
+                  ($let ((body-c (emit-expr body-ir)))
+                    (ref-set! cg-cur-senv prev-senv)
+                    body-c))
+                ;; Dynamic Evidence Passing fallback (when outer effects are dynamic)
+                ($begin
+                  (ref-set! cg-used-dyn-ev true)
+                  ($let* ((sub-senv (cg-dict-clone prev-senv))
+                          (ecnm (ev-cname eff-sym))
+                          (ev-tmp (fresh-tmp))
+                          (ctx-decl ($if (> hctx-id 0)
+                                         (string-append "  os_hctx_" (show hctx-id) " _hctx_" (show hctx-id) " = { "
+                                                        (string-join ", "
+                                                          (map ($lambda (e) (string-append "_ev_" (mangle-sym e))) outer-effs))
+                                                        " };\n")
+                                         ""))
+                          (ctx-ptr ($if (> hctx-id 0) (string-append "&_hctx_" (show hctx-id)) "NULL"))
+                          (ev-inits (cons ctx-ptr h-cnms)))
+                    ($when (dict-has? sub-senv eff-sym)
+                      (dict-del! sub-senv eff-sym))
+                    (ref-set! cg-cur-senv sub-senv)
+                    ($let ((body-c (emit-expr body-ir)))
+                      (ref-set! cg-cur-senv prev-senv)
+                      (string-append
+                        "({\n"
+                        ctx-decl
+                        "  const " ecnm " " ev-tmp " = { " (string-join ", " ev-inits) " };\n"
+                        "  const " ecnm " *_ev_" (mangle-sym eff-sym) " = &" ev-tmp ";\n"
+                        "  " body-c ";\n"
+                        "})")))))))
 
         ((= tag 'struct-init)
          ($let ((f-irs (caddr ir)))
@@ -1003,11 +1120,125 @@
         "static const " ecnm " os_default_ev_" msym "_val = { NULL, " (string-join ", " hcnms) " };\n"
         "__attribute__((unused)) static const " ecnm " *_ev_" msym " = &os_default_ev_" msym "_val;\n\n")))
 
+  ;; On-demand zero-function-pointer specialization of a Tier-2 handler clause (no void *_ctx!)
+  ($define! (ensure-spec-handler! base-hcnm outer-senv)
+    ($let* ((h (dict-get (deref cg-handler-map) base-hcnm))
+            (outer-effs (caddr h))
+            (pnames (car (cdr (cdr (cdr h)))))
+            (ptypes (car (cdr (cdr (cdr (cdr h))))))
+            (ret-t (car (cdr (cdr (cdr (cdr (cdr h)))))))
+            (body-ir (car (cdr (cdr (cdr (cdr (cdr (cdr h))))))))
+            (out-ids (map ($lambda (e) (hbind-id (dict-get outer-senv e))) outer-effs))
+            (spec-hcnm ($if (null? outer-effs)
+                            (string-append base-hcnm "__s")
+                            (string-append base-hcnm "__s_" (string-join "_" out-ids)))))
+      ($if (dict-has? (deref cg-spec-h-seen) spec-hcnm)
+           spec-hcnm
+           ($begin
+             (dict-set! (deref cg-spec-h-seen) spec-hcnm true)
+             ($let* ((p-decls ($loop go ((ps pnames) (ts ptypes) (acc ()))
+                                ($if (null? ps) (reverse acc)
+                                     (go (cdr ps) (cdr ts)
+                                         (cons (string-append (type->c (car ts)) " v_" (mangle-sym (car ps))) acc)))))
+                     (params-c ($if (null? p-decls) "void" (string-join ", " p-decls)))
+                     (sig (string-append "static " (type->c ret-t) " " spec-hcnm "(" params-c ")"))
+                     (prev-senv (deref cg-cur-senv))
+                     (prev-lv (deref cg-cur-loop-vars))
+                     (h-senv (cg-dict-clone (deref cg-default-senv))))
+               (ref-set! cg-spec-h-protos (cons (string-append sig ";\n") (deref cg-spec-h-protos)))
+               ($loop ov ((es outer-effs))
+                 ($when (pair? es)
+                   (dict-set! h-senv (car es) (dict-get outer-senv (car es)))
+                   (ov (cdr es))))
+               (ref-set! cg-cur-senv h-senv)
+               (ref-set! cg-cur-loop-vars ())
+               ($let ((body-c (emit-expr body-ir)))
+                 (ref-set! cg-cur-senv prev-senv)
+                 (ref-set! cg-cur-loop-vars prev-lv)
+                 (ref-set! cg-spec-h-defs
+                           (cons (string-append
+                                   sig " {\n"
+                                   ($if (void-type? ret-t)
+                                        (string-append "  " body-c ";\n")
+                                        (string-append "  return " body-c ";\n"))
+                                   "}\n\n")
+                                 (deref cg-spec-h-defs)))
+                 spec-hcnm))))))
+
+  ;; On-demand zero-function-pointer monomorphization of a Tier-2 effectful function (no _ev_* params!)
+  ($define! (ensure-spec-fn! cnm tail-effs senv)
+    ($let* ((f (dict-get (deref cg-fn-map) cnm))
+            (pnames (caddr f))
+            (ptypes (car (cdr (cdr (cdr f)))))
+            (ret-t (car (cdr (cdr (cdr (cdr f))))))
+            (effs (car (cdr (cdr (cdr (cdr (cdr f)))))))
+            (body-ir (car (cdr (cdr (cdr (cdr (cdr (cdr f))))))))
+            (sp (split-fn-effs effs))
+            (abort-eff (cdr sp))
+            (e-ids (map ($lambda (e) (hbind-id (dict-get senv e))) tail-effs))
+            (spec-cnm (string-append cnm "__e_" (string-join "_" e-ids))))
+      ($if (dict-has? (deref cg-spec-fn-seen) spec-cnm)
+           spec-cnm
+           ($begin
+             (dict-set! (deref cg-spec-fn-seen) spec-cnm true)
+             ($let* ((ret-c ($if abort-eff (res-cname ret-t abort-eff) (type->c ret-t)))
+                     (val-ps ($loop go ((ps pnames) (ts ptypes) (acc ()))
+                               ($if (null? ps) (reverse acc)
+                                    (go (cdr ps) (cdr ts)
+                                        (cons (string-append (type->c (car ts)) " v_" (mangle-sym (car ps))) acc)))))
+                     (params-c ($if (null? val-ps) "void" (string-join ", " val-ps)))
+                     (sig (string-append "static " ret-c " os_fn_" spec-cnm "(" params-c ")"))
+                     (prev-senv (deref cg-cur-senv))
+                     (prev-lv (deref cg-cur-loop-vars))
+                     (f-senv (cg-dict-clone (deref cg-default-senv))))
+               (ref-set! cg-spec-fn-protos (cons (string-append sig ";\n") (deref cg-spec-fn-protos)))
+               ($loop ov ((es tail-effs))
+                 ($when (pair? es)
+                   (dict-set! f-senv (car es) (dict-get senv (car es)))
+                   (ov (cdr es))))
+               (ref-set! cg-cur-senv f-senv)
+               (ref-set! cg-cur-loop-vars ())
+               ($let ((body-c (emit-expr body-ir)))
+                 (ref-set! cg-cur-senv prev-senv)
+                 (ref-set! cg-cur-loop-vars prev-lv)
+                 (ref-set! cg-spec-fn-defs
+                           (cons (string-append
+                                   sig " {\n"
+                                   ($if abort-eff
+                                        ($let ((rcnm (res-cname ret-t abort-eff)))
+                                          ($cond
+                                            ((void-type? ret-t)
+                                             (string-append "  " body-c ";\n  return ((" rcnm "){ .is_err = false });\n"))
+                                            ((void-type? (cadr body-ir))
+                                             (string-append "  " body-c ";\n  __builtin_unreachable();\n"))
+                                            (true
+                                             (string-append "  return ((" rcnm "){ .is_err = false, .u.ok = (" body-c ") });\n"))))
+                                        ($if (void-type? ret-t)
+                                             (string-append "  " body-c ";\n")
+                                             (string-append "  return " body-c ";\n")))
+                                   "}\n\n")
+                                 (deref cg-spec-fn-defs)))
+                 spec-cnm))))))
+
   ($pub
     ($define! (emit-c11-program checked)
       (ref-set! cg-tmp-id 0)
       (ref-set! cg-cur-loop-vars ())
       (ref-set! cg-tail-eff-set (dict))
+      (ref-set! cg-ev-ops-map (dict))
+      (ref-set! cg-handler-map (dict))
+      (ref-set! cg-fn-map (dict))
+      (ref-set! cg-default-senv (dict))
+      (ref-set! cg-cur-senv (dict))
+      (ref-set! cg-hbind-id-map (dict))
+      (ref-set! cg-hbind-seq 0)
+      (ref-set! cg-spec-h-seen (dict))
+      (ref-set! cg-spec-h-protos ())
+      (ref-set! cg-spec-h-defs ())
+      (ref-set! cg-spec-fn-seen (dict))
+      (ref-set! cg-spec-fn-protos ())
+      (ref-set! cg-spec-fn-defs ())
+      (ref-set! cg-used-dyn-ev false)
       ($let* ((type-defs   (car checked))
               (dyn-traits  (cadr checked))
               (vtables     (caddr checked))
@@ -1022,62 +1253,125 @@
               (main-fn ($loop find-m ((fs fn-irs))
                          ($if (null? fs) false
                               ($if (= (car (car fs)) 'main) (car fs) (find-m (cdr fs)))))))
+        ;; Populate lookup tables for static Tier-2 effect monomorphization
         ($loop reg-te ((es ev-defs))
           ($when (pair? es)
             (dict-set! (deref cg-tail-eff-set) (car (car es)) true)
+            (dict-set! (deref cg-ev-ops-map) (car (car es)) (map car (cadr (car es))))
             (reg-te (cdr es))))
-        (string-append
-          "/* Generated by Opus-Sys (Milestone 10) — Zero GC, Modules, Traits, 16B Dyn VTables, Zero-Cost Effects, C FFI */\n"
-          "#include <stdint.h>\n"
-          "#include <stddef.h>\n"
-          "#include <stdbool.h>\n"
-          "#include <stdlib.h>\n"
-          "#include <stdio.h>\n"
-          "#include <string.h>\n"
-          "#include <math.h>\n\n"
-          "__attribute__((unused)) static int64_t os_live_boxes = 0;\n\n"
-          "/* 1. Flat C-ABI Struct, Array & Enum Definitions (with forward typedefs for recursion) */\n"
-          (string-join "" (map emit-type-fwd type-defs))
-          "\n"
-          (string-join "" (map emit-type-def type-defs))
-          "/* 2. Dynamic Trait VTable & 16B Fat Pointer Definitions */\n"
-          (string-join "" (map emit-dyn-trait-typedef dyn-traits))
-          "/* 3. Zero-Cost Algebraic Effect Evidence & Result Structs */\n"
-          (string-join "" (map emit-ev-typedef ev-defs))
-          (string-join "" (map emit-res-typedef res-defs))
-          (emit-hctx-typedefs handler-fns)
-          "/* 4. Global Variables */\n"
-          (string-join ""
-            (map ($lambda (g)
-                   (string-append "static " (type->c (caddr g)) " v_" (cadr g) ";\n"))
-                 glob-irs))
-          "\n/* 5. External C FFI Declarations */\n"
-          (string-join "" (map emit-extern-decl extern-fns))
-          "\n/* 6. Function Prototypes */\n"
-          (string-join ""
-            (map ($lambda (f) (string-append (emit-fn-sig f) ";\n")) fn-irs))
-          "\n/* 6.5. Auto-Generated Deterministic RAII Drop Functions */\n"
-          (string-join "" (map emit-drop-proto drop-types))
-          "\n"
-          (string-join "" (map emit-drop-fn drop-types))
-          "\n/* 7. Static Const VTables & Thunks */\n"
-          (string-join "" (map ($lambda (vt) (emit-vtable-def vt dyn-traits)) vtables))
-          "/* 8. Lifted Tail-Effect Handler Functions */\n"
-          (string-join "" (map emit-handler-fn handler-fns))
-          "/* 8.5. Global Default Effect Evidence */\n"
-          (string-join "" (map emit-default-ev default-evs))
-          "/* 9. Function Definitions */\n"
-          (string-join "" (map emit-fn-def fn-irs))
-          "/* 10. Native Entry Point */\n"
-          "int main(void) {\n"
-          (string-join ""
-            (map ($lambda (g)
-                   (string-append "  v_" (cadr g) " = " (emit-expr (car (cdr (cdr (cdr g))))) ";\n"))
-                 glob-irs))
-          ($if main-fn
-               ($let ((mret (car (cdr (cdr (cdr (cdr main-fn)))))))
-                 ($if (void-type? mret)
-                      "  os_fn_main();\n  return 0;\n"
-                      "  return (int)os_fn_main();\n"))
-               "  return 0;\n")
-          "}\n")))))
+        ($loop reg-hs ((hs handler-fns))
+          ($when (pair? hs)
+            (dict-set! (deref cg-handler-map) (car (car hs)) (car hs))
+            (reg-hs (cdr hs))))
+        ($loop reg-fs ((fs fn-irs))
+          ($when (pair? fs)
+            (dict-set! (deref cg-fn-map) (cadr (car fs)) (car fs))
+            (reg-fs (cdr fs))))
+        ($loop reg-defs ((ds default-evs))
+          ($when (pair? ds)
+            ($let* ((enm (car (car ds)))
+                    (hcnms (cadr (car ds)))
+                    (hb (make-hbind enm hcnms () (dict) true)))
+              (dict-set! (deref cg-default-senv) enm hb))
+            (reg-defs (cdr ds))))
+        ;; Partition functions: root functions (no tail-eff params) vs tail-effectful functions (monomorphized on demand!)
+        ($let* ((sp-fns ($loop pf ((fs fn-irs) (roots ()) (effs ()))
+                          ($if (null? fs)
+                               (cons (reverse roots) (reverse effs))
+                               ($let* ((f (car fs))
+                                       (feffs (car (cdr (cdr (cdr (cdr (cdr f)))))))
+                                       (te (car (split-fn-effs feffs))))
+                                 ($if (null? te)
+                                      (pf (cdr fs) (cons f roots) effs)
+                                      (pf (cdr fs) roots (cons f effs)))))))
+                (root-fns (car sp-fns))
+                (eff-fns  (cdr sp-fns)))
+          ;; Emit root functions & global initializers first under default-senv to drive demand specialization!
+          (ref-set! cg-cur-senv (cg-dict-clone (deref cg-default-senv)))
+          ($let* ((root-fn-defs-c (string-join "" (map emit-fn-def root-fns)))
+                  (glob-init-c (string-join ""
+                                 (map ($lambda (g)
+                                        (string-append "  v_" (cadr g) " = " (emit-expr (car (cdr (cdr (cdr g))))) ";\n"))
+                                      glob-irs)))
+                  ;; Only emit dynamic Evidence Passing structs/handlers/fns if any dynamic fallback occurred!
+                  (need-dyn? (deref cg-used-dyn-ev))
+                  (dyn-ev-typedefs-c ($if need-dyn?
+                                          (string-append (string-join "" (map emit-ev-typedef ev-defs))
+                                                         (emit-hctx-typedefs handler-fns))
+                                          ""))
+                  (dyn-protos-c ($if need-dyn?
+                                     (string-join "" (map ($lambda (f) (string-append (emit-fn-sig f) ";\n")) eff-fns))
+                                     ""))
+                  (dyn-handlers-c ($if need-dyn?
+                                       ($begin
+                                         (ref-set! cg-cur-senv (dict))
+                                         (string-join "" (map emit-handler-fn handler-fns)))
+                                       ""))
+                  (dyn-default-evs-c ($if need-dyn?
+                                          (string-join "" (map emit-default-ev default-evs))
+                                          ""))
+                  (dyn-eff-defs-c ($if need-dyn?
+                                       ($begin
+                                         (ref-set! cg-cur-senv (dict))
+                                         (string-join "" (map emit-fn-def eff-fns)))
+                                       ""))
+                  (spec-h-protos-c  (string-join "" (reverse (deref cg-spec-h-protos))))
+                  (spec-h-defs-c    (string-join "" (reverse (deref cg-spec-h-defs))))
+                  (spec-fn-protos-c (string-join "" (reverse (deref cg-spec-fn-protos))))
+                  (spec-fn-defs-c   (string-join "" (reverse (deref cg-spec-fn-defs)))))
+            (string-append
+              "/* Generated by Opus-Sys (Milestone 18) — Zero GC, Zero-FnPtr Monomorphized Effects, Flat C11 */\n"
+              "#include <stdint.h>\n"
+              "#include <stddef.h>\n"
+              "#include <stdbool.h>\n"
+              "#include <stdlib.h>\n"
+              "#include <stdio.h>\n"
+              "#include <string.h>\n"
+              "#include <math.h>\n\n"
+              "__attribute__((unused)) static int64_t os_live_boxes = 0;\n\n"
+              "/* 1. Flat C-ABI Struct, Array & Enum Definitions (with forward typedefs for recursion) */\n"
+              (string-join "" (map emit-type-fwd type-defs))
+              "\n"
+              (string-join "" (map emit-type-def type-defs))
+              "/* 2. Dynamic Trait VTable & 16B Fat Pointer Definitions */\n"
+              (string-join "" (map emit-dyn-trait-typedef dyn-traits))
+              "/* 3. Zero-Cost Algebraic Effect Result Structs (and Evidence Structs only if dynamic) */\n"
+              dyn-ev-typedefs-c
+              (string-join "" (map emit-res-typedef res-defs))
+              "/* 4. Global Variables */\n"
+              (string-join ""
+                (map ($lambda (g)
+                       (string-append "static " (type->c (caddr g)) " v_" (cadr g) ";\n"))
+                     glob-irs))
+              "\n/* 5. External C FFI Declarations */\n"
+              (string-join "" (map emit-extern-decl extern-fns))
+              "\n/* 6. Function & Specialized Effect Prototypes */\n"
+              (string-join ""
+                (map ($lambda (f) (string-append (emit-fn-sig f) ";\n")) root-fns))
+              dyn-protos-c
+              spec-h-protos-c
+              spec-fn-protos-c
+              "\n/* 6.5. Auto-Generated Deterministic RAII Drop Functions */\n"
+              (string-join "" (map emit-drop-proto drop-types))
+              "\n"
+              (string-join "" (map emit-drop-fn drop-types))
+              "\n/* 7. Static Const VTables & Thunks */\n"
+              (string-join "" (map ($lambda (vt) (emit-vtable-def vt dyn-traits)) vtables))
+              "/* 8. Monomorphized Static Tail-Effect Handlers (Zero Function Pointers!) */\n"
+              spec-h-defs-c
+              dyn-handlers-c
+              dyn-default-evs-c
+              "/* 9. Function Definitions */\n"
+              root-fn-defs-c
+              spec-fn-defs-c
+              dyn-eff-defs-c
+              "/* 10. Native Entry Point */\n"
+              "int main(void) {\n"
+              glob-init-c
+              ($if main-fn
+                   ($let ((mret (car (cdr (cdr (cdr (cdr main-fn)))))))
+                     ($if (void-type? mret)
+                          "  os_fn_main();\n  return 0;\n"
+                          "  return (int)os_fn_main();\n"))
+                   "  return 0;\n")
+              "}\n")))))))
