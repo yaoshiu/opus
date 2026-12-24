@@ -1,0 +1,76 @@
+;; sys/std/io.opi - Zero-Overhead POSIX Console I/O & IoErr Algebraic Effect
+;; Uses direct POSIX write(1/2)/read(0) syscalls via $extern "C" (zero FILE* / zero buffering bugs)
+;; and defines the shared IoErr abort effect used across io.opi & fs.opi.
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+  $def! Str ($load "sys/std/string.opi")
+
+  $pub
+    $def! Posix
+      $extern "C"
+        $: read  (fn (i32 (MutPtr void) usize) isize)
+        $: write (fn (i32 (Ptr void) usize) isize)
+
+    ;; Tier-1 zero-overhead aborting effect for I/O errors (compiles to flat C11 Result struct!)
+    ;; Error codes: 1 = open failed, 2 = read failed, 3 = write failed, 4 = seek failed, 5 = remove/stat failed
+    $def! IoErr
+      $sig
+        $: fail (fn (i32) never)
+
+    $: write-fd-bytes! (fn (i32 (Slice u8)) isize)
+    $def! (write-fd-bytes! fd bs)
+      $let ((n (slice-len bs)))
+        $if (= n (cast 0 usize))
+          cast 0 isize
+          $unsafe
+            Posix/write fd (cast (slice-as-ptr bs) (Ptr void)) n
+
+    $: print! (fn (str) void)
+    $def! (print! s)
+      write-fd-bytes! 1 (str-as-bytes s)
+      $begin
+
+    $: println! (fn (str) void)
+    $def! (println! s)
+      write-fd-bytes! 1 (str-as-bytes s)
+      write-fd-bytes! 1 (str-as-bytes "\n")
+      $begin
+
+    $: eprint! (fn (str) void)
+    $def! (eprint! s)
+      write-fd-bytes! 2 (str-as-bytes s)
+      $begin
+
+    $: eprintln! (fn (str) void)
+    $def! (eprintln! s)
+      write-fd-bytes! 2 (str-as-bytes s)
+      write-fd-bytes! 2 (str-as-bytes "\n")
+      $begin
+
+    $eff (Alloc)
+      $: print-i64! (fn (i64) void)
+      $def! (print-i64! x)
+        $let ((mut s (Str/new)))
+          Str/push-i64! (mut s) x
+          print! (Str/as-cstr (ref s))
+
+      $: println-i64! (fn (i64) void)
+      $def! (println-i64! x)
+        $let ((mut s (Str/new)))
+          Str/push-i64! (mut s) x
+          println! (Str/as-cstr (ref s))
+
+      $: read-line (fn () Str/String)
+      $def! (read-line)
+        $let ((mut out (Str/new))
+              (mut buf (array-fill u8 1 (cast 0 u8))))
+          $loop go ()
+            $let ((n ($unsafe (Posix/read 0 (cast (slice-as-ptr (slice-of (mut buf))) (MutPtr void)) (cast 1 usize)))))
+              $when (> n (cast 0 isize))
+                $let ((b (array-get buf (cast 0 usize))))
+                  $when (!= b (cast 10 u8))
+                    $when (!= b (cast 13 u8))
+                      Str/push-byte! (mut out) b
+                    go
+          $begin out

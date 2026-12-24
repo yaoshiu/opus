@@ -1,0 +1,124 @@
+;; sys/std/fs.opi - RAII File Handle & Effect-Typed File System Operations
+;; Combines deterministic RAII Drop (auto-close on scope exit OR IoErr abort!),
+;; Alloc effect (allocator-polymorphic file reading), and IoErr Tier-1 abort effect.
+
+$module
+  $import "sys/std/alloc.opi" (Alloc)
+  $import "sys/std/io.opi" (IoErr)
+  $def! Str ($load "sys/std/string.opi")
+
+  $pub
+    $def! Posix
+      $extern "C"
+        $: open   (fn (str i32 i32) i32)
+        $: close  (fn (i32) i32)
+        $: read   (fn (i32 (MutPtr void) usize) isize)
+        $: write  (fn (i32 (Ptr void) usize) isize)
+        $: lseek  (fn (i32 i64 i32) i64)
+        $: access (fn (str i32) i32)
+        $: unlink (fn (str) i32)
+
+    ;; Owned RAII file descriptor: automatically closed on Drop (no-op if fd < 0)
+    $def! File
+      $struct
+        $: fd i32
+
+    $: is-open? (fn ((Ref File)) bool)
+    $def! (is-open? f)
+      >= (. f fd) 0
+
+    $: close! (fn ((Mut File)) void)
+    $def! (close! f)
+      $when (>= (. f fd) 0)
+        Posix/close (. f fd)
+        set! (. f fd) -1
+
+    $impl! Drop File
+      $def! (drop! self)
+        $when (>= (. self fd) 0)
+          Posix/close (. self fd)
+          set! (. self fd) -1
+
+    $: exists? (fn (str) bool)
+    $def! (exists? path)
+      = (Posix/access path 0) 0
+
+    $eff (IoErr)
+      ;; Open existing file read-only (O_RDONLY = 0)
+      $: open-read (fn (str) File)
+      $def! (open-read path)
+        $let ((fd (Posix/open path 0 0)))
+          $when (< fd 0)
+            IoErr/fail 1
+          File fd
+
+      ;; Create/truncate file write-only (O_WRONLY|O_CREAT|O_TRUNC = 577, mode 0644 = 420)
+      $: open-write (fn (str) File)
+      $def! (open-write path)
+        $let ((fd (Posix/open path 577 420)))
+          $when (< fd 0)
+            IoErr/fail 1
+          File fd
+
+      ;; Create/append file write-only (O_WRONLY|O_CREAT|O_APPEND = 1089, mode 0644 = 420)
+      $: open-append (fn (str) File)
+      $def! (open-append path)
+        $let ((fd (Posix/open path 1089 420)))
+          $when (< fd 0)
+            IoErr/fail 1
+          File fd
+
+      $: file-write-bytes! (fn ((Mut File) (Slice u8)) void)
+      $def! (file-write-bytes! f bs)
+        $let ((n (slice-len bs))
+              (p (slice-as-ptr bs)))
+          $loop go ((written (cast 0 usize)))
+            $when (< written n)
+              $let ((w ($unsafe (Posix/write (. f fd) (cast (ptr-add p written) (Ptr void)) (- n written)))))
+                $when (<= w (cast 0 isize))
+                  IoErr/fail 3
+                go (+ written (cast w usize))
+
+      $: file-write-str! (fn ((Mut File) str) void)
+      $def! (file-write-str! f txt)
+        file-write-bytes! f (str-as-bytes txt)
+
+      $: write-str! (fn (str str) void)
+      $def! (write-str! path txt)
+        $let ((mut f (open-write path)))
+          file-write-str! (mut f) txt
+
+      $: append-str! (fn (str str) void)
+      $def! (append-str! path txt)
+        $let ((mut f (open-append path)))
+          file-write-str! (mut f) txt
+
+      $: remove! (fn (str) void)
+      $def! (remove! path)
+        $when (!= (Posix/unlink path) 0)
+          IoErr/fail 5
+
+    $eff (Alloc IoErr)
+      $: read-to-string (fn (str) Str/String)
+      $def! (read-to-string path)
+        $let ((f (open-read path)))
+          ;; Determine size via lseek(SEEK_END = 2) then rewind (SEEK_SET = 0)
+          $let ((sz (Posix/lseek (. f fd) 0 2)))
+            $when (< sz 0)
+              IoErr/fail 4
+            $when (< (Posix/lseek (. f fd) 0 0) 0)
+              IoErr/fail 4
+            $let ((mut out (Str/new))
+                  (need (cast sz usize)))
+              $when (> need (cast 0 usize))
+                Str/reserve! (mut out) need
+                $loop go ((got (cast 0 usize)))
+                  $when (< got need)
+                    $let ((r ($unsafe (Posix/read (. f fd) (cast (ptr-add (. out data) got) (MutPtr void)) (- need got)))))
+                      $cond
+                        (< r (cast 0 isize)) (IoErr/fail 2)
+                        (= r (cast 0 isize)) (set! (. out len) got)
+                        true ($begin (set! (. out len) (+ got (cast r usize))) (go (+ got (cast r usize))))
+                $unsafe
+                  ptr-write! (ptr-add (. out data) (. out len)) (cast 0 u8)
+              $begin out

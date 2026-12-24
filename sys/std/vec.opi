@@ -1,4 +1,4 @@
-;; sys/std/vec.opi - Generic Allocator-Polymorphic RAII Vec(T) Module (Milestone 13)
+;; sys/std/vec.opi - Generic Allocator-Polymorphic RAII Vec(T) Module
 ;; File-as-expression: evaluates to a first-class Module exporting $forall-quantified Vec & methods,
 ;; with automatic Blanket ($impl! Drop Vec) that drops every element in place and frees the buffer!
 
@@ -26,6 +26,10 @@ $module
       $def! (cap v)
         . v cap
 
+      $: is-empty? (fn ((Ref Vec)) bool)
+      $def! (is-empty? v)
+        = (. v len) (cast 0 usize)
+
       $: get (fn ((Ref Vec) usize) T)
       $def! (get v i)
         $unsafe
@@ -36,6 +40,34 @@ $module
         $unsafe
           slice-set! (mut-slice-from-raw (. v data) (. v len)) i val
 
+      $: swap! (fn ((Mut Vec) usize usize) void)
+      $def! (swap! v i j)
+        $when (!= i j)
+          $unsafe
+            $let ((pi (ptr-add (. v data) i)))
+              $let ((pj (ptr-add (. v data) j)))
+                $let ((tmp (ptr-read pi)))
+                  ptr-write! pi (ptr-read pj)
+                  ptr-write! pj tmp
+
+      $: reverse! (fn ((Mut Vec)) void)
+      $def! (reverse! v)
+        $when (> (. v len) (cast 1 usize))
+          $loop go ((lo (cast 0 usize)) (hi (- (. v len) (cast 1 usize))))
+            $when (< lo hi)
+              swap! v lo hi
+              go (+ lo (cast 1 usize)) (- hi (cast 1 usize))
+
+      $: clear! (fn ((Mut Vec)) void)
+      $def! (clear! v)
+        $let ((n (. v len)))
+          $loop drop-go ((i (cast 0 usize)))
+            $when (< i n)
+              $unsafe
+                drop-in-place! (ptr-add (. v data) i)
+              drop-go (+ i (cast 1 usize))
+          set! (. v len) (cast 0 usize)
+
       $: pop! (fn ((Mut Vec)) T)
       $def! (pop! v)
         $let ((new-len (- (. v len) (cast 1 usize))))
@@ -44,14 +76,28 @@ $module
             ptr-read (ptr-add (. v data) new-len)
 
       $eff (Alloc)
+        $: reserve! (fn ((Mut Vec) usize) void)
+        $def! (reserve! v extra)
+          $let ((need (+ (. v len) extra)))
+            $when (> need (. v cap))
+              $let* ((doubled ($if (= (. v cap) (cast 0 usize)) (cast 4 usize) (* (. v cap) (cast 2 usize))))
+                     (new-cap ($if (< doubled need) need doubled))
+                     (bytes (* new-cap (sizeof T)))
+                     (raw ($if (ptr-null? (. v data)) (Alloc/alloc bytes) (Alloc/realloc (cast (. v data) (MutPtr void)) bytes))))
+                set! (. v data) (cast raw (MutPtr T))
+                set! (. v cap) new-cap
+
+        $: with-cap (fn (usize) Vec)
+        $def! (with-cap cap0)
+          $let ((mut v ({new T})))
+            $when (> cap0 (cast 0 usize))
+              reserve! (mut v) cap0
+            $begin v
+
         $: push! (fn ((Mut Vec) T) void)
         $def! (push! v val)
           $when (= (. v len) (. v cap))
-            $let ((new-cap ($if (= (. v cap) (cast 0 usize)) (cast 4 usize) (* (. v cap) (cast 2 usize)))))
-              $let ((bytes (* new-cap (sizeof T))))
-                $let ((raw ($if (ptr-null? (. v data)) (Alloc/alloc bytes) (Alloc/realloc (cast (. v data) (MutPtr void)) bytes))))
-                  set! (. v data) (cast raw (MutPtr T))
-                  set! (. v cap) new-cap
+            reserve! v (cast 1 usize)
           $let ((idx (. v len)))
             $unsafe
               ptr-write! (ptr-add (. v data) idx) val

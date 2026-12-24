@@ -1,0 +1,90 @@
+;; sys/std/sort.opi - Generic Zero-Copy In-Place Sorting & Binary Search ($forall ((T Ord)))
+;; Works on ANY Ord type (including non-Copy owned types like String!) via pointer swaps.
+
+$module
+  $import "sys/std/cmp.opi" (Ord)
+  $def! Opt ($load "sys/std/option.opi")
+
+  $pub
+    $forall ((T Ord))
+      ;; Internal pointer swap (works for both Copy and non-Copy affine types!)
+      $: swap-ptr! (fn ((MutPtr T) usize usize) void)
+      $def! (swap-ptr! base i j)
+        $when (!= i j)
+          $unsafe
+            $let ((pi (ptr-add base i)))
+              $let ((pj (ptr-add base j)))
+                $let ((tmp (ptr-read pi)))
+                  ptr-write! pi (ptr-read pj)
+                  ptr-write! pj tmp
+
+      ;; Sift-down for O(n log n) worst-case, O(1) stack-space heapsort (zero recursion blowup!)
+      $: sift-down! (fn ((MutPtr T) usize usize) void)
+      $def! (sift-down! base start end)
+        $loop go ((root start))
+          $let ((child (+ (* root (cast 2 usize)) (cast 1 usize))))
+            $when (< child end)
+              $let* ((right (+ child (cast 1 usize)))
+                     (best ($if ($and (< right end)
+                                      (< ($unsafe (Ord/cmp (ptr-as-ref (ptr-add base child))
+                                                           (ptr-as-ref (ptr-add base right))))
+                                         0))
+                                right
+                                child)))
+                $when (< ($unsafe (Ord/cmp (ptr-as-ref (ptr-add base root))
+                                           (ptr-as-ref (ptr-add base best))))
+                         0)
+                  swap-ptr! base root best
+                  go best
+
+      ;; In-place O(n log n) worst-case, O(1) extra space sort on any (MutPtr T) range
+      $: sort-raw! (fn ((MutPtr T) usize) void)
+      $def! (sort-raw! base n)
+        $when (> n (cast 1 usize))
+          ;; Build max-heap
+          $loop build ((i (/ n (cast 2 usize))))
+            $when (> i (cast 0 usize))
+              $let ((idx (- i (cast 1 usize))))
+                sift-down! base idx n
+                build idx
+          ;; Extract elements in sorted ascending order
+          $loop extract ((end (- n (cast 1 usize))))
+            $when (> end (cast 0 usize))
+              swap-ptr! base (cast 0 usize) end
+              sift-down! base (cast 0 usize) end
+              extract (- end (cast 1 usize))
+
+      ;; Sort any (MutSlice T) in place
+      $: sort! (fn ((MutSlice T)) void)
+      $def! (sort! s)
+        sort-raw! (slice-as-ptr s) (slice-len s)
+
+      ;; Check whether a (Slice T) is sorted in non-decreasing order
+      $: is-sorted? (fn ((Slice T)) bool)
+      $def! (is-sorted? s)
+        $let ((n (slice-len s))
+              (p (slice-as-ptr s)))
+          $if (<= n (cast 1 usize))
+            $begin true
+            $loop go ((i (cast 1 usize)))
+              $if (< i n)
+                $if (> ($unsafe (Ord/cmp (ptr-as-ref (ptr-add p (- i (cast 1 usize))))
+                                         (ptr-as-ref (ptr-add p i))))
+                       0)
+                  $begin false
+                  go (+ i (cast 1 usize))
+                $begin true
+
+      ;; Binary search on a sorted (Slice T) -> (Option usize)
+      $: binary-search (fn ((Slice T) (Ref T)) {Opt/Option usize})
+      $def! (binary-search s target)
+        $let ((p (slice-as-ptr s)))
+          $loop go ((lo (cast 0 usize)) (hi (slice-len s)))
+            $if (< lo hi)
+              $let* ((mid (+ lo (/ (- hi lo) (cast 2 usize))))
+                     (c ($unsafe (Ord/cmp (ptr-as-ref (ptr-add p mid)) target))))
+                $cond
+                  (= c 0) (Opt/some mid)
+                  (< c 0) (go (+ mid (cast 1 usize)) hi)
+                  true (go lo mid)
+              {Opt/none usize}

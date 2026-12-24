@@ -1,0 +1,172 @@
+;; sys/std/cmp.opi - Core Equality, Ordering & Hashing Traits (Eq, Ord, Hash)
+;; Provides zero-overhead static-dispatch traits + FNV-1a 64-bit hashing for primitives & slices.
+
+$module
+  $pub
+    $def! Eq
+      $sig
+        $: eq (fn ((Ref Self) (Ref Self)) bool)
+
+    $def! Ord
+      $sig
+        $: cmp (fn ((Ref Self) (Ref Self)) i32)
+
+    $def! Hash
+      $sig
+        $: hash (fn ((Ref Self)) u64)
+
+    ;; FNV-1a 64-bit byte-slice hash (offset basis = 0xcbf29ce484222325, prime = 1099511628211)
+    $: fnv1a-bytes (fn ((Slice u8)) u64)
+    $def! (fnv1a-bytes bs)
+      $let ((n (slice-len bs))
+            (init (bit-or (shl (cast 3421674724 u64) (cast 32 u64)) (cast 2216829733 u64)))
+            (prime (cast 1099511628211 u64)))
+        $loop go ((i (cast 0 usize)) (h init))
+          $if (< i n)
+            go (+ i (cast 1 usize)) (* (bit-xor h (cast (slice-get bs i) u64)) prime)
+            $begin h
+
+    ;; SplitMix64 integer finalizer for fast, high-avalanche integer hashing
+    $: hash-u64 (fn (u64) u64)
+    $def! (hash-u64 x0)
+      $let* ((x1 (bit-xor x0 (shr x0 (cast 30 u64))))
+             (m1 (bit-or (shl (cast 3210063783 u64) (cast 32 u64)) (cast 3726925413 u64)))
+             (x2 (* x1 m1))
+             (x3 (bit-xor x2 (shr x2 (cast 27 u64))))
+             (m2 (bit-or (shl (cast 2497253175 u64) (cast 32 u64)) (cast 310655897 u64)))
+             (x4 (* x3 m2)))
+        bit-xor x4 (shr x4 (cast 31 u64))
+
+    ;; Byte-slice equality and lexicographical comparison
+    $: bytes-eq? (fn ((Slice u8) (Slice u8)) bool)
+    $def! (bytes-eq? a b)
+      $let ((na (slice-len a))
+            (nb (slice-len b)))
+        $if (!= na nb)
+          $begin false
+          $loop go ((i (cast 0 usize)))
+            $if (< i na)
+              $if (= (slice-get a i) (slice-get b i))
+                go (+ i (cast 1 usize))
+                $begin false
+              $begin true
+
+    $: bytes-cmp (fn ((Slice u8) (Slice u8)) i32)
+    $def! (bytes-cmp a b)
+      $let* ((na (slice-len a))
+             (nb (slice-len b))
+             (lim ($if (< na nb) na nb)))
+        $loop go ((i (cast 0 usize)))
+          $if (< i lim)
+            $let ((ba (slice-get a i))
+                  (bb (slice-get b i)))
+              $cond
+                (< ba bb) -1
+                (> ba bb) 1
+                true (go (+ i (cast 1 usize)))
+            $cond
+              (< na nb) -1
+              (> na nb) 1
+              true 0
+
+    ;; Built-in Eq / Ord / Hash implementations for core primitive types
+    $impl! Eq i64
+      $def! (eq a b)
+        = (deref a) (deref b)
+
+    $impl! Ord i64
+      $def! (cmp a b)
+        $let ((va (deref a)) (vb (deref b)))
+          $cond ((< va vb) -1) ((> va vb) 1) (true 0)
+
+    $impl! Hash i64
+      $def! (hash self)
+        hash-u64 (cast (deref self) u64)
+
+    $impl! Eq i32
+      $def! (eq a b)
+        = (deref a) (deref b)
+
+    $impl! Ord i32
+      $def! (cmp a b)
+        $let ((va (deref a)) (vb (deref b)))
+          $cond ((< va vb) -1) ((> va vb) 1) (true 0)
+
+    $impl! Hash i32
+      $def! (hash self)
+        hash-u64 (cast (deref self) u64)
+
+    $impl! Eq u64
+      $def! (eq a b)
+        = (deref a) (deref b)
+
+    $impl! Ord u64
+      $def! (cmp a b)
+        $let ((va (deref a)) (vb (deref b)))
+          $cond ((< va vb) -1) ((> va vb) 1) (true 0)
+
+    $impl! Hash u64
+      $def! (hash self)
+        hash-u64 (deref self)
+
+    $impl! Eq usize
+      $def! (eq a b)
+        = (deref a) (deref b)
+
+    $impl! Ord usize
+      $def! (cmp a b)
+        $let ((va (deref a)) (vb (deref b)))
+          $cond ((< va vb) -1) ((> va vb) 1) (true 0)
+
+    $impl! Hash usize
+      $def! (hash self)
+        hash-u64 (cast (deref self) u64)
+
+    $impl! Eq u8
+      $def! (eq a b)
+        = (deref a) (deref b)
+
+    $impl! Ord u8
+      $def! (cmp a b)
+        $let ((va (deref a)) (vb (deref b)))
+          $cond ((< va vb) -1) ((> va vb) 1) (true 0)
+
+    $impl! Hash u8
+      $def! (hash self)
+        hash-u64 (cast (deref self) u64)
+
+    $impl! Eq bool
+      $def! (eq a b)
+        = (deref a) (deref b)
+
+    $impl! Hash bool
+      $def! (hash self)
+        $if (deref self) (cast 1 u64) (cast 0 u64)
+
+    $impl! Eq str
+      $def! (eq a b)
+        bytes-eq? (str-as-bytes (deref a)) (str-as-bytes (deref b))
+
+    $impl! Ord str
+      $def! (cmp a b)
+        bytes-cmp (str-as-bytes (deref a)) (str-as-bytes (deref b))
+
+    $impl! Hash str
+      $def! (hash self)
+        fnv1a-bytes (str-as-bytes (deref self))
+
+    ;; Generic comparison utilities
+    $forall ((T Ord))
+      $: min (fn (T T) T)
+      $def! (min a b)
+        $if (<= (Ord/cmp (ref a) (ref b)) 0) a b
+
+      $: max (fn (T T) T)
+      $def! (max a b)
+        $if (>= (Ord/cmp (ref a) (ref b)) 0) a b
+
+      $: clamp (fn (T T T) T)
+      $def! (clamp x lo hi)
+        $if (< (Ord/cmp (ref x) (ref lo)) 0)
+          $begin lo
+          $if (> (Ord/cmp (ref x) (ref hi)) 0) hi x

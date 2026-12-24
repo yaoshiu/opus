@@ -1,8 +1,10 @@
 ;; sys/std/string.opi - Owned Growable UTF-8 String Built on the Alloc Effect
 ;; Uses $eff (Alloc) scope and direct (Alloc/alloc ...) calls — zero $perform! boilerplate!
+;; Implements Eq, Ord, Hash, and automatic RAII Drop.
 
 $module
   $import "sys/std/alloc.opi" (Alloc)
+  $import "sys/std/cmp.opi" (Eq Ord Hash fnv1a-bytes bytes-eq? bytes-cmp)
 
   $pub
     $def! String
@@ -23,6 +25,10 @@ $module
     $def! (cap s)
       . s cap
 
+    $: is-empty? (fn ((Ref String)) bool)
+    $def! (is-empty? s)
+      = (. s len) (cast 0 usize)
+
     $: byte-at (fn ((Ref String) usize) u8)
     $def! (byte-at s i)
       $unsafe
@@ -31,6 +37,52 @@ $module
     $: as-cstr (fn ((Ref String)) str)
     $def! (as-cstr s)
       $if (ptr-null? (. s data)) "" (cast (. s data) str)
+
+    $: clear! (fn ((Mut String)) void)
+    $def! (clear! s)
+      set! (. s len) (cast 0 usize)
+      $unless (ptr-null? (. s data))
+        $unsafe
+          ptr-write! (. s data) (cast 0 u8)
+
+    $: eq-bytes? (fn ((Ref String) (Slice u8)) bool)
+    $def! (eq-bytes? s ob)
+      $if (ptr-null? (. s data))
+        = (slice-len ob) (cast 0 usize)
+        $unsafe
+          bytes-eq? (slice-from-raw (. s data) (. s len)) ob
+
+    $: eq-str? (fn ((Ref String) str) bool)
+    $def! (eq-str? s other)
+      eq-bytes? s (str-as-bytes other)
+
+    $: starts-with-bytes? (fn ((Ref String) (Slice u8)) bool)
+    $def! (starts-with-bytes? s pb)
+      $let ((pn (slice-len pb)))
+        $if (< (. s len) pn)
+          $begin false
+          $if (= pn (cast 0 usize))
+            $begin true
+            $unsafe
+              bytes-eq? (slice-from-raw (. s data) pn) pb
+
+    $: starts-with? (fn ((Ref String) str) bool)
+    $def! (starts-with? s pre)
+      starts-with-bytes? s (str-as-bytes pre)
+
+    $: ends-with-bytes? (fn ((Ref String) (Slice u8)) bool)
+    $def! (ends-with-bytes? s sb)
+      $let ((sn (slice-len sb)))
+        $if (< (. s len) sn)
+          $begin false
+          $if (= sn (cast 0 usize))
+            $begin true
+            $unsafe
+              bytes-eq? (slice-from-raw (ptr-add (. s data) (- (. s len) sn)) sn) sb
+
+    $: ends-with? (fn ((Ref String) str) bool)
+    $def! (ends-with? s suf)
+      ends-with-bytes? s (str-as-bytes suf)
 
     $eff (Alloc)
       $: reserve! (fn ((Mut String) usize) void)
@@ -65,6 +117,53 @@ $module
       $def! (push-str! s txt)
         push-slice! s (str-as-bytes txt)
 
+      $: from-str (fn (str) String)
+      $def! (from-str txt)
+        $let ((mut s (new)))
+          push-str! (mut s) txt
+          $begin s
+
+      $: clone (fn ((Ref String)) String)
+      $def! (clone s)
+        $let ((mut out (new)))
+          $unless (ptr-null? (. s data))
+            $unsafe
+              push-slice! (mut out) (slice-from-raw (. s data) (. s len))
+          $begin out
+
+      $: push-usize! (fn ((Mut String) usize) void)
+      $def! (push-usize! s v)
+        $if (= v (cast 0 usize))
+          push-byte! s (cast 48 u8)
+          $let ((start (. s len)))
+            $loop emit ((n v))
+              $when (> n (cast 0 usize))
+                $let ((d (mod n (cast 10 usize))))
+                  push-byte! s (cast (+ d (cast 48 usize)) u8)
+                  emit (/ n (cast 10 usize))
+            $let ((end (. s len)))
+              $loop rev ((lo start) (hi (- end (cast 1 usize))))
+                $when (< lo hi)
+                  $unsafe
+                    $let ((a (ptr-read (ptr-add (. s data) lo)))
+                          (b (ptr-read (ptr-add (. s data) hi))))
+                      ptr-write! (ptr-add (. s data) lo) b
+                      ptr-write! (ptr-add (. s data) hi) a
+                  rev (+ lo (cast 1 usize)) (- hi (cast 1 usize))
+
+      $: push-i64! (fn ((Mut String) i64) void)
+      $def! (push-i64! s v)
+        $if (< v 0)
+          $begin
+            push-byte! s (cast 45 u8)
+            $let ((uv (- (cast 0 usize) (cast v usize))))
+              push-usize! s uv
+          push-usize! s (cast v usize)
+
+      $: push-bool! (fn ((Mut String) bool) void)
+      $def! (push-bool! s b)
+        $if b (push-str! s "true") (push-str! s "false")
+
       $: free! (fn ((Mut String)) void)
       $def! (free! s)
         $unless (ptr-null? (. s data))
@@ -72,6 +171,29 @@ $module
           set! (. s data) (mut-ptr-null u8)
           set! (. s len) (cast 0 usize)
           set! (. s cap) (cast 0 usize)
+
+    $impl! Eq String
+      $def! (eq a b)
+        $cond
+          ($and (ptr-null? (. a data)) (ptr-null? (. b data))) true
+          (ptr-null? (. a data)) (= (. b len) (cast 0 usize))
+          (ptr-null? (. b data)) (= (. a len) (cast 0 usize))
+          true ($unsafe (bytes-eq? (slice-from-raw (. a data) (. a len)) (slice-from-raw (. b data) (. b len))))
+
+    $impl! Ord String
+      $def! (cmp a b)
+        $cond
+          ($and (ptr-null? (. a data)) (ptr-null? (. b data))) 0
+          (ptr-null? (. a data)) ($if (= (. b len) (cast 0 usize)) 0 -1)
+          (ptr-null? (. b data)) ($if (= (. a len) (cast 0 usize)) 0 1)
+          true ($unsafe (bytes-cmp (slice-from-raw (. a data) (. a len)) (slice-from-raw (. b data) (. b len))))
+
+    $impl! Hash String
+      $def! (hash self)
+        $if (ptr-null? (. self data))
+          fnv1a-bytes (str-as-bytes "")
+          $unsafe
+            fnv1a-bytes (slice-from-raw (. self data) (. self len))
 
   ;; Automatic RAII Drop: frees buffer on scope exit / Err abort (no-op if already freed!)
   $impl! Drop String

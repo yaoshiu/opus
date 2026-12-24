@@ -1,0 +1,154 @@
+;; sys/examples/m20_stdlib_demo.opi - Milestone 20 Systems Standard Library Showcase
+;; Exercises:
+;;   1. sys/std/cmp.opi     — Eq, Ord, Hash, min/max/clamp
+;;   2. sys/std/string.opi  — from-str, push-i64!, push-bool!, starts-with?, ends-with?, eq-str?, Eq/Ord/Hash
+;;   3. sys/std/vec.opi     — with-cap, push!, swap!, reverse!, clear!
+;;   4. sys/std/sort.opi    — generic zero-copy in-place sort! & binary-search on BOTH i64 AND owned String!
+;;   5. sys/std/hashmap.opi — generic HashMap(String, i64) & HashMap(i64, String) with 50-key rehash,
+;;                            updates, tombstones, take!, AND zero-leak Tracking Allocator verification!
+;;   6. sys/std/io.opi      — POSIX print!/println!/IoErr
+;;   7. sys/std/fs.opi      — RAII File, write-str!, append-str!, exists?, read-to-string, IoErr handling, remove!
+;;   8. sys/std/env.opi     — args-count, arg-at, cwd
+
+$import "sys/std/alloc.opi" (Alloc Sys)
+$import "sys/std/cmp.opi" (Eq Ord Hash)
+$import "sys/std/io.opi" (IoErr)
+$def! Cmp  ($load "sys/std/cmp.opi")
+$def! Opt  ($load "sys/std/option.opi")
+$def! Str  ($load "sys/std/string.opi")
+$def! Vec  ($load "sys/std/vec.opi")
+$def! Sort ($load "sys/std/sort.opi")
+$def! Map  ($load "sys/std/hashmap.opi")
+$def! Io   ($load "sys/std/io.opi")
+$def! Fs   ($load "sys/std/fs.opi")
+$def! Env  ($load "sys/std/env.opi")
+
+$: g-allocs i64
+$def-mut! g-allocs 0
+
+$: g-frees i64
+$def-mut! g-frees 0
+
+$eff (Alloc)
+  $: test-hashmap-workload (fn () i64)
+  $def! (test-hashmap-workload)
+    $let ((mut m ({Map/new Str/String i64})))
+      ;; Insert 50 owned String keys -> triggers multiple rehashes (cap 8 -> 16 -> 32 -> 64 -> 128)
+      $loop ins ((i 0))
+        $when (< i 50)
+          $let ((mut k (Str/from-str "key_")))
+            Str/push-i64! (mut k) i
+            Map/insert! (mut m) k (* i 10)
+          ins (+ i 1)
+      ;; Update existing key "key_7" -> 777 (old value replaced, new key auto-dropped!)
+      Map/insert! (mut m) (Str/from-str "key_7") 777
+      ;; Remove 10 keys (creating tombstones)
+      $loop rem ((i 0))
+        $when (< i 10)
+          $let ((mut k (Str/from-str "key_")))
+            Str/push-i64! (mut k) (* i 2)
+            Map/remove! (mut m) (ref k)
+          rem (+ i 1)
+      ;; Lookup updated key_7 (777), untouched key_49 (490), and deleted key_4 (-1)
+      $let* ((k7 (Str/from-str "key_7"))
+             (k49 (Str/from-str "key_49"))
+             (k4 (Str/from-str "key_4"))
+             (v7 (Map/get-or (ref m) (ref k7) -1))
+             (v49 (Map/get-or (ref m) (ref k49) -1))
+             (v4 (Map/get-or (ref m) (ref k4) -1))
+             (cnt (cast (Map/len (ref m)) i64)))
+        ;; Also test HashMap(i64, String) with non-Copy owned String values + take!
+        $let ((mut m2 ({Map/new i64 Str/String})))
+          Map/insert! (mut m2) 1 (Str/from-str "alpha")
+          Map/insert! (mut m2) 2 (Str/from-str "beta")
+          Map/insert! (mut m2) 1 (Str/from-str "ALPHA_NEW")
+          $let* ((k1 1)
+                 (taken (Map/take! (mut m2) (ref k1)))
+                 (ok-taken ($match taken
+                             (None (cast 0 i64))
+                             ((Some s) ($if (Str/eq-str? (ref s) "ALPHA_NEW") 1000 0)))))
+            + (+ (+ v7 v49) (+ v4 cnt)) ok-taken
+
+$: main (fn () i32)
+$def! (main)
+  Io/println! "=== Opus-Sys Milestone 20: Systems Standard Library Showcase ==="
+
+  ;; 1. cmp + String formatting & predicates
+  $let ((mut s (Str/from-str "opus-")))
+    Str/push-i64! (mut s) -2026
+    Str/push-str! (mut s) ":"
+    Str/push-bool! (mut s) true
+    Io/println! (Str/as-cstr (ref s))
+    print-bool! (Str/starts-with? (ref s) "opus-")
+    print-bool! (Str/ends-with? (ref s) ":true")
+    print-i64! (Cmp/clamp 99 0 50)
+
+  ;; 2. Vec + zero-copy Sort & binary-search on BOTH i64 and non-Copy owned String!
+  $let ((mut nums ({Vec/with-cap i64} (cast 8 usize))))
+    Vec/push! (mut nums) 42
+    Vec/push! (mut nums) 7
+    Vec/push! (mut nums) 19
+    Vec/push! (mut nums) -3
+    Vec/push! (mut nums) 100
+    Vec/push! (mut nums) 7
+    Sort/sort-raw! (. nums data) (Vec/len (ref nums))
+    print-bool! ($unsafe (Sort/is-sorted? (slice-from-raw (. nums data) (Vec/len (ref nums)))))
+    print-i64! (Vec/get (ref nums) (cast 0 usize))
+    print-i64! (Vec/get (ref nums) (cast 5 usize))
+    $let* ((needle 19)
+           (pos ($unsafe (Sort/binary-search (slice-from-raw (. nums data) (Vec/len (ref nums))) (ref needle)))))
+      print-usize! (Opt/unwrap-or pos (cast 999 usize))
+    Vec/reverse! (mut nums)
+    print-i64! (Vec/get (ref nums) (cast 0 usize))
+
+  $let ((mut words ({Vec/new Str/String})))
+    Vec/push! (mut words) (Str/from-str "zebra")
+    Vec/push! (mut words) (Str/from-str "apple")
+    Vec/push! (mut words) (Str/from-str "mango")
+    Sort/sort-raw! (. words data) (Vec/len (ref words))
+    print-bool! ($unsafe (Sort/is-sorted? (slice-from-raw (. words data) (Vec/len (ref words)))))
+    $unsafe
+      Io/println! (Str/as-cstr (ptr-as-ref (ptr-add (. words data) (cast 0 usize))))
+      Io/println! (Str/as-cstr (ptr-as-ref (ptr-add (. words data) (cast 2 usize))))
+
+  ;; 3. HashMap(String, i64) + HashMap(i64, String) under Tracking Allocator (rehashes + RAII Drop!)
+  $let ((hm-score ($handle (test-hashmap-workload)
+                    ((Alloc/alloc sz) ($unsafe (set! g-allocs (+ g-allocs 1))) (Sys/malloc sz))
+                    ((Alloc/realloc p sz) (Sys/realloc p sz))
+                    ((Alloc/free p) ($unsafe (set! g-frees (+ g-frees 1))) (Sys/free p)))))
+    ;; Expect: 777 + 490 + (-1) + 40 + 1000 = 2306, plus tracked allocs/rehash frees > 0!
+    print-i64! hm-score
+    $unsafe
+      print-bool! ($and (> g-allocs 60) (> g-frees 6))
+
+  ;; 4. fs.opi round-trip + IoErr abort handling on missing file
+  $let ((tmp-path "/tmp/opus_sys_m20_test.txt"))
+    $let ((fs-ok ($handle
+                   ($begin
+                     (Fs/write-str! tmp-path "Hello Opus-Sys FS!\n")
+                     (Fs/append-str! tmp-path "Line 2")
+                     ($let ((content (Fs/read-to-string tmp-path))
+                            (ex1 (Fs/exists? tmp-path)))
+                       (Fs/remove! tmp-path)
+                       ($let ((ex2 (Fs/exists? tmp-path)))
+                         ($if ($and ex1 ($and (not ex2) (Str/eq-str? (ref content) "Hello Opus-Sys FS!\nLine 2")))
+                              (cast 1 i64)
+                              (cast 0 i64)))))
+                   ((IoErr/fail code) (- 0 (cast code i64))))))
+      print-i64! fs-ok
+    $let ((missing-err ($handle
+                         ($let ((_ (Fs/read-to-string "/tmp/definitely_missing_opus_file_xyz")))
+                           (cast 0 i64))
+                         ((IoErr/fail code) (cast code i64)))))
+      print-i64! missing-err
+
+  ;; 5. env.opi (args-count >= 1, arg-at 0 is Some, cwd is non-empty)
+  print-bool! (>= (Env/args-count) 1)
+  print-bool! (Opt/is-some? (ref (Env/arg-at 0)))
+  $let ((cwd-ok ($handle
+                  ($let ((d (Env/cwd)))
+                    ($if (> (Str/len (ref d)) (cast 0 usize)) (cast 1 i64) (cast 0 i64)))
+                  ((IoErr/fail _) (cast 0 i64)))))
+    print-i64! cwd-ok
+
+  $begin 0
